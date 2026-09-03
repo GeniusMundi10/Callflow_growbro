@@ -1,0 +1,107 @@
+import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import { AuthProvider, useAuth } from "./context/AuthContext";
+import { ToastProvider } from "./context/ToastContext";
+import { DataProvider } from "./context/DataContext";
+import { ProtectedRoute } from "./routes/ProtectedRoute";
+import { Login } from "./pages/Login";
+import HomePage from "./pages/HomePage";
+import AdminDashboard from "./pages/admin/AdminDashboard";
+import NumbersPage from "./pages/admin/NumbersPage";
+import AgentsPage from "./pages/admin/AgentsPage";
+import CallLogsPage from "./pages/admin/CallLogsPage";
+import AgentDashboard from "./pages/agent/AgentDashboard";
+import MyCallsPage from "./pages/agent/MyCallsPage";
+import RecordingsPage from "./pages/agent/RecordingsPage";
+
+function RootRedirect() {
+  const { user } = useAuth();
+  if (!user) return <HomePage />;
+  return <Navigate to={user.role === "admin" ? "/admin" : "/agent"} replace />;
+}
+
+function AppRoutes() {
+  return (
+    <Routes>
+      {/* <Route path="/" element={<RootRedirect />} /> */}
+      <Route path="/" element={<RootRedirect />} />
+      <Route path="/login" element={<Login />} />
+      <Route path="/home" element={<HomePage />} />
+
+      <Route
+        path="/admin"
+        element={
+          <ProtectedRoute role="admin">
+            <AdminDashboard />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/admin/numbers"
+        element={
+          <ProtectedRoute role="admin">
+            <NumbersPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/admin/agents"
+        element={
+          <ProtectedRoute role="admin">
+            <AgentsPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/admin/calls"
+        element={
+          <ProtectedRoute role="admin">
+            <CallLogsPage />
+          </ProtectedRoute>
+        }
+      />
+
+      <Route
+        path="/agent"
+        element={
+          <ProtectedRoute role="sales_agent">
+            <AgentDashboard />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/agent/calls"
+        element={
+          <ProtectedRoute role="sales_agent">
+            <MyCallsPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/agent/recordings"
+        element={
+          <ProtectedRoute role="sales_agent">
+            <RecordingsPage />
+          </ProtectedRoute>
+        }
+      />
+
+      <Route path="*" element={<Navigate to="/" replace />} />
+    </Routes>
+  );
+}
+
+function App() {
+  return (
+    <BrowserRouter>
+      <ToastProvider>
+        <DataProvider>
+          <AuthProvider>
+            <AppRoutes />
+          </AuthProvider>
+        </DataProvider>
+      </ToastProvider>
+    </BrowserRouter>
+  );
+}
+
+export default App;

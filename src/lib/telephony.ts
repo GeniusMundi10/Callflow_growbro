@@ -58,9 +58,26 @@ async function supabaseFetch<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export async function fetchRecordings(): Promise<LiveRecording[]> {
-  return supabaseFetch<LiveRecording[]>(
+  const rows = await supabaseFetch<LiveRecording[]>(
     "/rest/v1/call_recordings?select=*&order=started_at.desc.nullslast,created_at.desc&limit=500"
   );
+  return rows.map((row) => {
+    if (row.caller_number && row.called_did && row.agent_name && row.agent_number && row.started_at) return row;
+    const match = row.filename.match(/^inbound_(\d{8}-\d{6})_([^_]+)_([^_]+)_([^_]+)_([^_]+)_(.+)\.wav$/i);
+    if (!match) return row;
+    const [, stamp, caller, did, agent, destination] = match;
+    let started = row.started_at;
+    if (!started) {
+      const year = Number(stamp.slice(0, 4));
+      const month = Number(stamp.slice(4, 6)) - 1;
+      const day = Number(stamp.slice(6, 8));
+      const hour = Number(stamp.slice(9, 11));
+      const minute = Number(stamp.slice(11, 13));
+      const second = Number(stamp.slice(13, 15));
+      started = new Date(Date.UTC(year, month, day, hour, minute, second)).toISOString();
+    }
+    return { ...row, caller_number: row.caller_number ?? caller, called_did: row.called_did ?? `+91${did.replace(/^91/, "")}`, agent_name: row.agent_name ?? agent, agent_number: row.agent_number ?? `+91${destination.replace(/^91/, "")}`, started_at: started };
+  });
 }
 
 export async function fetchRoutes(): Promise<LiveRoute[]> {
@@ -80,7 +97,7 @@ export async function createSignedRecordingUrl(storagePath: string, expiresIn = 
   );
   const signedPath = result[0]?.signedURL;
   if (!signedPath) throw new Error("Supabase did not return a signed playback URL");
-  return `${SUPABASE_URL}${signedPath}`;
+  return `${SUPABASE_URL}/storage/v1${signedPath}`;
 }
 
 export function formatPhone(value: string | null | undefined) {

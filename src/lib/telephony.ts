@@ -30,13 +30,13 @@ export interface LiveRoute {
   updated_at: string;
 }
 
-const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL as string | undefined;
-const SUPABASE_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined;
+const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL as string | undefined) ??
+  "https://zdhhylubcwfycviccwdh.supabase.co";
+const SUPABASE_KEY = (import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined) ??
+  "sb_publishable_cscXIe_uZzpQfGrnwlaiDg_tKcrVLiw";
 
 function assertConfig() {
-  if (!SUPABASE_URL || !SUPABASE_KEY) {
-    throw new Error("Supabase is not configured. Add VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.");
-  }
+  if (!SUPABASE_URL || !SUPABASE_KEY) throw new Error("Supabase is not configured.");
 }
 
 async function supabaseFetch<T>(path: string, init?: RequestInit): Promise<T> {

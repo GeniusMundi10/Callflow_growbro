@@ -1,3 +1,5 @@
+import type { SyntheticEvent } from "react";
+
 export interface LiveRecording {
   id: string;
   linked_id: string | null;
@@ -21,12 +23,23 @@ export interface LiveRoute {
   id: string;
   did_e164: string;
   source_name: string;
+  agent_id: string | null;
   agent_name: string;
   agent_mobile: string;
   route_type: string;
   record_call: boolean;
   enabled: boolean;
   server_sync_status: string;
+  updated_at: string;
+}
+
+export interface LiveAgent {
+  id: string;
+  full_name: string;
+  mobile: string;
+  email: string | null;
+  active: boolean;
+  created_at: string;
   updated_at: string;
 }
 
@@ -44,7 +57,7 @@ async function supabaseFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${SUPABASE_URL}${path}`, {
     ...init,
     headers: {
-      apikey: SUPABASE_KEY!,
+      apikey: SUPABASE_KEY,
       Authorization: `Bearer ${SUPABASE_KEY}`,
       "Content-Type": "application/json",
       ...(init?.headers ?? {}),
@@ -54,50 +67,84 @@ async function supabaseFetch<T>(path: string, init?: RequestInit): Promise<T> {
     const detail = await response.text();
     throw new Error(`Supabase request failed (${response.status}): ${detail || response.statusText}`);
   }
+  if (response.status === 204) return undefined as T;
   return response.json() as Promise<T>;
 }
 
+function enrichFilenameMetadata(row: LiveRecording, routes: LiveRoute[]) {
+  const match = row.filename.match(/^inbound_(\d{8}-\d{6})_([^_]+)_([^_]+)_([^_]+)_([^_]+)_(.+)\.wav$/i);
+  if (!match) return row;
+  const [, stamp, caller, did, agent, destination] = match;
+  let started = row.started_at;
+  if (!started) {
+    const year = Number(stamp.slice(0, 4));
+    const month = Number(stamp.slice(4, 6)) - 1;
+    const day = Number(stamp.slice(6, 8));
+    const hour = Number(stamp.slice(9, 11));
+    const minute = Number(stamp.slice(11, 13));
+    const second = Number(stamp.slice(13, 15));
+    started = new Date(Date.UTC(year, month, day, hour, minute, second)).toISOString();
+  }
+  const normalizedDid = row.called_did ?? `+91${did.replace(/^91/, "")}`;
+  const route = routes.find((candidate) => candidate.did_e164 === normalizedDid);
+  return {
+    ...row,
+    caller_number: row.caller_number ?? caller,
+    called_did: normalizedDid,
+    source_name: row.source_name ?? route?.source_name ?? null,
+    agent_name: row.agent_name ?? route?.agent_name ?? agent,
+    agent_number: row.agent_number ?? route?.agent_mobile ?? `+91${destination.replace(/^91/, "")}`,
+    started_at: started,
+  };
+}
+
 export async function fetchRecordings(): Promise<LiveRecording[]> {
-  const rows = await supabaseFetch<LiveRecording[]>(
-    "/rest/v1/call_recordings?select=*&order=started_at.desc.nullslast,created_at.desc&limit=500"
-  );
-  const routes = await fetchRoutes();
-  return rows.map((row) => {
-    if (row.caller_number && row.called_did && row.agent_name && row.agent_number && row.started_at) return row;
-    const match = row.filename.match(/^inbound_(\d{8}-\d{6})_([^_]+)_([^_]+)_([^_]+)_([^_]+)_(.+)\.wav$/i);
-    if (!match) return row;
-    const [, stamp, caller, did, agent, destination] = match;
-    let started = row.started_at;
-    if (!started) {
-      const year = Number(stamp.slice(0, 4));
-      const month = Number(stamp.slice(4, 6)) - 1;
-      const day = Number(stamp.slice(6, 8));
-      const hour = Number(stamp.slice(9, 11));
-      const minute = Number(stamp.slice(11, 13));
-      const second = Number(stamp.slice(13, 15));
-      started = new Date(Date.UTC(year, month, day, hour, minute, second)).toISOString();
-    }
-    const normalizedDid = row.called_did ?? `+91${did.replace(/^91/, "")}`;
-    const route = routes.find((candidate) => candidate.did_e164 === normalizedDid);
-    return { ...row, caller_number: row.caller_number ?? caller, called_did: normalizedDid, source_name: row.source_name ?? route?.source_name ?? null, agent_name: row.agent_name ?? route?.agent_name ?? agent, agent_number: row.agent_number ?? route?.agent_mobile ?? `+91${destination.replace(/^91/, "")}`, started_at: started };
-  });
+  const [rows, routes] = await Promise.all([
+    supabaseFetch<LiveRecording[]>("/rest/v1/call_recordings?select=*&order=started_at.desc.nullslast,created_at.desc&limit=500"),
+    fetchRoutes(),
+  ]);
+  return rows.map((row) => enrichFilenameMetadata(row, routes));
 }
 
 export async function fetchRoutes(): Promise<LiveRoute[]> {
-  return supabaseFetch<LiveRoute[]>(
-    "/rest/v1/telephony_routes?select=*&order=did_e164.asc&limit=100"
-  );
+  return supabaseFetch<LiveRoute[]>("/rest/v1/telephony_routes?select=*&order=did_e164.asc&limit=100");
+}
+
+export async function fetchAgents(): Promise<LiveAgent[]> {
+  return supabaseFetch<LiveAgent[]>("/rest/v1/sales_agents?select=*&order=full_name.asc&limit=100");
+}
+
+export async function createAgent(input: { full_name: string; mobile: string; email?: string }) {
+  const rows = await supabaseFetch<LiveAgent[]>("/rest/v1/sales_agents", {
+    method: "POST",
+    headers: { Prefer: "return=representation" },
+    body: JSON.stringify({ full_name: input.full_name, mobile: input.mobile, email: input.email || null, active: true }),
+  });
+  return rows[0];
+}
+
+export async function updateAgent(id: string, input: Partial<Pick<LiveAgent, "full_name" | "mobile" | "email" | "active">>) {
+  await supabaseFetch<void>(`/rest/v1/sales_agents?id=eq.${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    headers: { Prefer: "return=minimal" },
+    body: JSON.stringify(input),
+  });
+}
+
+export async function assignRoute(routeId: string, agent: LiveAgent) {
+  await supabaseFetch<void>(`/rest/v1/telephony_routes?id=eq.${encodeURIComponent(routeId)}`, {
+    method: "PATCH",
+    headers: { Prefer: "return=minimal" },
+    body: JSON.stringify({ agent_id: agent.id, agent_name: agent.full_name, agent_mobile: agent.mobile, server_sync_status: "pending_server_sync" }),
+  });
 }
 
 export async function createSignedRecordingUrl(storagePath: string, expiresIn = 900) {
   assertConfig();
-  const result = await supabaseFetch<Array<{ signedURL: string }>>(
-    "/storage/v1/object/sign/call-recordings",
-    {
-      method: "POST",
-      body: JSON.stringify({ paths: [storagePath], expiresIn }),
-    }
-  );
+  const result = await supabaseFetch<Array<{ signedURL: string }>>("/storage/v1/object/sign/call-recordings", {
+    method: "POST",
+    body: JSON.stringify({ paths: [storagePath], expiresIn }),
+  });
   const signedPath = result[0]?.signedURL;
   if (!signedPath) throw new Error("Supabase did not return a signed playback URL");
   return `${SUPABASE_URL}/storage/v1${signedPath}`;
@@ -111,8 +158,20 @@ export function formatPhone(value: string | null | undefined) {
 }
 
 export function formatDuration(seconds: number | null | undefined) {
-  if (!seconds) return "—";
+  if (seconds === null || seconds === undefined || seconds < 0) return "—";
   const minutes = Math.floor(seconds / 60);
-  const remainder = seconds % 60;
+  const remainder = Math.round(seconds % 60);
   return `${minutes}:${String(remainder).padStart(2, "0")}`;
+}
+
+export function formatBytes(bytes: number | null | undefined) {
+  if (!bytes) return "—";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function readWavDuration(event: SyntheticEvent<HTMLAudioElement>) {
+  const duration = event.currentTarget.duration;
+  return Number.isFinite(duration) ? Math.round(duration) : null;
 }

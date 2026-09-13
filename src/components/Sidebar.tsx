@@ -1,13 +1,5 @@
 import { NavLink } from "react-router-dom";
-import {
-  LayoutDashboard,
-  PhoneOutgoing,
-  PhoneCall,
-  Users,
-  Hash,
-  Mic,
-  History,
-} from "lucide-react";
+import { LayoutDashboard, Activity, PhoneCall, Users, Hash, Mic, History } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { Logo } from "./Logo";
 
@@ -54,13 +46,12 @@ export function Sidebar() {
         ))}
       </nav>
 
-      <div className="mx-3 mb-4 rounded-xl bg-white/5 p-4 text-xs text-slate-300">
+      <div className="mx-3 mb-4 rounded-xl border border-white/10 bg-white/5 p-4 text-xs text-slate-300">
         <p className="flex items-center gap-1.5 font-medium text-white">
-          <PhoneOutgoing size={13} /> Live simulation
+          <Activity size={13} className="text-accent" /> Operations console
         </p>
         <p className="mt-1 leading-relaxed">
-          Inbound calls arrive automatically every ~15s to demo real-time
-          routing.
+          Live call records, private recordings, and verified routing data from Supabase.
         </p>
       </div>
     </aside>

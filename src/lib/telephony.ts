@@ -43,6 +43,22 @@ export interface LiveAgent {
   updated_at: string;
 }
 
+export interface RoutingChangeRequest {
+  id: string;
+  route_id: string;
+  did_e164: string;
+  previous_agent_name: string;
+  previous_agent_mobile: string;
+  requested_agent_id: string;
+  requested_agent_name: string;
+  requested_agent_mobile: string;
+  status: "pending" | "applying" | "applied" | "failed" | "rolled_back";
+  error_message: string | null;
+  transaction_id: string | null;
+  requested_at: string;
+  applied_at: string | null;
+}
+
 const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL as string | undefined) ??
   "https://zdhhylubcwfycviccwdh.supabase.co";
 const SUPABASE_KEY = (import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined) ??
@@ -131,12 +147,30 @@ export async function updateAgent(id: string, input: Partial<Pick<LiveAgent, "fu
   });
 }
 
-export async function assignRoute(routeId: string, agent: LiveAgent) {
-  await supabaseFetch<void>(`/rest/v1/telephony_routes?id=eq.${encodeURIComponent(routeId)}`, {
-    method: "PATCH",
-    headers: { Prefer: "return=minimal" },
-    body: JSON.stringify({ agent_id: agent.id, agent_name: agent.full_name, agent_mobile: agent.mobile, server_sync_status: "pending_server_sync" }),
+export async function createRoutingChangeRequest(route: LiveRoute, agent: LiveAgent) {
+  const rows = await supabaseFetch<RoutingChangeRequest[]>("/rest/v1/routing_change_requests", {
+    method: "POST",
+    headers: { Prefer: "return=representation" },
+    body: JSON.stringify({
+      route_id: route.id,
+      did_e164: route.did_e164,
+      previous_agent_id: route.agent_id,
+      previous_agent_name: route.agent_name,
+      previous_agent_mobile: route.agent_mobile,
+      requested_agent_id: agent.id,
+      requested_agent_name: agent.full_name,
+      requested_agent_mobile: agent.mobile,
+      requested_source_name: route.source_name,
+      status: "pending",
+      requested_by: "admin_app",
+    }),
   });
+  return rows[0];
+}
+
+export async function fetchLatestRoutingRequest(did: string) {
+  const rows = await supabaseFetch<RoutingChangeRequest[]>(`/rest/v1/routing_change_requests?did_e164=eq.${encodeURIComponent(did)}&order=requested_at.desc&limit=1`);
+  return rows[0] ?? null;
 }
 
 export async function createSignedRecordingUrl(storagePath: string, expiresIn = 900) {

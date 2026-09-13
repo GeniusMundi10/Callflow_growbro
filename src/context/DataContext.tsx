@@ -16,7 +16,6 @@ import type {
 } from "../types";
 import {
   AVATAR_COLORS,
-  randomExternalNumber,
   randomRecording,
   seedCallLogs,
   seedNumbers,
@@ -279,22 +278,6 @@ export function DataProvider({ children }: { children: ReactNode }) {
       prev.map((c) => (c.id === id ? { ...c, ...patch } : c))
     );
   }, []);
-
-  // ---- Simulated real-time inbound call engine ----
-  useEffect(() => {
-    const interval = window.setInterval(() => {
-      const websiteNumbers = numbersRef.current.filter(
-        (n) => n.type === "website"
-      );
-      if (websiteNumbers.length === 0) return;
-
-      const num =
-        websiteNumbers[Math.floor(Math.random() * websiteNumbers.length)];
-      simulateInboundCall(num.id, randomExternalNumber());
-    }, 14000);
-
-    return () => window.clearInterval(interval);
-  }, [simulateInboundCall]);
 
   const addAgent = useCallback((name: string, email: string) => {
     setUsers((prev) => [

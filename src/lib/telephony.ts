@@ -70,6 +70,12 @@ export interface RoutingChangeRequest {
   applied_at: string | null;
 }
 
+export interface AgentCallPreference {
+  agent_name: string;
+  web_only: boolean;
+  updated_at: string;
+}
+
 const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL as string | undefined) ??
   "https://zdhhylubcwfycviccwdh.supabase.co";
 const SUPABASE_KEY = (import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined) ??
@@ -148,6 +154,20 @@ export async function fetchRouteHistory(): Promise<RouteHistory[]> {
 
 export async function fetchAgents(): Promise<LiveAgent[]> {
   return supabaseFetch<LiveAgent[]>("/rest/v1/sales_agents?select=*&order=full_name.asc&limit=100");
+}
+
+export async function fetchAgentCallPreference(agentName: string) {
+  const rows = await supabaseFetch<AgentCallPreference[]>(`/rest/v1/agent_call_preferences?agent_name=eq.${encodeURIComponent(agentName)}&limit=1`);
+  return rows[0] ?? { agent_name: agentName, web_only: false, updated_at: new Date(0).toISOString() };
+}
+
+export async function setAgentCallPreference(agentName: string, webOnly: boolean) {
+  const rows = await supabaseFetch<AgentCallPreference[]>("/rest/v1/agent_call_preferences", {
+    method: "POST",
+    headers: { Prefer: "resolution=merge-duplicates,return=representation" },
+    body: JSON.stringify({ agent_name: agentName, web_only: webOnly }),
+  });
+  return rows[0];
 }
 
 export async function createAgent(input: { full_name: string; mobile: string; email?: string }) {

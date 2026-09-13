@@ -82,6 +82,11 @@ function loadStoredData(): StoredData | null {
     ) {
       return null;
     }
+    const liveAgentNames = new Set(["Sandeep", "Sujal", "Bhavya", "Kunal", "Jatin", "Chanchal"]);
+    const hasLiveRoster = parsed.users.some((user) => user.role === "sales_agent" && liveAgentNames.has(user.name));
+    if (!hasLiveRoster) {
+      parsed.users = seedUsers;
+    }
     return parsed;
   } catch {
     return null;

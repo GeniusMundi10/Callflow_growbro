@@ -61,6 +61,7 @@ export async function fetchRecordings(): Promise<LiveRecording[]> {
   const rows = await supabaseFetch<LiveRecording[]>(
     "/rest/v1/call_recordings?select=*&order=started_at.desc.nullslast,created_at.desc&limit=500"
   );
+  const routes = await fetchRoutes();
   return rows.map((row) => {
     if (row.caller_number && row.called_did && row.agent_name && row.agent_number && row.started_at) return row;
     const match = row.filename.match(/^inbound_(\d{8}-\d{6})_([^_]+)_([^_]+)_([^_]+)_([^_]+)_(.+)\.wav$/i);
@@ -76,7 +77,9 @@ export async function fetchRecordings(): Promise<LiveRecording[]> {
       const second = Number(stamp.slice(13, 15));
       started = new Date(Date.UTC(year, month, day, hour, minute, second)).toISOString();
     }
-    return { ...row, caller_number: row.caller_number ?? caller, called_did: row.called_did ?? `+91${did.replace(/^91/, "")}`, agent_name: row.agent_name ?? agent, agent_number: row.agent_number ?? `+91${destination.replace(/^91/, "")}`, started_at: started };
+    const normalizedDid = row.called_did ?? `+91${did.replace(/^91/, "")}`;
+    const route = routes.find((candidate) => candidate.did_e164 === normalizedDid);
+    return { ...row, caller_number: row.caller_number ?? caller, called_did: normalizedDid, source_name: row.source_name ?? route?.source_name ?? null, agent_name: row.agent_name ?? route?.agent_name ?? agent, agent_number: row.agent_number ?? route?.agent_mobile ?? `+91${destination.replace(/^91/, "")}`, started_at: started };
   });
 }
 
@@ -102,7 +105,9 @@ export async function createSignedRecordingUrl(storagePath: string, expiresIn = 
 
 export function formatPhone(value: string | null | undefined) {
   if (!value) return "—";
-  return value.startsWith("+") ? value : `+91 ${value}`;
+  if (value.startsWith("+")) return value;
+  if (value.startsWith("91") && value.length === 12) return `+${value}`;
+  return `+91 ${value}`;
 }
 
 export function formatDuration(seconds: number | null | undefined) {

@@ -110,7 +110,9 @@ function enrichFilenameMetadata(row: LiveRecording, routes: LiveRoute[], history
     const hour = Number(stamp.slice(9, 11));
     const minute = Number(stamp.slice(11, 13));
     const second = Number(stamp.slice(13, 15));
-    started = new Date(Date.UTC(year, month, day, hour, minute, second)).toISOString();
+    // The telephony server names files with Asia/Kolkata local time, not UTC.
+    // Convert that local timestamp to UTC before matching immutable route periods.
+    started = new Date(Date.UTC(year, month, day, hour, minute, second) - (5 * 60 + 30) * 60 * 1000).toISOString();
   }
   const normalizedDid = row.called_did ?? `+91${did.replace(/^91/, "")}`;
   const route = routes.find((candidate) => candidate.did_e164 === normalizedDid);

@@ -28,7 +28,7 @@ export default function AdminDashboard() {
     <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
       <Metric icon={<PhoneCall size={17} />} label="Recorded calls" value={records.length} sub="from Supabase" />
       <Metric icon={<Route size={17} />} label="Active routes" value={routes.filter((route) => route.enabled).length} sub="verified server routes" />
-      <Metric icon={<Timer size={17} />} label="Avg. duration" value={formatDuration(averageDuration)} sub="recorded calls" />
+      <Metric icon={<Timer size={17} />} label="Avg. duration" value={averageDuration ? formatDuration(averageDuration) : "—"} sub="open a recording to detect duration" />
       <Metric icon={<CheckCircle2 size={17} />} label="Uploaded" value={records.filter((record) => record.upload_status === "uploaded").length} sub="private bucket objects" />
     </div>
     <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-5">

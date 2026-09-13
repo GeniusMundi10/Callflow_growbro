@@ -33,6 +33,17 @@ export interface LiveRoute {
   updated_at: string;
 }
 
+export interface RouteHistory {
+  route_id: string;
+  did_e164: string;
+  source_name: string;
+  agent_id: string | null;
+  agent_name: string;
+  agent_mobile: string;
+  effective_from: string;
+  effective_to: string | null;
+}
+
 export interface LiveAgent {
   id: string;
   full_name: string;
@@ -87,7 +98,7 @@ async function supabaseFetch<T>(path: string, init?: RequestInit): Promise<T> {
   return response.json() as Promise<T>;
 }
 
-function enrichFilenameMetadata(row: LiveRecording, routes: LiveRoute[]) {
+function enrichFilenameMetadata(row: LiveRecording, routes: LiveRoute[], history: RouteHistory[]) {
   const match = row.filename.match(/^inbound_(\d{8}-\d{6})_([^_]+)_([^_]+)_([^_]+)_([^_]+)_(.+)\.wav$/i);
   if (!match) return row;
   const [, stamp, caller, did, agent, destination] = match;
@@ -103,27 +114,34 @@ function enrichFilenameMetadata(row: LiveRecording, routes: LiveRoute[]) {
   }
   const normalizedDid = row.called_did ?? `+91${did.replace(/^91/, "")}`;
   const route = routes.find((candidate) => candidate.did_e164 === normalizedDid);
+  const callTime = new Date(started).getTime();
+  const historicalRoute = history.find((candidate) => candidate.did_e164 === normalizedDid && new Date(candidate.effective_from).getTime() <= callTime && (!candidate.effective_to || callTime < new Date(candidate.effective_to).getTime()));
   return {
     ...row,
     caller_number: row.caller_number ?? caller,
     called_did: normalizedDid,
-    source_name: row.source_name ?? route?.source_name ?? null,
-    agent_name: row.agent_name ?? route?.agent_name ?? agent,
-    agent_number: row.agent_number ?? route?.agent_mobile ?? `+91${destination.replace(/^91/, "")}`,
+    source_name: row.source_name ?? historicalRoute?.source_name ?? route?.source_name ?? null,
+    agent_name: row.agent_name ?? historicalRoute?.agent_name ?? agent,
+    agent_number: row.agent_number ?? historicalRoute?.agent_mobile ?? route?.agent_mobile ?? `+91${destination.replace(/^91/, "")}`,
     started_at: started,
   };
 }
 
 export async function fetchRecordings(): Promise<LiveRecording[]> {
-  const [rows, routes] = await Promise.all([
+  const [rows, routes, history] = await Promise.all([
     supabaseFetch<LiveRecording[]>("/rest/v1/call_recordings?select=*&order=started_at.desc.nullslast,created_at.desc&limit=500"),
     fetchRoutes(),
+    fetchRouteHistory(),
   ]);
-  return rows.map((row) => enrichFilenameMetadata(row, routes));
+  return rows.map((row) => enrichFilenameMetadata(row, routes, history));
 }
 
 export async function fetchRoutes(): Promise<LiveRoute[]> {
   return supabaseFetch<LiveRoute[]>("/rest/v1/telephony_routes?select=*&order=did_e164.asc&limit=100");
+}
+
+export async function fetchRouteHistory(): Promise<RouteHistory[]> {
+  return supabaseFetch<RouteHistory[]>("/rest/v1/telephony_route_history?select=route_id,did_e164,source_name,agent_id,agent_name,agent_mobile,effective_from,effective_to&order=effective_from.asc&limit=1000");
 }
 
 export async function fetchAgents(): Promise<LiveAgent[]> {

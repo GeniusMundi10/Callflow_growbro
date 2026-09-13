@@ -27,6 +27,8 @@ export interface LiveRoute {
   agent_name: string;
   agent_mobile: string;
   route_type: string;
+  delivery_mode: "mobile" | "web";
+  web_username: string | null;
   record_call: boolean;
   enabled: boolean;
   server_sync_status: string;
@@ -63,6 +65,10 @@ export interface RoutingChangeRequest {
   requested_agent_id: string;
   requested_agent_name: string;
   requested_agent_mobile: string;
+  previous_delivery_mode: "mobile" | "web";
+  previous_web_username: string | null;
+  requested_delivery_mode: "mobile" | "web";
+  requested_web_username: string | null;
   status: "pending" | "applying" | "applied" | "failed" | "rolled_back";
   error_message: string | null;
   transaction_id: string | null;
@@ -166,6 +172,32 @@ export async function setAgentCallPreference(agentName: string, webOnly: boolean
     method: "POST",
     headers: { Prefer: "resolution=merge-duplicates,return=representation" },
     body: JSON.stringify({ agent_name: agentName, web_only: webOnly }),
+  });
+  return rows[0];
+}
+
+export async function createDeliveryChangeRequest(route: LiveRoute, webOnly: boolean) {
+  const mode = webOnly ? "web" : "mobile";
+  const rows = await supabaseFetch<RoutingChangeRequest[]>("/rest/v1/routing_change_requests", {
+    method: "POST",
+    headers: { Prefer: "return=representation" },
+    body: JSON.stringify({
+      route_id: route.id,
+      did_e164: route.did_e164,
+      previous_agent_id: route.agent_id,
+      previous_agent_name: route.agent_name,
+      previous_agent_mobile: route.agent_mobile,
+      previous_delivery_mode: route.delivery_mode ?? "mobile",
+      previous_web_username: route.web_username ?? "",
+      requested_agent_id: route.agent_id,
+      requested_agent_name: route.agent_name,
+      requested_agent_mobile: route.agent_mobile,
+      requested_delivery_mode: mode,
+      requested_web_username: route.web_username ?? "",
+      requested_source_name: route.source_name,
+      status: "pending",
+      requested_by: "agent_app",
+    }),
   });
   return rows[0];
 }

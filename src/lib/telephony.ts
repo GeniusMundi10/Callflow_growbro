@@ -17,6 +17,7 @@ export interface LiveRecording {
   started_at: string | null;
   ended_at: string | null;
   duration_seconds: number | null;
+  billable_seconds: number | null;
   storage_bucket: string;
   storage_path: string;
   size_bytes: number | null;
@@ -241,6 +242,42 @@ function choosePrimaryCdr(rows: LiveCdrRecord[]) {
   })[0];
 }
 
+function recordingCall(recording: LiveRecording): LiveCall {
+  const uniqueId = recording.linked_id ?? recording.filename.match(/_(\d+(?:\.\d+)?)\.wav$/i)?.[1] ?? recording.id;
+  const answeredCall = recording.call_status === "answered" || (recording.disposition ?? "").toUpperCase() === "ANSWERED";
+  return {
+    record_key: `${uniqueId}:${recording.id}`,
+    started_at: recording.started_at ?? recording.created_at,
+    answered_at: answeredCall ? recording.started_at : null,
+    ended_at: recording.ended_at,
+    duration_seconds: recording.duration_seconds,
+    billable_seconds: recording.billable_seconds,
+    disposition: recording.disposition ?? (answeredCall ? "ANSWERED" : "NO ANSWER"),
+    caller_name: cleanCallerName(recording.caller_name),
+    caller_number: recording.caller_number,
+    called_number: recording.called_did,
+    context: null,
+    channel: null,
+    destination_channel: null,
+    last_app: null,
+    last_data: null,
+    unique_id: uniqueId,
+    linked_id: recording.linked_id,
+    direction: "inbound",
+    did_e164: recording.called_did,
+    source_name: recording.source_name,
+    agent_name: recording.agent_name,
+    agent_number: recording.agent_number,
+    extension: null,
+    destination: recording.agent_number,
+    recording_file: recording.filename,
+    created_at: recording.created_at,
+    id: recording.id,
+    client_name: recording.client_name ?? cleanCallerName(recording.caller_name),
+    recording,
+  };
+}
+
 export async function fetchCalls(): Promise<LiveCall[]> {
   const [cdrRows, recordingRows, clients] = await Promise.all([
     supabaseFetch<LiveCdrRecord[]>("/rest/v1/telephony_cdr_records?select=*&direction=eq.inbound&order=started_at.desc.nullslast&limit=1000"),
@@ -258,7 +295,7 @@ export async function fetchCalls(): Promise<LiveCall[]> {
     const key = recording.linked_id ?? recording.filename.match(/_(\d+(?:\.\d+)?)\.wav$/i)?.[1];
     if (key) recordingsById.set(key, recording);
   }
-  return Array.from(primaryByCall.values()).map((cdr) => {
+  const calls = Array.from(primaryByCall.values()).map((cdr) => {
     const key = cdr.unique_id ?? cdr.linked_id ?? cdr.record_key;
     const recording = recordingsById.get(key) ?? null;
     const client = clients.find((candidate) => normalizeCaller(candidate.phone_number) === normalizeCaller(cdr.caller_number));
@@ -270,6 +307,12 @@ export async function fetchCalls(): Promise<LiveCall[]> {
       recording,
     };
   });
+  const cdrKeys = new Set(primaryByCall.keys());
+  for (const recording of recordingRows) {
+    const key = recording.linked_id ?? recording.filename.match(/_(\d+(?:\.\d+)?)\.wav$/i)?.[1] ?? recording.id;
+    if (!cdrKeys.has(key)) calls.push(recordingCall(recording));
+  }
+  return calls.sort((a, b) => new Date(b.started_at ?? b.created_at).getTime() - new Date(a.started_at ?? a.created_at).getTime());
 }
 
 export async function fetchClients(): Promise<TelephonyClient[]> {

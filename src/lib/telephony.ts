@@ -197,9 +197,25 @@ function normalizeCaller(value: string | null | undefined) {
   return (value ?? "").replace(/\D/g, "").replace(/^0+/, "").replace(/^91/, "");
 }
 
+export function cleanCallerName(value: string | null | undefined) {
+  const cleaned = (value ?? "").replace(/^"|"$/g, "").trim();
+  return cleaned && !["unavailable", "unknown", "anonymous", "private", "restricted", "n/a"].includes(cleaned.toLowerCase()) ? cleaned : null;
+}
+
+export function callerLabel(name: string | null | undefined, number: string | null | undefined) {
+  return cleanCallerName(name) ?? formatPhone(number);
+}
+
+export function callerInitials(name: string | null | undefined, number: string | null | undefined) {
+  const label = cleanCallerName(name);
+  if (label) return label.split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase();
+  const digits = (number ?? "").replace(/\D/g, "");
+  return digits.slice(-2) || "?";
+}
+
 function enrichClient(row: LiveRecording, clients: TelephonyClient[]) {
   const client = clients.find((candidate) => normalizeCaller(candidate.phone_number) === normalizeCaller(row.caller_number));
-  return { ...row, client_id: client?.id ?? null, client_name: client?.display_name ?? row.caller_name ?? null };
+  return { ...row, caller_name: cleanCallerName(row.caller_name), client_id: client?.id ?? null, client_name: client?.display_name ?? cleanCallerName(row.caller_name) };
 }
 
 export async function fetchRecordings(): Promise<LiveRecording[]> {
@@ -247,7 +263,8 @@ export async function fetchCalls(): Promise<LiveCall[]> {
     return {
       ...cdr,
       id: cdr.record_key,
-      client_name: client?.display_name ?? cdr.caller_name ?? null,
+      caller_name: cleanCallerName(cdr.caller_name),
+      client_name: client?.display_name ?? cleanCallerName(cdr.caller_name),
       recording,
     };
   });

@@ -1,5 +1,6 @@
-import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
+  ArrowDownLeft,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -13,6 +14,9 @@ import {
 } from "lucide-react";
 import { DashboardLayout } from "../../components/DashboardLayout";
 import {
+  callerInitials,
+  callerLabel,
+  cleanCallerName,
   createSignedRecordingUrl,
   fetchCalls,
   formatDuration,
@@ -21,12 +25,29 @@ import {
 } from "../../lib/telephony";
 
 function dateLabel(value: string | null) {
-  if (!value) return "—";
+  if (!value) return "Unknown time";
   return new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
+}
+
+function dayLabel(value: string | null) {
+  if (!value) return "Earlier";
+  const date = new Date(value);
+  const today = new Date();
+  const yesterday = new Date();
+  yesterday.setDate(today.getDate() - 1);
+  if (date.toDateString() === today.toDateString()) return "Today";
+  if (date.toDateString() === yesterday.toDateString()) return "Yesterday";
+  return new Intl.DateTimeFormat("en-IN", { dateStyle: "medium" }).format(date);
 }
 
 function answered(call: LiveCall) {
   return (call.disposition ?? "").toUpperCase() === "ANSWERED";
+}
+
+function avatarTone(value: string | null | undefined) {
+  const tones = ["bg-cobalt text-white", "bg-emerald-500 text-white", "bg-violet-500 text-white", "bg-amber-400 text-white", "bg-rose-500 text-white"];
+  const hash = Array.from(value ?? "?").reduce((total, character) => total + character.charCodeAt(0), 0);
+  return tones[hash % tones.length];
 }
 
 export default function CallLogsPage() {
@@ -56,7 +77,7 @@ export default function CallLogsPage() {
 
   const agents = useMemo(() => Array.from(new Set(calls.map((call) => call.agent_name).filter(Boolean))) as string[], [calls]);
   const filtered = useMemo(() => calls.filter((call) => {
-    const haystack = [call.caller_number, call.client_name, call.did_e164, call.source_name, call.agent_name, call.disposition].join(" ").toLowerCase();
+    const haystack = [call.caller_number, call.client_name, call.caller_name, call.did_e164, call.source_name, call.agent_name].join(" ").toLowerCase();
     const matchesStatus = status === "all" || (status === "answered" ? answered(call) : !answered(call));
     return (!query || haystack.includes(query.toLowerCase())) && (agent === "all" || call.agent_name === agent) && matchesStatus;
   }), [calls, query, agent, status]);
@@ -64,6 +85,14 @@ export default function CallLogsPage() {
   const answeredCount = calls.filter(answered).length;
   const missedCount = calls.length - answeredCount;
   const totalTalkTime = calls.reduce((sum, call) => sum + (call.billable_seconds ?? 0), 0);
+  const grouped = useMemo(() => {
+    const groups = new Map<string, LiveCall[]>();
+    filtered.forEach((call) => {
+      const key = dayLabel(call.started_at);
+      groups.set(key, [...(groups.get(key) ?? []), call]);
+    });
+    return Array.from(groups.entries());
+  }, [filtered]);
 
   const togglePlayer = async (call: LiveCall) => {
     const recording = call.recording;
@@ -89,93 +118,52 @@ export default function CallLogsPage() {
 
   return (
     <DashboardLayout title="Call history">
-      <div className="flex flex-col gap-1">
-        <p className="text-sm text-slate-500">Every inbound call, with the details your team needs to follow up.</p>
+      <div className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
+        <div><p className="text-sm text-slate-500">A focused view of every customer call.</p><p className="mt-1 text-xs text-slate-400">Caller identity, route, outcome, and recording in one place.</p></div>
+        <button onClick={() => void load()} className="mt-3 inline-flex w-fit items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-medium text-slate-600 transition hover:bg-slate-50 sm:mt-0"><RefreshCw size={15} className={loading ? "animate-spin" : ""} /> Refresh</button>
       </div>
 
-      <div className="mt-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <SummaryCard label="Total calls" value={calls.length} icon={<PhoneCall size={17} />} />
-        <SummaryCard label="Answered" value={answeredCount} icon={<CheckCircle2 size={17} />} tone="green" />
-        <SummaryCard label="Missed" value={missedCount} icon={<PhoneMissed size={17} />} tone="red" />
-        <SummaryCard label="Talk time" value={formatDuration(totalTalkTime)} icon={<Clock3 size={17} />} />
-      </div>
+      <div className="mt-5 grid grid-cols-2 gap-3 lg:grid-cols-4"><SummaryCard label="All calls" value={calls.length} icon={<PhoneCall size={17} />} /><SummaryCard label="Answered" value={answeredCount} icon={<CheckCircle2 size={17} />} tone="green" /><SummaryCard label="Missed" value={missedCount} icon={<PhoneMissed size={17} />} tone="red" /><SummaryCard label="Talk time" value={formatDuration(totalTalkTime)} icon={<Clock3 size={17} />} /></div>
 
-      <div className="mt-6 flex flex-col gap-3 xl:flex-row xl:items-center">
-        <div className="relative min-w-0 flex-1">
-          <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-          <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search caller, number, source or agent" className="w-full rounded-xl border border-slate-200 bg-white py-2.5 pl-9 pr-3 text-sm outline-none transition focus:border-cobalt focus:ring-2 focus:ring-cobalt/10" />
-        </div>
-        <div className="flex gap-2 overflow-x-auto">
-          <FilterSelect value={status} onChange={setStatus} ariaLabel="Call status">
-            <option value="all">All calls</option>
-            <option value="answered">Answered</option>
-            <option value="missed">Missed</option>
-          </FilterSelect>
-          <FilterSelect value={agent} onChange={setAgent} ariaLabel="Sales agent">
-            <option value="all">All agents</option>
-            {agents.map((name) => <option key={name} value={name}>{name}</option>)}
-          </FilterSelect>
-          <button onClick={() => void load()} className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-medium text-slate-600 transition hover:bg-slate-50">
-            <RefreshCw size={15} className={loading ? "animate-spin" : ""} /> Refresh
-          </button>
-        </div>
-      </div>
+      <div className="mt-6 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4"><div className="flex flex-col gap-3 lg:flex-row"><div className="relative min-w-0 flex-1"><Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search by caller, number, source or agent" className="w-full rounded-xl border border-slate-200 bg-slate-50/70 py-2.5 pl-9 pr-3 text-sm outline-none transition focus:border-cobalt focus:bg-white focus:ring-2 focus:ring-cobalt/10" /></div><div className="flex gap-2"><FilterSelect value={status} onChange={setStatus} ariaLabel="Call status"><option value="all">All calls</option><option value="answered">Answered</option><option value="missed">Missed</option></FilterSelect><FilterSelect value={agent} onChange={setAgent} ariaLabel="Sales agent"><option value="all">All agents</option>{agents.map((name) => <option key={name} value={name}>{name}</option>)}</FilterSelect></div></div></div>
 
       {error && <div className="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}
-      <div className="mt-4 flex items-center justify-between text-xs text-slate-400">
-        <span>{filtered.length} {filtered.length === 1 ? "call" : "calls"}</span>
-        <span className="hidden sm:inline">Recordings are available for answered calls only</span>
-      </div>
+      <div className="mt-5 flex items-center justify-between"><p className="text-sm font-medium text-slate-600">{filtered.length} {filtered.length === 1 ? "call" : "calls"}</p><p className="hidden text-xs text-slate-400 sm:block">Recordings appear for answered calls</p></div>
 
-      <div className="mt-3 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[920px] text-left text-sm">
-            <thead className="border-b border-slate-100 bg-slate-50/70 text-[11px] font-semibold uppercase tracking-[0.12em] text-slate-400">
-              <tr><th className="px-5 py-3.5">Caller</th><th className="px-5 py-3.5">Route</th><th className="px-5 py-3.5">Agent</th><th className="px-5 py-3.5">Time</th><th className="px-5 py-3.5">Duration</th><th className="px-5 py-3.5">Status</th><th className="px-5 py-3.5 text-right">Recording</th></tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {filtered.map((call) => {
-                const isAnswered = answered(call);
-                const recordingReady = isAnswered && call.recording?.upload_status === "uploaded";
-                const isOpen = expandedId === call.id;
-                return (
-                  <Fragment key={call.id}>
-                    <tr className={`transition-colors ${isOpen ? "bg-cobalt/[0.03]" : "hover:bg-slate-50/80"}`}>
-                      <td className="px-5 py-4"><p className="font-semibold text-ink">{call.client_name ?? "Unknown caller"}</p><p className="mt-0.5 text-xs text-slate-500">{formatPhone(call.caller_number)}</p></td>
-                      <td className="px-5 py-4"><p className="font-medium text-slate-700">{formatPhone(call.did_e164 ?? call.called_number)}</p><p className="mt-0.5 text-xs text-slate-400">{call.source_name ?? "Unassigned source"}</p></td>
-                      <td className="px-5 py-4"><p className="font-medium text-slate-700">{call.agent_name ?? "Unassigned"}</p><p className="mt-0.5 text-xs text-slate-400">{formatPhone(call.agent_number)}</p></td>
-                      <td className="px-5 py-4 whitespace-nowrap text-slate-600">{dateLabel(call.started_at)}</td>
-                      <td className="px-5 py-4"><p className="font-medium text-slate-700">{formatDuration(call.duration_seconds)}</p><p className="mt-0.5 text-xs text-slate-400">{isAnswered ? `${formatDuration(call.billable_seconds)} talk` : "No answer"}</p></td>
-                      <td className="px-5 py-4"><StatusBadge answered={isAnswered} /></td>
-                      <td className="px-5 py-4 text-right">
-                        {recordingReady ? <button disabled={audioLoading === call.id} onClick={() => void togglePlayer(call)} className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition ${isOpen ? "bg-cobalt text-white" : "bg-ink text-white hover:bg-navy-800"} disabled:cursor-not-allowed disabled:opacity-50`}>{audioLoading === call.id ? <Loader2 size={13} className="animate-spin" /> : <Headphones size={13} />}{audioLoading === call.id ? "Loading" : isOpen ? "Hide" : "Listen"}{isOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}</button> : <span className="text-xs text-slate-300">—</span>}
-                      </td>
-                    </tr>
-                    {isOpen && audioUrls[call.id] && <tr className="bg-cobalt/[0.03]"><td colSpan={7} className="px-5 pb-5 pt-0"><div className="rounded-2xl border border-cobalt/15 bg-white p-4 shadow-sm"><div className="flex flex-col gap-3 md:flex-row md:items-center"><div className="flex min-w-0 flex-1 items-center gap-3"><div className="rounded-xl bg-cobalt/10 p-2.5 text-cobalt"><Headphones size={17} /></div><div className="min-w-0"><p className="truncate text-sm font-semibold text-ink">Call recording</p><p className="text-xs text-slate-400">{formatPhone(call.caller_number)} · {formatDuration(call.billable_seconds)} talk time</p></div></div><audio className="h-10 w-full md:max-w-xl" controls autoPlay preload="metadata" src={audioUrls[call.id]} /></div></div></td></tr>}
-                  </Fragment>
-                );
-              })}
-              {!loading && filtered.length === 0 && <tr><td colSpan={7} className="px-5 py-16 text-center"><div className="mx-auto flex max-w-xs flex-col items-center"><PhoneCall size={24} className="text-slate-300" /><p className="mt-3 text-sm font-medium text-slate-600">No calls found</p><p className="mt-1 text-xs text-slate-400">Try changing your filters or search.</p></div></td></tr>}
-              {loading && <tr><td colSpan={7} className="px-5 py-16 text-center text-sm text-slate-400">Loading call history…</td></tr>}
-            </tbody>
-          </table>
-        </div>
-      </div>
+      {loading && <div className="mt-3 rounded-2xl border border-slate-200 bg-white py-16 text-center text-sm text-slate-400">Loading call history…</div>}
+      {!loading && filtered.length === 0 && <div className="mt-3 rounded-2xl border border-dashed border-slate-200 bg-white py-16 text-center"><PhoneCall size={25} className="mx-auto text-slate-300" /><p className="mt-3 text-sm font-semibold text-slate-600">No calls found</p><p className="mt-1 text-xs text-slate-400">Try a different search or filter.</p></div>}
+
+      {!loading && grouped.map(([group, groupCalls]) => <section key={group} className="mt-6"><div className="mb-2 flex items-center gap-3"><span className="text-xs font-bold uppercase tracking-[0.14em] text-slate-400">{group}</span><div className="h-px flex-1 bg-slate-200" /></div><div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">{groupCalls.map((call, index) => <Fragment key={call.id}><CallCard call={call} expanded={expandedId === call.id} audioUrl={audioUrls[call.id]} audioLoading={audioLoading === call.id} onToggle={() => void togglePlayer(call)} first={index === 0} /></Fragment>)}</div></section>)}
     </DashboardLayout>
   );
 }
 
-function SummaryCard({ label, value, icon, tone = "blue" }: { label: string; value: string | number; icon: React.ReactNode; tone?: "blue" | "green" | "red" }) {
+function CallCard({ call, expanded, audioUrl, audioLoading, onToggle, first }: { call: LiveCall; expanded: boolean; audioUrl?: string; audioLoading: boolean; onToggle: () => void; first: boolean }) {
+  const isAnswered = answered(call);
+  const ready = isAnswered && call.recording?.upload_status === "uploaded";
+  const name = cleanCallerName(call.client_name) ?? cleanCallerName(call.caller_name);
+  const number = formatPhone(call.caller_number);
+  const identity = callerLabel(name, call.caller_number);
+  const initials = callerInitials(name, call.caller_number);
+  const tone = avatarTone(call.caller_number);
+  return <div className={`${!first ? "border-t border-slate-100" : ""} transition-colors hover:bg-slate-50/70 ${expanded ? "bg-cobalt/[0.025]" : ""}`}>
+    <div className="flex gap-3 p-4 sm:gap-4 sm:p-5">
+      <div className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-sm font-semibold shadow-sm ${tone}`}>{initials}</div>
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between"><div className="min-w-0"><p className="truncate text-[15px] font-semibold text-ink">{identity}</p><p className="mt-0.5 text-sm text-slate-500">{number}</p>{name && <p className="mt-1 text-[11px] text-slate-400">Caller identified</p>}</div><div className="flex items-center gap-2 sm:pl-3"><span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs font-semibold ${isAnswered ? "bg-emerald-50 text-emerald-700" : "bg-red-50 text-red-600"}`}>{isAnswered ? <CheckCircle2 size={13} /> : <PhoneMissed size={13} />}{isAnswered ? "Answered" : "Missed"}</span>{isAnswered ? <ArrowDownLeft size={15} className="text-emerald-500" /> : <ArrowDownLeft size={15} className="text-red-400" />}</div></div>
+        <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-slate-400"><span className="font-medium text-slate-600">{formatPhone(call.did_e164 ?? call.called_number)}</span><span>{call.source_name ?? "Direct line"}</span><span>{call.agent_name ?? "Unassigned"}</span><span>{dateLabel(call.started_at)}</span></div>
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3"><div className="flex items-center gap-4 text-xs"><span><span className="text-slate-400">Duration </span><strong className="font-semibold text-slate-700">{formatDuration(call.duration_seconds)}</strong></span>{isAnswered && <span><span className="text-slate-400">Talk time </span><strong className="font-semibold text-slate-700">{formatDuration(call.billable_seconds)}</strong></span>}{ready && <span className="inline-flex items-center gap-1.5 text-cobalt"><Headphones size={13} /> Recording ready</span>}</div>{ready && <button disabled={audioLoading} onClick={onToggle} className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition ${expanded ? "bg-cobalt text-white" : "bg-ink text-white hover:bg-navy-800"} disabled:cursor-not-allowed disabled:opacity-50`}>{audioLoading ? <Loader2 size={13} className="animate-spin" /> : <Headphones size={13} />}{audioLoading ? "Loading" : expanded ? "Hide recording" : "Listen"}{expanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}</button>}</div>
+      </div>
+    </div>
+    {expanded && audioUrl && <div className="border-t border-cobalt/10 bg-cobalt/[0.025] px-4 pb-5 pt-4 sm:px-5"><div className="rounded-2xl border border-cobalt/15 bg-white p-4"><div className="mb-3 flex items-center gap-3"><span className="rounded-xl bg-cobalt/10 p-2 text-cobalt"><Headphones size={16} /></span><div><p className="text-sm font-semibold text-ink">Call recording</p><p className="text-xs text-slate-400">{number} · {formatDuration(call.billable_seconds)} talk time</p></div></div><audio className="h-10 w-full" controls autoPlay preload="metadata" src={audioUrl} /></div></div>}
+  </div>;
+}
+
+function SummaryCard({ label, value, icon, tone = "blue" }: { label: string; value: string | number; icon: ReactNode; tone?: "blue" | "green" | "red" }) {
   const colors = { blue: "bg-cobalt/10 text-cobalt", green: "bg-emerald-50 text-emerald-600", red: "bg-red-50 text-red-500" };
   return <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"><div className="flex items-center justify-between"><span className="text-xs font-medium text-slate-500">{label}</span><span className={`rounded-xl p-2 ${colors[tone]}`}>{icon}</span></div><p className="mt-3 text-2xl font-semibold tracking-tight text-ink">{value}</p></div>;
 }
 
-function FilterSelect({ value, onChange, ariaLabel, children }: { value: string; onChange: (value: string) => void; ariaLabel: string; children: React.ReactNode }) {
-  return <select aria-label={ariaLabel} value={value} onChange={(event) => onChange(event.target.value)} className="shrink-0 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm font-medium text-slate-600 outline-none focus:border-cobalt">{children}</select>;
+function FilterSelect({ value, onChange, ariaLabel, children }: { value: string; onChange: (value: string) => void; ariaLabel: string; children: ReactNode }) {
+  return <select aria-label={ariaLabel} value={value} onChange={(event) => onChange(event.target.value)} className="min-w-0 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm font-medium text-slate-600 outline-none focus:border-cobalt">{children}</select>;
 }
-
-function StatusBadge({ answered: isAnswered }: { answered: boolean }) {
-  return isAnswered ? <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1.5 text-xs font-medium text-emerald-700"><CheckCircle2 size={13} /> Answered</span> : <span className="inline-flex items-center gap-1.5 rounded-full bg-red-50 px-2.5 py-1.5 text-xs font-medium text-red-600"><PhoneMissed size={13} /> Missed</span>;
-}
-
-void Clock3;

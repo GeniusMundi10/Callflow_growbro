@@ -33,9 +33,18 @@ body {
 }
 
 @media (max-width: 767px) {
+  html,
+  body {
+    overflow-x: hidden;
+  }
+
   .mobile-app-main {
     padding-top: 1rem;
     padding-bottom: calc(5.5rem + env(safe-area-inset-bottom));
+  }
+
+  .mobile-app-main table {
+    display: none;
   }
 }
 

@@ -11,8 +11,6 @@ import AgentsPage from "./pages/admin/AgentsPage";
 import CallLogsPage from "./pages/admin/CallLogsPage";
 import ClientsPage from "./pages/admin/ClientsPage";
 import AgentDashboard from "./pages/agent/AgentDashboard";
-import MyCallsPage from "./pages/agent/MyCallsPage";
-import RecordingsPage from "./pages/agent/RecordingsPage";
 
 function RootRedirect() {
   const { user } = useAuth();
@@ -81,7 +79,7 @@ function AppRoutes() {
         path="/agent/calls"
         element={
           <ProtectedRoute role="sales_agent">
-            <MyCallsPage />
+            <CallLogsPage agentOnly />
           </ProtectedRoute>
         }
       />
@@ -89,7 +87,7 @@ function AppRoutes() {
         path="/agent/recordings"
         element={
           <ProtectedRoute role="sales_agent">
-            <RecordingsPage />
+            <Navigate to="/agent/calls" replace />
           </ProtectedRoute>
         }
       />

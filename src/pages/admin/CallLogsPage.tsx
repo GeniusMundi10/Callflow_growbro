@@ -13,6 +13,7 @@ import {
   Search,
 } from "lucide-react";
 import { DashboardLayout } from "../../components/DashboardLayout";
+import { useAuth } from "../../context/AuthContext";
 import {
   callerInitials,
   callerLabel,
@@ -50,7 +51,8 @@ function avatarTone(value: string | null | undefined) {
   return tones[hash % tones.length];
 }
 
-export default function CallLogsPage() {
+export default function CallLogsPage({ agentOnly = false }: { agentOnly?: boolean }) {
+  const { user } = useAuth();
   const [calls, setCalls] = useState<LiveCall[]>([]);
   const [query, setQuery] = useState("");
   const [agent, setAgent] = useState("all");
@@ -65,13 +67,14 @@ export default function CallLogsPage() {
     setLoading(true);
     setError(null);
     try {
-      setCalls(await fetchCalls());
+      const allCalls = await fetchCalls();
+      setCalls(agentOnly && user ? allCalls.filter((call) => call.agent_name === user.name) : allCalls);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to load call history");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [agentOnly, user]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -117,7 +120,7 @@ export default function CallLogsPage() {
   };
 
   return (
-    <DashboardLayout title="Call history">
+    <DashboardLayout title="Call logs">
       <div className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
         <div><p className="text-sm text-slate-500">A focused view of every customer call.</p><p className="mt-1 text-xs text-slate-400">Caller identity, route, outcome, and recording in one place.</p></div>
         <button onClick={() => void load()} className="mt-3 inline-flex w-fit items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-medium text-slate-600 transition hover:bg-slate-50 sm:mt-0"><RefreshCw size={15} className={loading ? "animate-spin" : ""} /> Refresh</button>

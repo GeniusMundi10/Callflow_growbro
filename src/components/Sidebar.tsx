@@ -1,5 +1,5 @@
 import { NavLink } from "react-router-dom";
-import { LayoutDashboard, Activity, PhoneCall, Users, Hash, Mic, History, UserRound } from "lucide-react";
+import { LayoutDashboard, Activity, Users, Hash, History, UserRound } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { Logo } from "./Logo";
 
@@ -13,8 +13,7 @@ const adminLinks = [
 
 const agentLinks = [
   { to: "/agent", label: "Dashboard", icon: LayoutDashboard, end: true },
-  { to: "/agent/calls", label: "My calls", icon: PhoneCall },
-  { to: "/agent/recordings", label: "Recordings", icon: Mic },
+  { to: "/agent/calls", label: "Call logs", icon: History },
 ];
 
 export function Sidebar() {

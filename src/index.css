@@ -28,6 +28,17 @@ body {
   padding-left: env(safe-area-inset-left);
 }
 
+.mobile-bottom-nav {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+@media (max-width: 767px) {
+  .mobile-app-main {
+    padding-top: 1rem;
+    padding-bottom: calc(5.5rem + env(safe-area-inset-bottom));
+  }
+}
+
 button,
 input,
 select,

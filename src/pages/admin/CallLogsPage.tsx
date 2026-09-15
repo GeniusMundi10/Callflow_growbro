@@ -29,7 +29,7 @@ export default function CallLogsPage() {
 
   const agents = useMemo(() => Array.from(new Set(records.map((r) => r.agent_name).filter(Boolean))) as string[], [records]);
   const filtered = useMemo(() => records.filter((record) => {
-    const haystack = [record.filename, record.caller_number, record.called_did, record.source_name, record.agent_name].join(" ").toLowerCase();
+    const haystack = [record.filename, record.caller_number, record.client_name, record.called_did, record.source_name, record.agent_name].join(" ").toLowerCase();
     return (!query || haystack.includes(query.toLowerCase())) && (agent === "all" || record.agent_name === agent);
   }), [records, query, agent]);
 
@@ -64,10 +64,10 @@ export default function CallLogsPage() {
             return <Fragment key={record.id}>
               <tr className={`transition-colors ${isOpen ? "bg-cobalt/[0.03]" : "hover:bg-slate-50"}`}>
                 <td className="px-5 py-4"><p className="font-medium text-ink">{record.agent_name ?? "Unassigned"}</p><p className="text-xs text-slate-400">{dateLabel(record.started_at)}</p></td>
-                <td className="px-5 py-4 text-slate-600">{formatPhone(record.caller_number)}</td>
+                <td className="px-5 py-4"><p className="font-medium text-ink">{record.client_name ?? "Unknown client"}</p><p className="text-xs text-slate-500">{formatPhone(record.caller_number)}</p></td>
                 <td className="px-5 py-4"><p className="text-slate-600">{formatPhone(record.called_did)}</p><p className="text-xs text-slate-400">{record.source_name ?? "Unknown source"}</p></td>
                 <td className="px-5 py-4"><p className="text-slate-600">{formatDuration(duration)}</p>{record.duration_seconds === null && duration !== null && <p className="text-[10px] text-emerald-600">detected from audio</p>}</td>
-                <td className="px-5 py-4"><span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-1 text-xs text-emerald-700"><Check size={12} /> {record.upload_status}</span></td>
+                <td className="px-5 py-4"><span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-1 text-xs text-emerald-700"><Check size={12} /> {record.call_status ?? record.disposition ?? record.upload_status}</span></td>
                 <td className="px-5 py-4 text-right"><button disabled={record.upload_status !== "uploaded" || audioLoading === record.id} onClick={() => void togglePlayer(record)} className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition ${isOpen ? "bg-cobalt text-white" : "bg-ink text-white hover:bg-navy-800"} disabled:cursor-not-allowed disabled:opacity-40`}>{audioLoading === record.id ? <Loader2 size={13} className="animate-spin" /> : <Headphones size={13} />}{audioLoading === record.id ? "Preparing…" : isOpen ? "Hide player" : "Listen"}{isOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}</button></td>
               </tr>
               {isOpen && <tr key={`${record.id}-player`} className="bg-cobalt/[0.03]"><td colSpan={6} className="px-5 pb-5 pt-0"><div className="rounded-2xl border border-cobalt/15 bg-white p-4 shadow-sm"><div className="flex flex-col gap-3 lg:flex-row lg:items-center"><div className="flex min-w-0 flex-1 items-center gap-3"><div className="rounded-xl bg-cobalt/10 p-2.5 text-cobalt"><Headphones size={17} /></div><div className="min-w-0"><p className="truncate text-sm font-semibold text-ink">Recording · {record.agent_name ?? "Unassigned"}</p><p className="text-xs text-slate-400">{formatBytes(record.size_bytes)} · private Supabase storage · link expires in 15 minutes</p></div></div>{audioUrls[record.id] ? <audio className="h-10 w-full max-w-xl" controls autoPlay preload="metadata" src={audioUrls[record.id]} onLoadedMetadata={(event) => { const seconds = readWavDuration(event); if (seconds !== null) setDetectedDurations((current) => ({ ...current, [record.id]: seconds })); }} /> : <div className="text-xs text-slate-400">Preparing secure player…</div>}</div></div></td></tr>}

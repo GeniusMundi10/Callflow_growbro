@@ -5,6 +5,11 @@ export interface LiveRecording {
   linked_id: string | null;
   filename: string;
   caller_number: string | null;
+  caller_name: string | null;
+  client_id: string | null;
+  client_name: string | null;
+  call_status: string | null;
+  disposition: string | null;
   called_did: string | null;
   source_name: string | null;
   agent_name: string | null;
@@ -17,6 +22,18 @@ export interface LiveRecording {
   size_bytes: number | null;
   upload_status: "pending" | "uploading" | "uploaded" | "failed";
   uploaded_at: string | null;
+  created_at: string;
+}
+
+export interface TelephonyClient {
+  id: string;
+  phone_number: string;
+  display_name: string | null;
+  name_source: "manual" | "provider" | "imported";
+  lookup_status: "not_requested" | "pending" | "found" | "not_found" | "failed";
+  notes: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface LiveRoute {
@@ -141,13 +158,36 @@ function enrichFilenameMetadata(row: LiveRecording, routes: LiveRoute[], history
   };
 }
 
+function normalizeCaller(value: string | null | undefined) {
+  return (value ?? "").replace(/\D/g, "").replace(/^0+/, "").replace(/^91/, "");
+}
+
+function enrichClient(row: LiveRecording, clients: TelephonyClient[]) {
+  const client = clients.find((candidate) => normalizeCaller(candidate.phone_number) === normalizeCaller(row.caller_number));
+  return { ...row, client_id: client?.id ?? null, client_name: client?.display_name ?? row.caller_name ?? null };
+}
+
 export async function fetchRecordings(): Promise<LiveRecording[]> {
-  const [rows, routes, history] = await Promise.all([
+  const [rows, routes, history, clients] = await Promise.all([
     supabaseFetch<LiveRecording[]>("/rest/v1/call_recordings?select=*&order=started_at.desc.nullslast,created_at.desc&limit=500"),
     fetchRoutes(),
     fetchRouteHistory(),
+    fetchClients(),
   ]);
-  return rows.map((row) => enrichFilenameMetadata(row, routes, history));
+  return rows.map((row) => enrichClient(enrichFilenameMetadata(row, routes, history), clients));
+}
+
+export async function fetchClients(): Promise<TelephonyClient[]> {
+  return supabaseFetch<TelephonyClient[]>("/rest/v1/telephony_clients?select=*&order=updated_at.desc&limit=1000");
+}
+
+export async function upsertTelephonyClient(input: { phone_number: string; display_name: string | null; notes?: string | null }) {
+  const rows = await supabaseFetch<TelephonyClient[]>("/rest/v1/telephony_clients", {
+    method: "POST",
+    headers: { Prefer: "resolution=merge-duplicates,return=representation" },
+    body: JSON.stringify({ phone_number: input.phone_number, display_name: input.display_name || null, name_source: "manual", lookup_status: input.display_name ? "found" : "not_requested", notes: input.notes ?? null }),
+  });
+  return rows[0];
 }
 
 export async function fetchRoutes(): Promise<LiveRoute[]> {

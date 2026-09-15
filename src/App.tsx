@@ -9,6 +9,7 @@ import AdminDashboard from "./pages/admin/AdminDashboard";
 import NumbersPage from "./pages/admin/NumbersPage";
 import AgentsPage from "./pages/admin/AgentsPage";
 import CallLogsPage from "./pages/admin/CallLogsPage";
+import ClientsPage from "./pages/admin/ClientsPage";
 import AgentDashboard from "./pages/agent/AgentDashboard";
 import MyCallsPage from "./pages/agent/MyCallsPage";
 import RecordingsPage from "./pages/agent/RecordingsPage";
@@ -56,6 +57,14 @@ function AppRoutes() {
         element={
           <ProtectedRoute role="admin">
             <CallLogsPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/admin/clients"
+        element={
+          <ProtectedRoute role="admin">
+            <ClientsPage />
           </ProtectedRoute>
         }
       />

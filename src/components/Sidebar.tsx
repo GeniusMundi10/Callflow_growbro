@@ -49,10 +49,10 @@ export function Sidebar() {
 
       <div className="mx-3 mb-4 rounded-xl border border-white/10 bg-white/5 p-4 text-xs text-slate-300">
         <p className="flex items-center gap-1.5 font-medium text-white">
-          <Activity size={13} className="text-accent" /> Operations console
+          <Activity size={13} className="text-accent" /> Call operations
         </p>
         <p className="mt-1 leading-relaxed">
-          Live call records, private recordings, and verified routing data from Supabase.
+          Monitor calls, recordings, numbers, and your sales team in one place.
         </p>
       </div>
     </aside>

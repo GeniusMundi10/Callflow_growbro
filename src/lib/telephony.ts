@@ -25,6 +25,41 @@ export interface LiveRecording {
   created_at: string;
 }
 
+export interface LiveCdrRecord {
+  record_key: string;
+  started_at: string | null;
+  answered_at: string | null;
+  ended_at: string | null;
+  duration_seconds: number | null;
+  billable_seconds: number | null;
+  disposition: string | null;
+  caller_name: string | null;
+  caller_number: string | null;
+  called_number: string | null;
+  context: string | null;
+  channel: string | null;
+  destination_channel: string | null;
+  last_app: string | null;
+  last_data: string | null;
+  unique_id: string | null;
+  linked_id: string | null;
+  direction: string | null;
+  did_e164: string | null;
+  source_name: string | null;
+  agent_name: string | null;
+  agent_number: string | null;
+  extension: string | null;
+  destination: string | null;
+  recording_file: string | null;
+  created_at: string;
+}
+
+export interface LiveCall extends LiveCdrRecord {
+  id: string;
+  client_name: string | null;
+  recording: LiveRecording | null;
+}
+
 export interface TelephonyClient {
   id: string;
   phone_number: string;
@@ -175,6 +210,47 @@ export async function fetchRecordings(): Promise<LiveRecording[]> {
     fetchClients(),
   ]);
   return rows.map((row) => enrichClient(enrichFilenameMetadata(row, routes, history), clients));
+}
+
+function isAnswered(disposition: string | null) {
+  return (disposition ?? "").toUpperCase() === "ANSWERED";
+}
+
+function choosePrimaryCdr(rows: LiveCdrRecord[]) {
+  return [...rows].sort((a, b) => {
+    if (isAnswered(a.disposition) !== isAnswered(b.disposition)) return isAnswered(a.disposition) ? -1 : 1;
+    return (b.billable_seconds ?? 0) - (a.billable_seconds ?? 0) || (b.duration_seconds ?? 0) - (a.duration_seconds ?? 0) || b.record_key.localeCompare(a.record_key);
+  })[0];
+}
+
+export async function fetchCalls(): Promise<LiveCall[]> {
+  const [cdrRows, recordingRows, clients] = await Promise.all([
+    supabaseFetch<LiveCdrRecord[]>("/rest/v1/telephony_cdr_records?select=*&direction=eq.inbound&order=started_at.desc.nullslast&limit=1000"),
+    fetchRecordings(),
+    fetchClients(),
+  ]);
+  const primaryByCall = new Map<string, LiveCdrRecord>();
+  for (const row of cdrRows) {
+    const key = row.unique_id ?? row.linked_id ?? row.record_key;
+    const current = primaryByCall.get(key);
+    primaryByCall.set(key, current ? choosePrimaryCdr([current, row]) : row);
+  }
+  const recordingsById = new Map<string, LiveRecording>();
+  for (const recording of recordingRows) {
+    const key = recording.linked_id ?? recording.filename.match(/_(\d+(?:\.\d+)?)\.wav$/i)?.[1];
+    if (key) recordingsById.set(key, recording);
+  }
+  return Array.from(primaryByCall.values()).map((cdr) => {
+    const key = cdr.unique_id ?? cdr.linked_id ?? cdr.record_key;
+    const recording = recordingsById.get(key) ?? null;
+    const client = clients.find((candidate) => normalizeCaller(candidate.phone_number) === normalizeCaller(cdr.caller_number));
+    return {
+      ...cdr,
+      id: cdr.record_key,
+      client_name: client?.display_name ?? cdr.caller_name ?? null,
+      recording,
+    };
+  });
 }
 
 export async function fetchClients(): Promise<TelephonyClient[]> {

@@ -198,7 +198,9 @@ function normalizeCaller(value: string | null | undefined) {
 }
 
 export function cleanCallerName(value: string | null | undefined) {
-  const cleaned = (value ?? "").replace(/^"|"$/g, "").trim();
+  const raw = (value ?? "").trim();
+  const structured = raw.match(/^\s*"?([^"<]*)"?\s*<[^>]+>\s*$/);
+  const cleaned = (structured?.[1] ?? raw).replace(/^"|"$/g, "").trim();
   return cleaned && !["unavailable", "unknown", "anonymous", "private", "restricted", "n/a"].includes(cleaned.toLowerCase()) ? cleaned : null;
 }
 

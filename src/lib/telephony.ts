@@ -59,6 +59,41 @@ export interface LiveCall extends LiveCdrRecord {
   id: string;
   client_name: string | null;
   recording: LiveRecording | null;
+  analysis?: TelephonyCallAnalysis | null;
+}
+
+export interface TelephonyCallAnalysis {
+  id: string;
+  recording_id: string;
+  transcript: string | null;
+  transcript_language: string | null;
+  transcript_status: "pending" | "processing" | "completed" | "failed";
+  analysis_status: "pending" | "processing" | "completed" | "failed";
+  analysis_error: string | null;
+  customer_name: string | null;
+  company_name: string | null;
+  phone_number: string | null;
+  product_requirement: string | null;
+  budget_range: string | null;
+  timeline_for_purchase: string | null;
+  decision_maker_status: string | null;
+  key_objections: string | null;
+  next_follow_up_date: string | null;
+  next_action_required: string | null;
+  summary: string | null;
+  sentiment: "positive" | "neutral" | "negative" | null;
+  lead_score: number | null;
+  estimated_revenue: number | null;
+  revenue_category: "high_potential" | "needs_followup" | "low_potential" | "no_conversation" | null;
+  buying_signals: string[] | null;
+  pain_points: string[] | null;
+  competitor_mentions: string[] | null;
+  compliance_or_risk_flags: string[] | null;
+  call_quality_score: number | null;
+  analyzed_by: string | null;
+  analyzed_at: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface TelephonyClient {
@@ -288,6 +323,8 @@ export async function fetchCalls(): Promise<LiveCall[]> {
     fetchRecordings(),
     fetchClients(),
   ]);
+  const analyses = await fetchCallAnalyses(recordingRows.map((recording) => recording.id));
+  const analysisByRecording = new Map(analyses.map((analysis) => [analysis.recording_id, analysis]));
   const primaryByCall = new Map<string, LiveCdrRecord>();
   for (const row of cdrRows) {
     const key = row.unique_id ?? row.linked_id ?? row.record_key;
@@ -299,7 +336,7 @@ export async function fetchCalls(): Promise<LiveCall[]> {
     const key = recording.linked_id ?? recording.filename.match(/_(\d+(?:\.\d+)?)\.wav$/i)?.[1];
     if (key) recordingsById.set(key, recording);
   }
-  const calls = Array.from(primaryByCall.values()).map((cdr) => {
+  const calls: LiveCall[] = Array.from(primaryByCall.values()).map((cdr) => {
     const key = cdr.unique_id ?? cdr.linked_id ?? cdr.record_key;
     const recording = recordingsById.get(key) ?? null;
     const client = clients.find((candidate) => normalizeCaller(candidate.phone_number) === normalizeCaller(cdr.caller_number));
@@ -311,12 +348,17 @@ export async function fetchCalls(): Promise<LiveCall[]> {
       caller_name: cleanCallerName(cdr.caller_name),
       client_name: client?.display_name ?? cleanCallerName(cdr.caller_name),
       recording,
+      analysis: recording ? analysisByRecording.get(recording.id) ?? null : null,
     };
   });
   const cdrKeys = new Set(primaryByCall.keys());
   for (const recording of recordingRows) {
     const key = recording.linked_id ?? recording.filename.match(/_(\d+(?:\.\d+)?)\.wav$/i)?.[1] ?? recording.id;
-    if (!cdrKeys.has(key)) calls.push(recordingCall(recording));
+    if (!cdrKeys.has(key)) {
+      const call = recordingCall(recording);
+      call.analysis = analysisByRecording.get(recording.id) ?? null;
+      calls.push(call);
+    }
   }
   return calls.sort((a, b) => new Date(b.started_at ?? b.created_at).getTime() - new Date(a.started_at ?? a.created_at).getTime());
 }
@@ -468,4 +510,10 @@ export function formatBytes(bytes: number | null | undefined) {
 export function readWavDuration(event: SyntheticEvent<HTMLAudioElement>) {
   const duration = event.currentTarget.duration;
   return Number.isFinite(duration) ? Math.round(duration) : null;
+}
+
+export async function fetchCallAnalyses(recordingIds: string[]) {
+  if (recordingIds.length === 0) return [] as TelephonyCallAnalysis[];
+  const encoded = recordingIds.map((id) => encodeURIComponent(id)).join(",");
+  return supabaseFetch<TelephonyCallAnalysis[]>(`/rest/v1/telephony_call_analyses?recording_id=in.(${encoded})&select=*&limit=1000`);
 }

@@ -30,9 +30,11 @@ function config() {
   const supabaseUrl = process.env.CALLINGFLOW_SUPABASE_URL || process.env.SUPABASE_URL;
   const serviceKey = process.env.CALLINGFLOW_SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY;
   const openAiKey = process.env.OPENAI_API_KEY;
+  const wisprFlowKey = process.env.WISPR_FLOW_API_KEY;
   if (!supabaseUrl || !serviceKey) throw new Error("CallingFlow Supabase server secrets are not configured");
-  if (!openAiKey) throw new Error("OPENAI_API_KEY is not configured on the server");
-  return { supabaseUrl: supabaseUrl.replace(/\/$/, ""), serviceKey, openAiKey };
+  if (!wisprFlowKey) throw new Error("WISPR_FLOW_API_KEY is not configured on the server");
+  if (!openAiKey) throw new Error("OPENAI_API_KEY is required for structured sales-field extraction");
+  return { supabaseUrl: supabaseUrl.replace(/\/$/, ""), serviceKey, openAiKey, wisprFlowKey };
 }
 
 function supabaseHeaders(serviceKey: string, json = false): Record<string, string> {
@@ -105,19 +107,173 @@ async function downloadRecording(recording: AnyRecord) {
   return { bytes, contentType: response.headers.get("content-type") || "audio/wav", filename: recording.filename || "call.wav" };
 }
 
-async function transcribe(recording: AnyRecord) {
+type DecodedWav = { sampleRate: number; channels: number; bitsPerSample: number; audioFormat: number; samples: Float32Array };
+
+function readAscii(view: DataView, offset: number, length: number) {
+  return Array.from({ length }, (_, index) => String.fromCharCode(view.getUint8(offset + index))).join("");
+}
+
+function decodeWav(bytes: Uint8Array): DecodedWav {
+  if (bytes.length < 44 || readAscii(new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), 0, 4) !== "RIFF" || readAscii(new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), 8, 4) !== "WAVE") {
+    throw new Error("Wispr Flow requires WAV audio recordings");
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let audioFormat = 0;
+  let channels = 0;
+  let sampleRate = 0;
+  let bitsPerSample = 0;
+  let dataOffset = -1;
+  let dataLength = 0;
+  let offset = 12;
+  while (offset + 8 <= view.byteLength) {
+    const chunkId = readAscii(view, offset, 4);
+    const chunkLength = view.getUint32(offset + 4, true);
+    const chunkData = offset + 8;
+    if (chunkId === "fmt " && chunkLength >= 16 && chunkData + 16 <= view.byteLength) {
+      audioFormat = view.getUint16(chunkData, true);
+      channels = view.getUint16(chunkData + 2, true);
+      sampleRate = view.getUint32(chunkData + 4, true);
+      bitsPerSample = view.getUint16(chunkData + 14, true);
+    } else if (chunkId === "data") {
+      dataOffset = chunkData;
+      dataLength = Math.min(chunkLength, view.byteLength - chunkData);
+      break;
+    }
+    offset = chunkData + chunkLength + (chunkLength % 2);
+  }
+  if (dataOffset < 0 || !channels || !sampleRate || !bitsPerSample || ![1, 3].includes(audioFormat)) throw new Error("Unsupported WAV format for Wispr Flow");
+  const bytesPerSample = Math.ceil(bitsPerSample / 8);
+  const frameBytes = bytesPerSample * channels;
+  if (!frameBytes || dataLength < frameBytes) throw new Error("WAV audio data is empty");
+  const frames = Math.floor(dataLength / frameBytes);
+  const mono = new Float32Array(frames);
+  for (let frame = 0; frame < frames; frame += 1) {
+    let sum = 0;
+    for (let channel = 0; channel < channels; channel += 1) {
+      const sampleOffset = dataOffset + frame * frameBytes + channel * bytesPerSample;
+      let sample = 0;
+      if (audioFormat === 3 && bitsPerSample === 32) {
+        sample = view.getFloat32(sampleOffset, true);
+      } else if (bitsPerSample === 8) {
+        sample = (view.getUint8(sampleOffset) - 128) / 128;
+      } else if (bitsPerSample === 16) {
+        sample = view.getInt16(sampleOffset, true) / 32768;
+      } else if (bitsPerSample === 24) {
+        const value = view.getUint8(sampleOffset) | (view.getUint8(sampleOffset + 1) << 8) | (view.getInt8(sampleOffset + 2) << 16);
+        sample = value / 8388608;
+      } else if (bitsPerSample === 32) {
+        sample = view.getInt32(sampleOffset, true) / 2147483648;
+      } else {
+        throw new Error(`Unsupported WAV bit depth: ${bitsPerSample}`);
+      }
+      sum += Number.isFinite(sample) ? sample : 0;
+    }
+    mono[frame] = Math.max(-1, Math.min(1, sum / channels));
+  }
+  return { sampleRate, channels, bitsPerSample, audioFormat, samples: mono };
+}
+
+function resample(samples: Float32Array, sourceRate: number, targetRate: number) {
+  if (sourceRate === targetRate) return samples;
+  const targetLength = Math.max(1, Math.round(samples.length * targetRate / sourceRate));
+  const output = new Float32Array(targetLength);
+  const ratio = sourceRate / targetRate;
+  for (let index = 0; index < targetLength; index += 1) {
+    const sourcePosition = index * ratio;
+    const left = Math.floor(sourcePosition);
+    const right = Math.min(left + 1, samples.length - 1);
+    const fraction = sourcePosition - left;
+    output[index] = samples[left] * (1 - fraction) + samples[right] * fraction;
+  }
+  return output;
+}
+
+function encodePcm16Wav(samples: Float32Array, sampleRate = 16000) {
+  const bytes = new Uint8Array(44 + samples.length * 2);
+  const view = new DataView(bytes.buffer);
+  const write = (offset: number, value: string) => value.split("").forEach((char, index) => view.setUint8(offset + index, char.charCodeAt(0)));
+  write(0, "RIFF");
+  view.setUint32(4, 36 + samples.length * 2, true);
+  write(8, "WAVE");
+  write(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  write(36, "data");
+  view.setUint32(40, samples.length * 2, true);
+  for (let index = 0; index < samples.length; index += 1) view.setInt16(44 + index * 2, Math.max(-32768, Math.min(32767, Math.round(samples[index] * (samples[index] < 0 ? 32768 : 32767)))), true);
+  return bytes;
+}
+
+function createWisprChunks(bytes: Uint8Array) {
+  const decoded = decodeWav(bytes);
+  const samples = resample(decoded.samples, decoded.sampleRate, 16000);
+  const maxSamplesPerRequest = 16000 * 5 * 60 + 16000 * 30;
+  const chunks: Uint8Array[] = [];
+  for (let start = 0; start < samples.length; start += maxSamplesPerRequest) chunks.push(encodePcm16Wav(samples.slice(start, Math.min(start + maxSamplesPerRequest, samples.length))));
+  return chunks;
+}
+
+function containsDevanagari(value: string) {
+  return /[\u0900-\u097F]/.test(value);
+}
+
+async function romanizeTranscript(text: string) {
+  if (!containsDevanagari(text)) return text;
   const { openAiKey } = config();
-  const file = await downloadRecording(recording);
-  const form = new FormData();
-  form.append("file", new Blob([file.bytes], { type: file.contentType }), file.filename);
-  form.append("model", process.env.OPENAI_TRANSCRIPTION_MODEL || "whisper-1");
-  form.append("response_format", "verbose_json");
-  form.append("prompt", "Transcribe this Indian business call faithfully. Preserve Hindi, Hinglish, English, Tamil, Telugu, Kannada, Malayalam, Bengali, Marathi, Gujarati, Punjabi and Urdu terms, names, numbers, product names and regulatory terminology. Do not invent words.");
-  const response = await fetch("https://api.openai.com/v1/audio/transcriptions", { method: "POST", headers: { Authorization: `Bearer ${openAiKey}` }, body: form });
-  if (!response.ok) throw new Error(`Whisper transcription failed (${response.status}): ${(await response.text()).slice(0, 500)}`);
+  const response = await fetch("https://api.openai.com/v1/chat/completions", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${openAiKey}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      model: process.env.OPENAI_ANALYSIS_MODEL || "gpt-4o-mini",
+      temperature: 0,
+      messages: [
+        { role: "system", content: "Convert the supplied Indian call transcript to faithful Latin-script Romanized Hinglish. Preserve the meaning, speaker turns, names, numbers, product terms and uncertainty. Do not translate or summarize. Never output Devanagari or any other Indic script. Return only the converted transcript." },
+        { role: "user", content: text },
+      ],
+    }),
+  });
+  if (!response.ok) throw new Error(`Romanized transcript normalization failed (${response.status})`);
   const result = await response.json() as AnyRecord;
-  if (typeof result.text !== "string" || !result.text.trim()) throw new Error("Whisper returned an empty transcript");
-  return { text: result.text, language: result.language || null, duration: result.duration || null };
+  const normalized = result.choices?.[0]?.message?.content;
+  if (typeof normalized !== "string" || !normalized.trim() || containsDevanagari(normalized)) throw new Error("Transcript normalization did not produce Latin-script text");
+  return normalized.trim();
+}
+
+async function transcribe(recording: AnyRecord) {
+  const { wisprFlowKey } = config();
+  const file = await downloadRecording(recording);
+  const chunks = createWisprChunks(file.bytes);
+  const transcripts: string[] = [];
+  let language: string | null = null;
+  for (const chunk of chunks) {
+    if (chunk.byteLength > 25 * 1024 * 1024) throw new Error("Recording chunk exceeds Wispr Flow's 25 MB limit");
+    const response = await fetch(process.env.WISPR_FLOW_API_URL || "https://platform-api.wisprflow.ai/api/v1/dash/api", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${wisprFlowKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        audio: Buffer.from(chunk).toString("base64"),
+        language: ["en", "hi"],
+        context: {
+          app: { type: "business_call" },
+          dictionary_context: [recording.agent_name, recording.source_name, recording.called_did].filter(Boolean),
+          content_text: "Indian sales and customer-service telephone call. Prefer English or Romanized Hinglish in Latin script.",
+        },
+      }),
+    });
+    if (!response.ok) throw new Error(`Wispr Flow transcription failed (${response.status})`);
+    const result = await response.json() as AnyRecord;
+    const text = result.text || result.transcription || result.formatted_text;
+    if (typeof text !== "string" || !text.trim()) throw new Error("Wispr Flow returned an empty transcript");
+    transcripts.push(text.trim());
+    if (typeof result.language === "string") language = result.language;
+  }
+  const text = await romanizeTranscript(transcripts.join("\n\n"));
+  return { text, language, duration: null };
 }
 
 const ANALYSIS_SCHEMA = {
@@ -182,7 +338,8 @@ export async function processRecording(recordingId: string) {
   const recording = await getRecording(recordingId);
   const existing = await getExistingAnalysis(recordingId);
   if (existing?.analysis_status === "completed" && existing?.transcript_status === "completed") return existing;
-  await upsertAnalysis({ recording_id: recordingId, transcript_status: "processing", analysis_status: "processing", analysis_error: null, processing_attempts: (existing?.processing_attempts || 0) + 1 });
+  const attempts = (existing?.processing_attempts || 0) + 1;
+  await upsertAnalysis({ recording_id: recordingId, transcript_status: "processing", analysis_status: "processing", analysis_error: null, processing_attempts: attempts, next_attempt_at: null, locked_at: new Date().toISOString() });
   try {
     const tx = await transcribe(recording);
     const analysis = await analyzeTranscript(recording, tx.text);
@@ -215,12 +372,43 @@ export async function processRecording(recordingId: string) {
       call_quality_score: analysis.callQualityScore,
       analyzed_by: "CallingFlow AI",
       analyzed_at: new Date().toISOString(),
+      next_attempt_at: null,
+      locked_at: null,
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Analytics processing failed";
-    await upsertAnalysis({ recording_id: recordingId, transcript_status: "failed", analysis_status: "failed", analysis_error: message }).catch(() => {});
+    const retryDelayMinutes = Math.min(60, Math.max(5, 2 ** Math.min(attempts, 6)));
+    await upsertAnalysis({ recording_id: recordingId, transcript_status: "failed", analysis_status: "failed", analysis_error: message, next_attempt_at: new Date(Date.now() + retryDelayMinutes * 60 * 1000).toISOString(), locked_at: null }).catch(() => {});
     throw error;
   }
+}
+
+export async function enqueueRecording(recordingId: string) {
+  validateRecordingId(recordingId);
+  await getRecording(recordingId);
+  const existing = await getExistingAnalysis(recordingId);
+  if (existing?.analysis_status === "completed" && existing?.transcript_status === "completed") return existing;
+  return upsertAnalysis({
+    recording_id: recordingId,
+    transcript_status: existing?.transcript_status === "processing" ? "processing" : "pending",
+    analysis_status: existing?.analysis_status === "processing" ? "processing" : "pending",
+    analysis_error: null,
+    next_attempt_at: null,
+    locked_at: null,
+  });
+}
+
+export async function getPendingRecordingIds(limit = 3) {
+  const now = encodeURIComponent(new Date().toISOString());
+  const staleBefore = encodeURIComponent(new Date(Date.now() - 15 * 60 * 1000).toISOString());
+  await supabaseRequest(`/rest/v1/${ANALYSIS_TABLE}?analysis_status=eq.processing&locked_at=lt.${staleBefore}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json", Prefer: "return=minimal" },
+    body: JSON.stringify({ analysis_status: "pending", transcript_status: "pending", locked_at: null, next_attempt_at: null, analysis_error: "Recovered stale analytics lock" }),
+  });
+  const cappedLimit = Math.min(Math.max(limit, 1), 10);
+  const response = await supabaseRequest(`/rest/v1/${ANALYSIS_TABLE}?select=recording_id&analysis_status=in.(pending,failed)&or=(next_attempt_at.is.null,next_attempt_at.lte.${now})&order=created_at.asc&limit=${cappedLimit}`, { headers: { Accept: "application/json" } });
+  return response.json() as Promise<Array<{ recording_id: string }>>;
 }
 
 export async function getAnalysis(recordingId: string) {
@@ -245,7 +433,7 @@ export function publicAnalysis(row: AnyRecord | null) {
 
 export const ANALYTICS_TABLE_NAME = ANALYSIS_TABLE;
 export const RECORDINGS_BUCKET = DEFAULT_BUCKET;
-export const analysisConfigForDocs = { transcriptionModel: "whisper-1", analysisModel: "gpt-4o-mini" };
+export const analysisConfigForDocs = { transcriptionModel: "Wispr Flow REST API", analysisModel: "gpt-4o-mini" };
 
 export async function getUploadedAnsweredRecordingIds(limit = 20) {
   const response = await supabaseRequest(`/rest/v1/call_recordings?select=id&upload_status=eq.uploaded&answered_at=not.is.null&order=created_at.desc&limit=${Math.min(limit, 100)}`, { headers: { Accept: "application/json" } });

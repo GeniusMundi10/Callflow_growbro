@@ -4,7 +4,13 @@
   ],
   "functions": {
     "api/analytics/**/*.ts": {
-      "maxDuration": 60
+      "maxDuration": 120
     }
-  }
+  },
+  "crons": [
+    {
+      "path": "/api/analytics/process-pending",
+      "schedule": "*/5 * * * *"
+    }
+  ]
 }

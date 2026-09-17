@@ -1,4 +1,4 @@
-import { getPendingRecordingIds, processRecording } from "./_lib/callAnalytics";
+import { getPendingRecordingIds, processRecording } from "./_lib/callAnalytics.js";
 
 function authorized(req: any) {
   const expected = process.env.CRON_SECRET || process.env.CALLINGFLOW_INTEGRATION_SECRET || process.env.ANALYTICS_WEBHOOK_SECRET;

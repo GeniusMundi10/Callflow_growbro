@@ -1,4 +1,4 @@
-import { enqueueRecording, extractRecordingId } from "./_lib/callAnalytics";
+import { enqueueRecording, extractRecordingId } from "./_lib/callAnalytics.js";
 
 function authorized(req: any) {
   const expected = process.env.CALLINGFLOW_INTEGRATION_SECRET || process.env.ANALYTICS_WEBHOOK_SECRET;

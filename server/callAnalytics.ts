@@ -32,8 +32,7 @@ function config() {
   const openAiKey = process.env.OPENAI_API_KEY;
   const wisprFlowKey = process.env.WISPR_FLOW_API_KEY;
   if (!supabaseUrl || !serviceKey) throw new Error("CallingFlow Supabase server secrets are not configured");
-  if (!wisprFlowKey) throw new Error("WISPR_FLOW_API_KEY is not configured on the server");
-  if (!openAiKey) throw new Error("OPENAI_API_KEY is required for structured sales-field extraction");
+  if (!openAiKey && !wisprFlowKey) throw new Error("OPENAI_API_KEY or WISPR_FLOW_API_KEY is required on the server");
   return { supabaseUrl: supabaseUrl.replace(/\/$/, ""), serviceKey, openAiKey, wisprFlowKey };
 }
 
@@ -225,6 +224,7 @@ function containsDevanagari(value: string) {
 async function romanizeTranscript(text: string) {
   if (!containsDevanagari(text)) return text;
   const { openAiKey } = config();
+  if (!openAiKey) throw new Error("OPENAI_API_KEY is required to convert Indic-script transcript to Latin script");
   const response = await fetch("https://api.openai.com/v1/chat/completions", {
     method: "POST",
     headers: { Authorization: `Bearer ${openAiKey}`, "Content-Type": "application/json" },
@@ -245,8 +245,24 @@ async function romanizeTranscript(text: string) {
 }
 
 async function transcribe(recording: AnyRecord) {
-  const { wisprFlowKey } = config();
+  const { openAiKey, wisprFlowKey } = config();
   const file = await downloadRecording(recording);
+  const provider = process.env.CALLINGFLOW_TRANSCRIPTION_PROVIDER || (wisprFlowKey ? "wispr" : "openai");
+  if (provider === "openai") {
+    if (!openAiKey) throw new Error("OPENAI_API_KEY is not configured for OpenAI transcription");
+    const form = new FormData();
+    form.append("file", new Blob([file.bytes], { type: file.contentType }), file.filename);
+    form.append("model", process.env.OPENAI_TRANSCRIPTION_MODEL || "whisper-1");
+    form.append("language", "en");
+    form.append("response_format", "verbose_json");
+    form.append("prompt", "Indian business telephone call. Transcribe faithfully in English or Romanized Hinglish using Latin letters. Preserve names, phone numbers, prices, product names and Hindi/Hinglish words. Do not invent words or use Devanagari script.");
+    const response = await fetch("https://api.openai.com/v1/audio/transcriptions", { method: "POST", headers: { Authorization: `Bearer ${openAiKey}` }, body: form });
+    if (!response.ok) throw new Error(`OpenAI transcription failed (${response.status})`);
+    const result = await response.json() as AnyRecord;
+    if (typeof result.text !== "string" || !result.text.trim()) throw new Error("OpenAI transcription returned an empty transcript");
+    return { text: await romanizeTranscript(result.text.trim()), language: result.language || "en", duration: result.duration || null };
+  }
+  if (provider !== "wispr" || !wisprFlowKey) throw new Error(`Unsupported transcription provider: ${provider}`);
   const chunks = createWisprChunks(file.bytes);
   const transcripts: string[] = [];
   let language: string | null = null;
@@ -313,6 +329,7 @@ const ANALYSIS_SCHEMA = {
 
 async function analyzeTranscript(recording: AnyRecord, transcript: string): Promise<CallAnalysis> {
   const { openAiKey } = config();
+  if (!openAiKey) throw new Error("OPENAI_API_KEY is required for structured sales-field extraction");
   const response = await fetch("https://api.openai.com/v1/chat/completions", {
     method: "POST",
     headers: { Authorization: `Bearer ${openAiKey}`, "Content-Type": "application/json" },
@@ -433,7 +450,7 @@ export function publicAnalysis(row: AnyRecord | null) {
 
 export const ANALYTICS_TABLE_NAME = ANALYSIS_TABLE;
 export const RECORDINGS_BUCKET = DEFAULT_BUCKET;
-export const analysisConfigForDocs = { transcriptionModel: "Wispr Flow REST API", analysisModel: "gpt-4o-mini" };
+export const analysisConfigForDocs = { transcriptionModel: "OpenAI Whisper (TaskFlow-compatible default)", analysisModel: "gpt-4o-mini" };
 
 export async function getUploadedAnsweredRecordingIds(limit = 20) {
   const response = await supabaseRequest(`/rest/v1/call_recordings?select=id&upload_status=eq.uploaded&answered_at=not.is.null&order=created_at.desc&limit=${Math.min(limit, 100)}`, { headers: { Accept: "application/json" } });

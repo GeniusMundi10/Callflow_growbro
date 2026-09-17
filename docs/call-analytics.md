@@ -1,6 +1,6 @@
 # CallingFlow call analytics
 
-CallingFlow contains its own server-side analytics pipeline in `server/callAnalytics.ts`. It does not depend on the 10000x project.
+CallingFlow contains its own server-side analytics pipeline in `api/analytics/_lib/callAnalytics.ts`. It does not depend on the 10000x project.
 
 ## Processing
 

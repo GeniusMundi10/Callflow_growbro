@@ -1,4 +1,4 @@
-import { processRecording } from "../../server/callAnalytics";
+import { processRecording } from "./_lib/callAnalytics";
 
 function authorized(req: any) {
   const expected = process.env.CALLINGFLOW_INTEGRATION_SECRET || process.env.ANALYTICS_WEBHOOK_SECRET;

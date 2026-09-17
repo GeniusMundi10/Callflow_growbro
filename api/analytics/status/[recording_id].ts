@@ -1,3 +1,5 @@
+import { getAnalysis, publicAnalysis } from "../_lib/callAnalytics";
+
 function authorized(req: any) {
   const expected = process.env.CALLINGFLOW_INTEGRATION_SECRET || process.env.ANALYTICS_WEBHOOK_SECRET;
   const received = req.headers?.["x-callingflow-secret"] || req.headers?.["x-analytics-secret"];
@@ -8,7 +10,6 @@ export default async function handler(req: any, res: any) {
   if (req.method !== "GET") return res.status(405).json({ error: "Method not allowed" });
   if (!authorized(req)) return res.status(401).json({ error: "Unauthorized" });
   try {
-    const { getAnalysis, publicAnalysis } = await import("../../../server/callAnalytics");
     const recordingId = String(req.query?.recording_id || "");
     const analysis = await getAnalysis(recordingId);
     if (!analysis) return res.status(404).json({ recording_id: recordingId, analysis_status: "pending", transcript_status: "pending", analysis: null, error: null });

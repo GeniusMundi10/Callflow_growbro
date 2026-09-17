@@ -1,3 +1,5 @@
+import { getPendingRecordingIds, processRecording } from "../../server/callAnalytics";
+
 function authorized(req: any) {
   const expected = process.env.CRON_SECRET || process.env.CALLINGFLOW_INTEGRATION_SECRET || process.env.ANALYTICS_WEBHOOK_SECRET;
   const authorization = req.headers?.authorization || "";
@@ -9,7 +11,6 @@ export default async function handler(req: any, res: any) {
   if (req.method !== "POST" && req.method !== "GET") return res.status(405).json({ error: "Method not allowed" });
   if (!authorized(req)) return res.status(401).json({ error: "Unauthorized" });
   try {
-    const { getPendingRecordingIds, processRecording } = await import("../../server/callAnalytics");
     const jobs = await getPendingRecordingIds(Number(req.query?.limit || 3));
     const results: Array<{ recording_id: string; status: string }> = [];
     for (const job of jobs) {

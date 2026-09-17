@@ -28,7 +28,7 @@ export type CallAnalysis = {
 
 function config() {
   const supabaseUrl = process.env.CALLINGFLOW_SUPABASE_URL || process.env.SUPABASE_URL;
-  const serviceKey = process.env.CALLINGFLOW_SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const serviceKey = process.env.CALLINGFLOW_SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY;
   const openAiKey = process.env.OPENAI_API_KEY;
   const wisprFlowKey = process.env.WISPR_FLOW_API_KEY;
   if (!supabaseUrl || !serviceKey) throw new Error("CallingFlow Supabase server secrets are not configured");

@@ -73,7 +73,9 @@ async function getRecording(recordingId: string): Promise<AnyRecord> {
   const recording = rows[0];
   if (!recording) throw new Error("Recording not found");
   if (recording.upload_status !== "uploaded") throw new Error("Recording is not uploaded yet");
-  if (!recording.answered_at && !["answered", "ANSWERED"].includes(String(recording.call_status || recording.disposition))) throw new Error("Only answered calls are analyzed");
+  const explicitStatus = String(recording.call_status || recording.disposition || "").toUpperCase();
+  const legacyAnswered = !recording.answered_at && !explicitStatus && Number(recording.size_bytes || 0) > 44;
+  if (!recording.answered_at && !["ANSWERED"].includes(explicitStatus) && !legacyAnswered) throw new Error("Only answered calls are analyzed");
   const bucket = recording.storage_bucket || DEFAULT_BUCKET;
   const storagePath = recording.storage_path;
   if (bucket !== DEFAULT_BUCKET || typeof storagePath !== "string" || !validStoragePath(storagePath)) throw new Error("Recording has no valid private storage path");
@@ -425,7 +427,27 @@ export async function getPendingRecordingIds(limit = 3) {
   });
   const cappedLimit = Math.min(Math.max(limit, 1), 10);
   const response = await supabaseRequest(`/rest/v1/${ANALYSIS_TABLE}?select=recording_id&analysis_status=in.(pending,failed)&or=(next_attempt_at.is.null,next_attempt_at.lte.${now})&order=created_at.asc&limit=${cappedLimit}`, { headers: { Accept: "application/json" } });
-  return response.json() as Promise<Array<{ recording_id: string }>>;
+  const pending = await response.json() as Array<{ recording_id: string }>;
+  if (pending.length >= cappedLimit) return pending;
+
+  const eligibleResponse = await supabaseRequest(`/rest/v1/call_recordings?select=id,answered_at,call_status,disposition,size_bytes&upload_status=eq.uploaded&size_bytes=gt.44&order=created_at.desc&limit=100`, { headers: { Accept: "application/json" } });
+  const eligibleRows = await eligibleResponse.json() as Array<{ id: string; answered_at: string | null; call_status: string | null; disposition: string | null; size_bytes: number | null }>;
+  const eligible = eligibleRows.filter((recording) => {
+    const explicitStatus = String(recording.call_status || recording.disposition || "").toUpperCase();
+    return Boolean(recording.answered_at || explicitStatus === "ANSWERED" || !explicitStatus);
+  });
+  const queued = new Set(pending.map((job) => job.recording_id));
+  for (const recording of eligible) {
+    if (queued.has(recording.id) || pending.length >= cappedLimit) continue;
+    const existing = await getExistingAnalysis(recording.id);
+    if (existing?.analysis_status === "completed" && existing?.transcript_status === "completed") continue;
+    if (!existing) {
+      await upsertAnalysis({ recording_id: recording.id, transcript_status: "pending", analysis_status: "pending", analysis_error: null, next_attempt_at: null, locked_at: null });
+    }
+    pending.push({ recording_id: recording.id });
+    queued.add(recording.id);
+  }
+  return pending;
 }
 
 export async function getAnalysis(recordingId: string) {

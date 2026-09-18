@@ -270,6 +270,13 @@ function isAnswered(disposition: string | null) {
   return (disposition ?? "").toUpperCase() === "ANSWERED";
 }
 
+function recordingIsAnswered(recording: LiveRecording | null) {
+  if (!recording) return false;
+  if (isAnswered(recording.disposition) || (recording.call_status ?? "").toUpperCase() === "ANSWERED") return true;
+  if (recording.disposition || recording.call_status) return false;
+  return recordingHasAudio(recording);
+}
+
 function recordingHasAudio(recording: LiveRecording | null) {
   return Boolean(recording && (recording.size_bytes ?? 0) > 44);
 }
@@ -283,7 +290,7 @@ function choosePrimaryCdr(rows: LiveCdrRecord[]) {
 
 function recordingCall(recording: LiveRecording): LiveCall {
   const uniqueId = recording.linked_id ?? recording.filename.match(/_(\d+(?:\.\d+)?)\.wav$/i)?.[1] ?? recording.id;
-  const answeredCall = recording.call_status === "answered" || isAnswered(recording.disposition) || recordingHasAudio(recording);
+  const answeredCall = recordingIsAnswered(recording);
   return {
     record_key: `${uniqueId}:${recording.id}`,
     started_at: recording.started_at ?? recording.created_at,
@@ -340,7 +347,7 @@ export async function fetchCalls(): Promise<LiveCall[]> {
     const key = cdr.unique_id ?? cdr.linked_id ?? cdr.record_key;
     const recording = recordingsById.get(key) ?? null;
     const client = clients.find((candidate) => normalizeCaller(candidate.phone_number) === normalizeCaller(cdr.caller_number));
-    const answeredCall = isAnswered(cdr.disposition) || recordingHasAudio(recording);
+    const answeredCall = isAnswered(cdr.disposition) || recordingIsAnswered(recording);
     return {
       ...cdr,
       disposition: answeredCall ? "ANSWERED" : cdr.disposition,

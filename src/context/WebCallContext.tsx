@@ -60,6 +60,7 @@ interface WebCallContextValue {
 const WebCallContext = createContext<WebCallContextValue | null>(null);
 const WSS_SERVER = "wss://telephone.eltcorporate.com:8089/ws";
 const SIP_DOMAIN = "telephone.eltcorporate.com";
+const WEBRTC_LOCK_TTL_MS = 15000;
 
 function normalizeDialTarget(value: string) {
   let digits = value.trim().replace(/\D/g, "");
@@ -90,6 +91,8 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
   const intentionalDisconnectRef = useRef(false);
   const connectionAttemptRef = useRef(false);
   const attemptedEndpointKeyRef = useRef("");
+  const tabIdRef = useRef(`tab-${Math.random().toString(36).slice(2)}-${Date.now()}`);
+  const lockHeldRef = useRef(false);
 
   const endpointUsernames = useMemo(
     () =>
@@ -104,7 +107,48 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
   );
   const endpointKey = endpointUsernames.join(",");
 
-  const clearConnections = useCallback(async (resetState = true) => {
+  const webrtcLockKey = agentName ? `callingflow-webrtc-lock:${agentName.toLowerCase()}` : "";
+
+  const releaseWebRtcLock = useCallback(() => {
+    if (!webrtcLockKey || !lockHeldRef.current) return;
+    try {
+      const current = JSON.parse(localStorage.getItem(webrtcLockKey) || "null") as { owner?: string } | null;
+      if (current?.owner === tabIdRef.current) localStorage.removeItem(webrtcLockKey);
+    } catch {
+      // Local storage may be unavailable in a restricted browser context.
+    }
+    lockHeldRef.current = false;
+  }, [webrtcLockKey]);
+
+  const acquireWebRtcLock = useCallback(() => {
+    if (!webrtcLockKey) return true;
+    try {
+      const now = Date.now();
+      const current = JSON.parse(localStorage.getItem(webrtcLockKey) || "null") as { owner?: string; expiresAt?: number } | null;
+      if (current?.owner && current.owner !== tabIdRef.current && Number(current.expiresAt || 0) > now) return false;
+      localStorage.setItem(webrtcLockKey, JSON.stringify({ owner: tabIdRef.current, expiresAt: now + WEBRTC_LOCK_TTL_MS }));
+      lockHeldRef.current = true;
+      return true;
+    } catch {
+      return true;
+    }
+  }, [webrtcLockKey]);
+
+  useEffect(() => {
+    if (!webrtcLockKey) return;
+    const heartbeat = window.setInterval(() => {
+      if (!lockHeldRef.current) return;
+      try {
+        const current = JSON.parse(localStorage.getItem(webrtcLockKey) || "null") as { owner?: string } | null;
+        if (current?.owner === tabIdRef.current) localStorage.setItem(webrtcLockKey, JSON.stringify({ owner: tabIdRef.current, expiresAt: Date.now() + WEBRTC_LOCK_TTL_MS }));
+      } catch {
+        // Best effort heartbeat.
+      }
+    }, 5000);
+    return () => window.clearInterval(heartbeat);
+  }, [webrtcLockKey]);
+
+  const clearConnections = useCallback(async (resetState = true, releaseLock = true) => {
     intentionalDisconnectRef.current = true;
     try {
       if (sessionRef.current && sessionRef.current.state !== SessionState.Terminated) {
@@ -138,7 +182,8 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
     setRemoteName("");
     setRegisteredEndpoints([]);
     if (resetState) setState("offline");
-  }, []);
+    if (releaseLock) releaseWebRtcLock();
+  }, [releaseWebRtcLock]);
 
   const refresh = useCallback(async () => {
     if (!agentName) {
@@ -230,7 +275,10 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
         throw new Error(payload.error ?? "Browser calling credentials are not configured by the administrator.");
       }
 
-      await clearConnections(false);
+      await clearConnections(false, false);
+      if (!acquireWebRtcLock()) {
+        throw new Error("Browser phone is already active in another CallingFlow tab. Close that tab or use Reconnect here.");
+      }
       const registered: string[] = [];
       const failures: string[] = [];
       intentionalDisconnectRef.current = false;
@@ -293,7 +341,7 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
         }
       }
       if (!registered.length) {
-        await clearConnections(false);
+        await clearConnections(false, false);
         throw new Error(failures[0] ?? "WebRTC registration failed.");
       }
       setState("registered");
@@ -303,12 +351,13 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
           : `Browser phone ready on all ${registered.length} assigned website numbers.`,
       );
     } catch (error) {
+      releaseWebRtcLock();
       setState("error");
       setMessage(error instanceof Error ? error.message : "Browser calling could not connect.");
     } finally {
       connectionAttemptRef.current = false;
     }
-  }, [agentName, bindSession, clearConnections, enabled, endpointUsernames]);
+  }, [acquireWebRtcLock, agentName, bindSession, clearConnections, enabled, endpointUsernames, releaseWebRtcLock]);
 
   useEffect(() => {
     if (!enabled) {

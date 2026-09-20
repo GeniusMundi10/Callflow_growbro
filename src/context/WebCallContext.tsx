@@ -88,6 +88,7 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
   const sessionRef = useRef<Session | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const intentionalDisconnectRef = useRef(false);
+  const connectionAttemptRef = useRef(false);
 
   const endpointUsernames = useMemo(
     () =>
@@ -209,8 +210,9 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
       }
       return;
     }
-    if (state === "connecting" || userAgentsRef.current.size > 0) return;
+    if (connectionAttemptRef.current || userAgentsRef.current.size > 0) return;
 
+    connectionAttemptRef.current = true;
     setState("connecting");
     setMessage("Connecting the protected browser phone…");
     try {
@@ -295,8 +297,10 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
     } catch (error) {
       setState("error");
       setMessage(error instanceof Error ? error.message : "Browser calling could not connect.");
+    } finally {
+      connectionAttemptRef.current = false;
     }
-  }, [agentName, bindSession, clearConnections, enabled, endpointUsernames, state]);
+  }, [agentName, bindSession, clearConnections, enabled, endpointUsernames]);
 
   useEffect(() => {
     if (!enabled) {

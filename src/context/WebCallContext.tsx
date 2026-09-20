@@ -18,7 +18,9 @@ import {
   Invitation,
   Inviter,
   Registerer,
+  RegistererState,
   SessionState,
+  TransportState,
   UserAgent,
   type Session,
 } from "sip.js";
@@ -85,6 +87,7 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
   const registerersRef = useRef<Map<string, Registerer>>(new Map());
   const sessionRef = useRef<Session | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const intentionalDisconnectRef = useRef(false);
 
   const endpointUsernames = useMemo(
     () =>
@@ -100,6 +103,7 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
   const endpointKey = endpointUsernames.join(",");
 
   const clearConnections = useCallback(async (resetState = true) => {
+    intentionalDisconnectRef.current = true;
     try {
       if (sessionRef.current && sessionRef.current.state !== SessionState.Terminated) {
         await sessionRef.current.bye();
@@ -226,6 +230,7 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
       await clearConnections(false);
       const registered: string[] = [];
       const failures: string[] = [];
+      intentionalDisconnectRef.current = false;
       for (const endpointUsername of endpointUsernames) {
         try {
           const uri = UserAgent.makeURI(`sip:${endpointUsername}@${SIP_DOMAIN}`);
@@ -248,9 +253,27 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
               },
             },
           });
+          userAgent.transport.stateChange.addListener((transportState) => {
+            if (transportState === TransportState.Disconnected && !intentionalDisconnectRef.current && userAgentsRef.current.get(endpointUsername) === userAgent) {
+              userAgentsRef.current.delete(endpointUsername);
+              registerersRef.current.delete(endpointUsername);
+              setRegisteredEndpoints((current) => current.filter((endpoint) => endpoint !== endpointUsername));
+              setState("error");
+              setMessage(`Browser connection lost for ${endpointUsername}. Click Reconnect.`);
+            }
+          });
           await userAgent.start();
           const registerer = new Registerer(userAgent);
+          registerer.stateChange.addListener((registererState) => {
+            if (registererState === RegistererState.Unregistered && !intentionalDisconnectRef.current && userAgentsRef.current.get(endpointUsername) === userAgent) {
+              setState("error");
+              setMessage(`SIP registration expired for ${endpointUsername}. Click Reconnect.`);
+            }
+          });
           await registerer.register();
+          if (userAgent.transport.state !== TransportState.Connected || registerer.state !== RegistererState.Registered) {
+            throw new Error(`${endpointUsername} did not complete SIP registration.`);
+          }
           userAgentsRef.current.set(endpointUsername, userAgent);
           registerersRef.current.set(endpointUsername, registerer);
           registered.push(endpointUsername);

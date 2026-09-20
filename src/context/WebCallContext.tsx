@@ -59,6 +59,17 @@ const WebCallContext = createContext<WebCallContextValue | null>(null);
 const WSS_SERVER = "wss://telephone.eltcorporate.com:8089/ws";
 const SIP_DOMAIN = "telephone.eltcorporate.com";
 
+function normalizeDialTarget(value: string) {
+  let digits = value.trim().replace(/\D/g, "");
+  if (digits.startsWith("00")) digits = digits.slice(2);
+  if (digits.startsWith("0")) digits = digits.slice(1);
+  if (digits.length === 10) digits = `91${digits}`;
+  if (!/^91\d{10}$/.test(digits)) {
+    throw new Error("Enter a valid Indian number: 10 digits, +91 number, or 0-prefixed number.");
+  }
+  return digits;
+}
+
 export function WebCallProvider({ children }: { children: ReactNode }) {
   const { user } = useAuth();
   const agentName = user?.role === "sales_agent" ? user.name : "";
@@ -342,18 +353,21 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
   }, [incoming]);
 
   const dial = useCallback(async () => {
-    const target = destination.replace(/[^0-9+]/g, "");
     const userAgent = userAgentsRef.current.values().next().value as UserAgent | undefined;
-    if (!userAgent || !target) return;
+    if (!userAgent) {
+      setMessage("Browser phone is not registered yet. Reconnect and try again.");
+      return;
+    }
     try {
+      const target = normalizeDialTarget(destination);
       const uri = UserAgent.makeURI(`sip:${target}@${SIP_DOMAIN}`);
       if (!uri) throw new Error("Enter a valid destination number");
       const inviter = new Inviter(userAgent, uri, {
         sessionDescriptionHandlerOptions: { constraints: { audio: true, video: false } },
       });
-      bindSession(inviter, target);
+      bindSession(inviter, `+${target}`);
       setState("connecting");
-      setMessage("Calling…");
+      setMessage(`Calling +${target}…`);
       await inviter.invite();
     } catch (error) {
       setState("registered");

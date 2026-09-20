@@ -73,6 +73,49 @@ function normalizeDialTarget(value: string) {
   return digits;
 }
 
+function waitForSipRegistration(userAgent: UserAgent, registerer: Registerer, timeoutMs = 5000) {
+  if (userAgent.transport.state === TransportState.Connected && registerer.state === RegistererState.Registered) {
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolve, reject) => {
+    let timer: number | undefined;
+    const cleanup = () => {
+      if (timer) window.clearTimeout(timer);
+      userAgent.transport.stateChange.removeListener(onTransportState);
+      registerer.stateChange.removeListener(onRegistererState);
+    };
+    const check = () => {
+      if (userAgent.transport.state === TransportState.Connected && registerer.state === RegistererState.Registered) {
+        cleanup();
+        resolve();
+      }
+    };
+    const onTransportState = (nextState: TransportState) => {
+      if (nextState === TransportState.Disconnected) {
+        cleanup();
+        reject(new Error("The browser SIP WebSocket disconnected before registration completed."));
+        return;
+      }
+      check();
+    };
+    const onRegistererState = (nextState: RegistererState) => {
+      if (nextState === RegistererState.Unregistered) {
+        cleanup();
+        reject(new Error("The browser SIP registration was rejected or expired."));
+        return;
+      }
+      check();
+    };
+    userAgent.transport.stateChange.addListener(onTransportState);
+    registerer.stateChange.addListener(onRegistererState);
+    timer = window.setTimeout(() => {
+      cleanup();
+      reject(new Error("The browser SIP registration timed out."));
+    }, timeoutMs);
+    check();
+  });
+}
+
 export function WebCallProvider({ children }: { children: ReactNode }) {
   const { user } = useAuth();
   const agentName = user?.role === "sales_agent" ? user.name : "";
@@ -324,9 +367,7 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
             }
           });
           await registerer.register();
-          if (userAgent.transport.state !== TransportState.Connected || registerer.state !== RegistererState.Registered) {
-            throw new Error(`${endpointUsername} did not complete SIP registration.`);
-          }
+          await waitForSipRegistration(userAgent, registerer);
           userAgentsRef.current.set(endpointUsername, userAgent);
           registerersRef.current.set(endpointUsername, registerer);
           registered.push(endpointUsername);

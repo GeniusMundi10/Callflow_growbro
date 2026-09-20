@@ -252,17 +252,21 @@ async function transcribe(recording: AnyRecord) {
   const provider = process.env.CALLINGFLOW_TRANSCRIPTION_PROVIDER || (wisprFlowKey ? "wispr" : "openai");
   if (provider === "openai") {
     if (!openAiKey) throw new Error("OPENAI_API_KEY is not configured for OpenAI transcription");
+    const model = process.env.OPENAI_TRANSCRIPTION_MODEL || "gpt-4o-transcribe";
     const form = new FormData();
     form.append("file", new Blob([file.bytes], { type: file.contentType }), file.filename);
-    form.append("model", process.env.OPENAI_TRANSCRIPTION_MODEL || "whisper-1");
-    form.append("language", "en");
-    form.append("response_format", "verbose_json");
-    form.append("prompt", "Indian business telephone call. Transcribe faithfully in English or Romanized Hinglish using Latin letters. Preserve names, phone numbers, prices, product names and Hindi/Hinglish words. Do not invent words or use Devanagari script.");
+    form.append("model", model);
+    form.append("temperature", "0");
+    if (model === "whisper-1") form.append("response_format", "verbose_json");
     const response = await fetch("https://api.openai.com/v1/audio/transcriptions", { method: "POST", headers: { Authorization: `Bearer ${openAiKey}` }, body: form });
     if (!response.ok) throw new Error(`OpenAI transcription failed (${response.status})`);
     const result = await response.json() as AnyRecord;
     if (typeof result.text !== "string" || !result.text.trim()) throw new Error("OpenAI transcription returned an empty transcript");
-    return { text: await romanizeTranscript(result.text.trim()), language: result.language || "en", duration: result.duration || null };
+    const text = result.text.trim();
+    if (/transcribe faithfully|do not invent words|do not use devanagari|preserve names, phone numbers/i.test(text)) {
+      throw new Error("Transcription returned instruction-like hallucinated text");
+    }
+    return { text: await romanizeTranscript(text), language: result.language || "en", duration: result.duration || null };
   }
   if (provider !== "wispr" || !wisprFlowKey) throw new Error(`Unsupported transcription provider: ${provider}`);
   const chunks = createWisprChunks(file.bytes);
@@ -472,7 +476,7 @@ export function publicAnalysis(row: AnyRecord | null) {
 
 export const ANALYTICS_TABLE_NAME = ANALYSIS_TABLE;
 export const RECORDINGS_BUCKET = DEFAULT_BUCKET;
-export const analysisConfigForDocs = { transcriptionModel: "OpenAI Whisper (TaskFlow-compatible default)", analysisModel: "gpt-4o-mini" };
+export const analysisConfigForDocs = { transcriptionModel: "OpenAI gpt-4o-transcribe default", analysisModel: "gpt-4o-mini" };
 
 export async function getUploadedAnsweredRecordingIds(limit = 20) {
   const response = await supabaseRequest(`/rest/v1/call_recordings?select=id&upload_status=eq.uploaded&answered_at=not.is.null&order=created_at.desc&limit=${Math.min(limit, 100)}`, { headers: { Accept: "application/json" } });

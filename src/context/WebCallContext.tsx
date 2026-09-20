@@ -89,6 +89,7 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const intentionalDisconnectRef = useRef(false);
   const connectionAttemptRef = useRef(false);
+  const attemptedEndpointKeyRef = useRef("");
 
   const endpointUsernames = useMemo(
     () =>
@@ -304,11 +305,15 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!enabled) {
+      attemptedEndpointKeyRef.current = "";
       void clearConnections();
       setMessage("Browser calling is off. Calls will use mobile routing.");
       return;
     }
-    if (endpointKey) void connect();
+    if (endpointKey && attemptedEndpointKeyRef.current !== endpointKey) {
+      attemptedEndpointKeyRef.current = endpointKey;
+      void connect();
+    }
   }, [clearConnections, connect, enabled, endpointKey]);
 
   useEffect(() => {

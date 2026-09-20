@@ -2,6 +2,7 @@ import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { ToastProvider } from "./context/ToastContext";
 import { DataProvider } from "./context/DataContext";
+import { WebCallProvider } from "./context/WebCallContext";
 import { ProtectedRoute } from "./routes/ProtectedRoute";
 import { Login } from "./pages/Login";
 import HomePage from "./pages/HomePage";
@@ -103,7 +104,9 @@ function App() {
       <ToastProvider>
         <DataProvider>
           <AuthProvider>
-            <AppRoutes />
+            <WebCallProvider>
+              <AppRoutes />
+            </WebCallProvider>
           </AuthProvider>
         </DataProvider>
       </ToastProvider>

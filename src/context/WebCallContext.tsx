@@ -235,10 +235,11 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
       const failures: string[] = [];
       intentionalDisconnectRef.current = false;
       for (const endpointUsername of endpointUsernames) {
+        let userAgent: UserAgent | null = null;
         try {
           const uri = UserAgent.makeURI(`sip:${endpointUsername}@${SIP_DOMAIN}`);
           if (!uri) throw new Error("Invalid WebRTC username");
-          const userAgent = new UserAgent({
+          userAgent = new UserAgent({
             uri,
             transportOptions: { server: WSS_SERVER },
             authorizationUsername: endpointUsername,
@@ -263,6 +264,7 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
               setRegisteredEndpoints((current) => current.filter((endpoint) => endpoint !== endpointUsername));
               setState("error");
               setMessage(`Browser connection lost for ${endpointUsername}. Click Reconnect.`);
+              void userAgent?.stop().catch(() => {});
             }
           });
           await userAgent.start();
@@ -282,6 +284,11 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
           registered.push(endpointUsername);
           setRegisteredEndpoints([...registered]);
         } catch (error) {
+          try {
+            await userAgent?.stop();
+          } catch {
+            // Best effort cleanup after a failed SIP registration.
+          }
           failures.push(`${endpointUsername}: ${error instanceof Error ? error.message : "registration failed"}`);
         }
       }

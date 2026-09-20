@@ -23,6 +23,7 @@ import {
   seedUsers,
   uid,
 } from "../data/mockData";
+import { fetchAgents } from "../lib/telephony";
 import { useToast } from "./ToastContext";
 
 interface DataContextValue {
@@ -93,6 +94,35 @@ function loadStoredData(): StoredData | null {
   }
 }
 
+function accountNameKey(name: string) {
+  return name.trim().toLocaleLowerCase();
+}
+
+function mergeLiveSalesAccounts(currentUsers: User[], liveAgents: Awaited<ReturnType<typeof fetchAgents>>) {
+  const admin = currentUsers.find((user) => user.role === "admin") ?? seedUsers.find((user) => user.role === "admin");
+  const existingByName = new Map(
+    currentUsers
+      .filter((user) => user.role === "sales_agent")
+      .map((user) => [accountNameKey(user.name), user]),
+  );
+
+  return [
+    ...(admin ? [admin] : []),
+    ...liveAgents.map((agent, index) => {
+      const existing = existingByName.get(accountNameKey(agent.full_name));
+      return {
+        id: existing?.id ?? `live-agent-${agent.id}`,
+        name: agent.full_name,
+        email: agent.email ?? existing?.email ?? null,
+        role: "sales_agent" as const,
+        status: agent.active ? ("active" as const) : ("inactive" as const),
+        presence: agent.active ? (existing?.presence ?? ("available" as const)) : ("offline" as const),
+        avatarColor: existing?.avatarColor ?? AVATAR_COLORS[(index + 1) % AVATAR_COLORS.length],
+      };
+    }),
+  ];
+}
+
 export function DataProvider({ children }: { children: ReactNode }) {
   const storedData = useRef<StoredData | null>(null);
   if (storedData.current === null) storedData.current = loadStoredData();
@@ -110,6 +140,21 @@ export function DataProvider({ children }: { children: ReactNode }) {
     () => storedData.current?.callLogs ?? seedCallLogs
   );
   const { push } = useToast();
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetchAgents()
+      .then((liveAgents) => {
+        if (cancelled) return;
+        setUsers((currentUsers) => mergeLiveSalesAccounts(currentUsers, liveAgents));
+      })
+      .catch(() => {
+        // Keep the last locally cached roster available if Supabase is temporarily unavailable.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     try {

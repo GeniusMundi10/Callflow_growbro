@@ -53,7 +53,7 @@ export function Login() {
                     {u.name}
                   </p>
                   <p className="truncate text-xs text-slate-400">
-                    {u.email} ·{" "}
+                    {u.email ? `${u.email} · ` : ""}
                     {u.role === "admin" ? "Admin" : "Sales agent"}
                   </p>
                 </div>
@@ -64,8 +64,7 @@ export function Login() {
         </div>
 
         <p className="mt-6 text-center text-xs text-slate-500">
-          Demo build — no password required. Pick any account to explore its
-          dashboard.
+          Select an active account to open its CallingFlow workspace.
         </p>
       </div>
     </div>

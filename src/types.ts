@@ -5,7 +5,7 @@ export type Presence = "available" | "on_call" | "offline";
 export interface User {
   id: string;
   name: string;
-  email: string;
+  email: string | null;
   role: Role;
   status: "active" | "inactive";
   presence: Presence;

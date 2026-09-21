@@ -9,7 +9,7 @@ export function Logo() {
           />
         </svg>
       </span>
-      <span className="text-lg font-semibold tracking-tight text-white">
+      <span className="text-base font-semibold tracking-tight text-ink">
         CallingFlow
       </span>
     </span>

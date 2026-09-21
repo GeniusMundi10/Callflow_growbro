@@ -21,7 +21,7 @@ export function Sidebar() {
   const links = user?.role === "admin" ? adminLinks : agentLinks;
 
   return (
-    <aside className="hidden w-64 shrink-0 flex-col border-r border-navy-800 bg-ink text-white md:flex">
+    <aside className="hidden w-60 shrink-0 flex-col border-r border-slate-200 bg-white text-ink md:flex">
       <div className="flex h-16 items-center gap-2 px-6">
         <Logo />
       </div>
@@ -35,8 +35,8 @@ export function Sidebar() {
             className={({ isActive }) =>
               `flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm transition-colors ${
                 isActive
-                  ? "bg-white/10 text-white"
-                  : "text-slate-300 hover:bg-white/5 hover:text-white"
+                      ? "bg-cobalt/[0.08] text-cobalt"
+                      : "text-slate-500 hover:bg-slate-50 hover:text-ink"
               }`
             }
           >
@@ -46,8 +46,8 @@ export function Sidebar() {
         ))}
       </nav>
 
-      <div className="mx-3 mb-4 rounded-xl border border-white/10 bg-white/5 p-4 text-xs text-slate-300">
-        <p className="flex items-center gap-1.5 font-medium text-white">
+      <div className="mx-3 mb-4 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs text-slate-500">
+        <p className="flex items-center gap-1.5 font-semibold text-ink">
           <Activity size={13} className="text-accent" /> Call operations
         </p>
         <p className="mt-1 leading-relaxed">

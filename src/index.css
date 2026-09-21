@@ -15,7 +15,7 @@ body,
 
 body {
   margin: 0;
-  background-color: #f6f7fb;
+  background-color: #f8fafc;
   color: #0f1526;
   -webkit-font-smoothing: antialiased;
   overscroll-behavior-y: none;
@@ -55,6 +55,14 @@ textarea {
   font: inherit;
 }
 
+button {
+  -webkit-tap-highlight-color: transparent;
+}
+
+button:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
 @media (max-width: 640px) {
   body {
     font-size: 14px;
@@ -79,7 +87,7 @@ textarea {
 }
 
 ::-webkit-scrollbar {
-  width: 8px;
+  width: 6px;
   height: 8px;
 }
 ::-webkit-scrollbar-thumb {

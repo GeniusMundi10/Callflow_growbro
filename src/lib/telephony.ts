@@ -46,6 +46,7 @@ export interface LiveCdrRecord {
   linked_id: string | null;
   direction: string | null;
   did_e164: string | null;
+  outbound_did: string | null;
   source_name: string | null;
   agent_name: string | null;
   agent_number: string | null;
@@ -199,9 +200,11 @@ async function supabaseFetch<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 function enrichFilenameMetadata(row: LiveRecording, routes: LiveRoute[], history: RouteHistory[]) {
-  const match = row.filename.match(/^inbound_(\d{8}-\d{6})_([^_]+)_([^_]+)_([^_]+)_([^_]+)_(.+)\.wav$/i);
+  const inboundMatch = row.filename.match(/^inbound_(\d{8}-\d{6})_([^_]+)_([^_]+)_([^_]+)_([^_]+)_(.+)\.wav$/i);
+  const outboundMatch = row.filename.match(/^outbound_(\d{8}-\d{6})_([^_]+)_([^_]+)_([^_]+)_(.+)\.wav$/i);
+  const match = inboundMatch ?? outboundMatch;
   if (!match) return row;
-  const [, stamp, caller, did, agent, destination] = match;
+  const [, stamp, first, second, third, fourth] = match;
   let started = row.started_at;
   if (!started) {
     const year = Number(stamp.slice(0, 4));
@@ -214,17 +217,22 @@ function enrichFilenameMetadata(row: LiveRecording, routes: LiveRoute[], history
     // Convert that local timestamp to UTC before matching immutable route periods.
     started = new Date(Date.UTC(year, month, day, hour, minute, second) - (5 * 60 + 30) * 60 * 1000).toISOString();
   }
+  const isOutbound = Boolean(outboundMatch);
+  const caller = isOutbound ? second : first;
+  const did = isOutbound ? first : second;
+  const agent = isOutbound ? null : third;
+  const destination = isOutbound ? null : fourth;
   const normalizedDid = row.called_did ?? `+91${did.replace(/^91/, "")}`;
   const route = routes.find((candidate) => candidate.did_e164 === normalizedDid);
   const callTime = new Date(started).getTime();
   const historicalRoute = history.find((candidate) => candidate.did_e164 === normalizedDid && new Date(candidate.effective_from).getTime() <= callTime && (!candidate.effective_to || callTime < new Date(candidate.effective_to).getTime()));
   return {
     ...row,
-    caller_number: row.caller_number ?? caller,
+    caller_number: row.caller_number ?? `+91${caller.replace(/^91/, "")}`,
     called_did: normalizedDid,
     source_name: row.source_name ?? historicalRoute?.source_name ?? route?.source_name ?? null,
-    agent_name: row.agent_name ?? historicalRoute?.agent_name ?? agent,
-    agent_number: row.agent_number ?? historicalRoute?.agent_mobile ?? route?.agent_mobile ?? `+91${destination.replace(/^91/, "")}`,
+    agent_name: row.agent_name ?? historicalRoute?.agent_name ?? (agent ? agent : route?.agent_name ?? null),
+    agent_number: row.agent_number ?? historicalRoute?.agent_mobile ?? route?.agent_mobile ?? (destination ? `+91${destination.replace(/^91/, "")}` : null),
     started_at: started,
   };
 }
@@ -290,6 +298,7 @@ function choosePrimaryCdr(rows: LiveCdrRecord[]) {
 
 function recordingCall(recording: LiveRecording): LiveCall {
   const uniqueId = recording.linked_id ?? recording.filename.match(/_(\d+(?:\.\d+)?)\.wav$/i)?.[1] ?? recording.id;
+  const outbound = recording.filename.toLowerCase().startsWith("outbound_");
   const answeredCall = recordingIsAnswered(recording);
   return {
     record_key: `${uniqueId}:${recording.id}`,
@@ -301,7 +310,7 @@ function recordingCall(recording: LiveRecording): LiveCall {
     disposition: recording.disposition ?? (answeredCall ? "ANSWERED" : "NO ANSWER"),
     caller_name: cleanCallerName(recording.caller_name),
     caller_number: recording.caller_number,
-    called_number: recording.called_did,
+    called_number: outbound ? recording.caller_number : recording.called_did,
     context: null,
     channel: null,
     destination_channel: null,
@@ -309,13 +318,14 @@ function recordingCall(recording: LiveRecording): LiveCall {
     last_data: null,
     unique_id: uniqueId,
     linked_id: recording.linked_id,
-    direction: "inbound",
+    direction: outbound ? "outbound" : "inbound",
     did_e164: recording.called_did,
     source_name: recording.source_name,
     agent_name: recording.agent_name,
     agent_number: recording.agent_number,
     extension: null,
-    destination: recording.agent_number,
+    outbound_did: outbound ? recording.called_did : null,
+    destination: outbound ? recording.caller_number : recording.agent_number,
     recording_file: recording.filename,
     created_at: recording.created_at,
     id: recording.id,
@@ -325,10 +335,12 @@ function recordingCall(recording: LiveRecording): LiveCall {
 }
 
 export async function fetchCalls(): Promise<LiveCall[]> {
-  const [cdrRows, recordingRows, clients] = await Promise.all([
-    supabaseFetch<LiveCdrRecord[]>("/rest/v1/telephony_cdr_records?select=*&direction=eq.inbound&order=started_at.desc.nullslast&limit=1000"),
+  const [cdrRows, recordingRows, clients, routes, history] = await Promise.all([
+    supabaseFetch<LiveCdrRecord[]>("/rest/v1/telephony_cdr_records?select=*&order=started_at.desc.nullslast&limit=1000"),
     fetchRecordings(),
     fetchClients(),
+    fetchRoutes(),
+    fetchRouteHistory(),
   ]);
   const analyses = await fetchCallAnalyses(recordingRows.map((recording) => recording.id));
   const analysisByRecording = new Map(analyses.map((analysis) => [analysis.recording_id, analysis]));
@@ -343,7 +355,23 @@ export async function fetchCalls(): Promise<LiveCall[]> {
     const key = recording.linked_id ?? recording.filename.match(/_(\d+(?:\.\d+)?)\.wav$/i)?.[1];
     if (key) recordingsById.set(key, recording);
   }
-  const calls: LiveCall[] = Array.from(primaryByCall.values()).map((cdr) => {
+  const calls: LiveCall[] = Array.from(primaryByCall.values()).map((rawCdr) => {
+    const outbound = rawCdr.direction === "outbound";
+    const did = rawCdr.did_e164 ?? rawCdr.outbound_did;
+    const callTime = new Date(rawCdr.started_at ?? rawCdr.created_at).getTime();
+    const historicalRoute = did ? history.find((candidate) => candidate.did_e164 === did && new Date(candidate.effective_from).getTime() <= callTime && (!candidate.effective_to || callTime < new Date(candidate.effective_to).getTime())) : undefined;
+    const route = did ? routes.find((candidate) => candidate.did_e164 === did) : undefined;
+    const cdr: LiveCdrRecord = outbound
+      ? {
+          ...rawCdr,
+          caller_number: rawCdr.destination ?? rawCdr.caller_number,
+          called_number: rawCdr.destination ?? rawCdr.called_number,
+          did_e164: did,
+          source_name: rawCdr.source_name ?? historicalRoute?.source_name ?? route?.source_name ?? null,
+          agent_name: rawCdr.agent_name ?? historicalRoute?.agent_name ?? route?.agent_name ?? null,
+          agent_number: rawCdr.agent_number ?? historicalRoute?.agent_mobile ?? route?.agent_mobile ?? null,
+        }
+      : rawCdr;
     const key = cdr.unique_id ?? cdr.linked_id ?? cdr.record_key;
     const recording = recordingsById.get(key) ?? null;
     const client = clients.find((candidate) => normalizeCaller(candidate.phone_number) === normalizeCaller(cdr.caller_number));

@@ -431,15 +431,18 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
       navigator.vibrate?.([180, 100, 180]);
       if (!audioContext) return;
       void audioContext.resume();
-      const oscillator = audioContext.createOscillator();
-      const gain = audioContext.createGain();
-      oscillator.frequency.value = 880;
-      gain.gain.setValueAtTime(0.0001, audioContext.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.08, audioContext.currentTime + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.0001, audioContext.currentTime + 0.28);
-      oscillator.connect(gain).connect(audioContext.destination);
-      oscillator.start();
-      oscillator.stop(audioContext.currentTime + 0.3);
+      [880, 660].forEach((frequency, index) => {
+        const oscillator = audioContext.createOscillator();
+        const gain = audioContext.createGain();
+        const start = audioContext.currentTime + index * 0.34;
+        oscillator.frequency.value = frequency;
+        gain.gain.setValueAtTime(0.0001, start);
+        gain.gain.exponentialRampToValueAtTime(0.1, start + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.28);
+        oscillator.connect(gain).connect(audioContext.destination);
+        oscillator.start(start);
+        oscillator.stop(start + 0.3);
+      });
     };
     ring();
     const timer = window.setInterval(ring, 1800);
@@ -527,31 +530,26 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
       {children}
       {incoming && (
         <div
-          className="fixed inset-x-3 top-4 z-[120] mx-auto max-w-xl rounded-2xl border border-red-200 bg-white p-4 shadow-2xl shadow-red-900/15 ring-4 ring-red-100"
+          className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-[2px]"
           role="alertdialog"
           aria-live="assertive"
           aria-label="Incoming browser call"
         >
-          <div className="flex items-start gap-3">
-            <div className="live-dot flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-red-50 text-red-600">
-              <BellRing size={21} />
+          <div className="w-full max-w-md rounded-3xl border border-red-200 bg-white p-6 text-center shadow-2xl shadow-red-950/25 ring-8 ring-red-100/70 sm:p-8">
+            <div className="live-dot mx-auto flex h-20 w-20 items-center justify-center rounded-full bg-red-50 text-red-600">
+              <BellRing size={36} />
             </div>
-            <div className="min-w-0 flex-1">
-              <p className="text-xs font-semibold uppercase tracking-[0.16em] text-red-500">Incoming browser call</p>
-              <p className="mt-1 truncate text-base font-semibold text-ink">{remoteName || "Incoming caller"}</p>
-              <p className="mt-1 text-xs text-slate-500">Your browser phone is ringing. Answer or decline from anywhere in the app.</p>
+            <p className="mt-5 text-xs font-bold uppercase tracking-[0.2em] text-red-500">Incoming browser call</p>
+            <p className="mt-2 truncate text-2xl font-semibold text-ink">{remoteName || "Incoming caller"}</p>
+            <p className="mt-2 text-sm leading-relaxed text-slate-500">Your browser phone is ringing. Answer to speak or decline the call.</p>
+            <div className="mt-7 grid grid-cols-2 gap-3">
+              <button onClick={() => void reject()} className="inline-flex items-center justify-center gap-2 rounded-2xl bg-red-50 px-4 py-3.5 text-sm font-semibold text-red-700 hover:bg-red-100">
+                <PhoneOff size={18} /> Decline
+              </button>
+              <button onClick={() => void answer()} className="inline-flex items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-4 py-3.5 text-sm font-semibold text-white hover:bg-emerald-700">
+                <Phone size={18} /> Answer
+              </button>
             </div>
-            <button onClick={() => void reject()} className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100" aria-label="Dismiss incoming call">
-              <PhoneOff size={16} />
-            </button>
-          </div>
-          <div className="mt-4 grid grid-cols-2 gap-2">
-            <button onClick={() => void reject()} className="inline-flex items-center justify-center gap-2 rounded-xl bg-red-50 px-3 py-2.5 text-sm font-semibold text-red-700 hover:bg-red-100">
-              <PhoneOff size={16} /> Decline
-            </button>
-            <button onClick={() => void answer()} className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-3 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700">
-              <Phone size={16} /> Answer
-            </button>
           </div>
         </div>
       )}

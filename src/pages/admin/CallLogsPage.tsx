@@ -1,6 +1,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   ArrowDownLeft,
+  ArrowUpRight,
   BarChart3,
   CheckCircle2,
   ChevronDown,
@@ -147,6 +148,7 @@ export default function CallLogsPage({ agentOnly = false }: { agentOnly?: boolea
 
 function CallCard({ call, expanded, analysisExpanded, audioUrl, audioLoading, onToggle, onAnalysis, first }: { call: LiveCall; expanded: boolean; analysisExpanded: boolean; audioUrl?: string; audioLoading: boolean; onToggle: () => void; onAnalysis: () => void; first: boolean }) {
   const isAnswered = answered(call);
+  const outbound = call.direction === "outbound";
   const ready = isAnswered && call.recording?.upload_status === "uploaded";
   const name = cleanCallerName(call.client_name) ?? cleanCallerName(call.caller_name);
   const number = formatPhone(call.caller_number);
@@ -157,8 +159,8 @@ function CallCard({ call, expanded, analysisExpanded, audioUrl, audioLoading, on
     <div className="flex gap-3 px-4 py-3 sm:gap-4 sm:px-5 sm:py-3.5">
       <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-xs font-semibold shadow-sm ${tone}`}>{initials}</div>
       <div className="min-w-0 flex-1">
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between"><div className="min-w-0"><p className="truncate text-[15px] font-semibold text-ink">{identity}</p>{name && <p className="mt-0.5 text-sm text-slate-500">{number}</p>}</div><div className="flex items-center gap-2 sm:pl-3"><span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs font-semibold ${isAnswered ? "bg-emerald-50 text-emerald-700" : "bg-red-50 text-red-600"}`}>{isAnswered ? <CheckCircle2 size={13} /> : <PhoneMissed size={13} />}{isAnswered ? "Answered" : "Missed"}</span>{isAnswered ? <ArrowDownLeft size={15} className="text-emerald-500" /> : <ArrowDownLeft size={15} className="text-red-400" />}</div></div>
-        <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-400"><span className="font-medium text-slate-600">{formatPhone(call.did_e164 ?? call.called_number)}</span><span>{call.source_name ?? "Direct line"}</span><span>{call.agent_name ?? "Unassigned"}</span><span>{dateLabel(call.started_at)}</span></div>
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between"><div className="min-w-0"><p className="truncate text-[15px] font-semibold text-ink">{identity}</p>{name && <p className="mt-0.5 text-sm text-slate-500">{number}</p>}</div><div className="flex items-center gap-2 sm:pl-3"><span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs font-semibold ${isAnswered ? "bg-emerald-50 text-emerald-700" : "bg-red-50 text-red-600"}`}>{isAnswered ? <CheckCircle2 size={13} /> : <PhoneMissed size={13} />}{isAnswered ? "Answered" : "Missed"}</span>{outbound ? <ArrowUpRight size={15} className={isAnswered ? "text-cobalt" : "text-red-400"} /> : <ArrowDownLeft size={15} className={isAnswered ? "text-emerald-500" : "text-red-400"} />}</div></div>
+        <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-400"><span className="font-medium text-slate-600">{outbound ? "Outbound" : formatPhone(call.did_e164 ?? call.called_number)}</span><span>{outbound ? `From ${formatPhone(call.did_e164)}` : (call.source_name ?? "Direct line")}</span><span>{call.agent_name ?? "Unassigned"}</span><span>{dateLabel(call.started_at)}</span></div>
         <div className="mt-2.5 flex flex-wrap items-center justify-between gap-3"><div className="flex items-center gap-4 text-xs">{isAnswered && <span><span className="text-slate-400">Talk time </span><strong className="font-semibold text-slate-700">{formatDuration(call.billable_seconds)}</strong></span>}{ready && <span className="inline-flex items-center gap-1.5 text-cobalt"><Headphones size={13} /> Recording ready</span>}{call.analysis?.analysis_status === "completed" && <span className="inline-flex items-center gap-1.5 text-violet-600"><Sparkles size={13} /> Insights ready</span>}{call.analysis && call.analysis.analysis_status !== "completed" && <span className="text-amber-600">Analysis {call.analysis.analysis_status}</span>}</div><div className="flex items-center gap-2">{call.analysis && <button onClick={onAnalysis} className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${analysisExpanded ? "bg-violet-600 text-white" : "border border-violet-200 bg-violet-50 text-violet-700 hover:bg-violet-100"}`}><BarChart3 size={13} />{analysisExpanded ? "Hide call details" : "Call details"}</button>}{ready && <button disabled={audioLoading} onClick={onToggle} className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${expanded ? "bg-cobalt text-white" : "bg-ink text-white hover:bg-navy-800"} disabled:cursor-not-allowed disabled:opacity-50`}>{audioLoading ? <Loader2 size={13} className="animate-spin" /> : <Headphones size={13} />}{audioLoading ? "Loading" : expanded ? "Hide recording" : "Listen"}{expanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}</button>}</div></div>
       </div>
     </div>

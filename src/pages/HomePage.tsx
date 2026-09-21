@@ -1,6 +1,8 @@
 import { ArrowRight, BarChart3, BriefcaseBusiness, Headphones, ShieldCheck } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
+import { Logo } from "../components/Logo";
+import { CorporateFooter } from "../components/CorporateFooter";
 
 export default function HomePage() {
   const { user } = useAuth();
@@ -18,10 +20,7 @@ export default function HomePage() {
     <div className="min-h-screen bg-slate-50 text-ink">
       <header className="sticky top-0 z-50 border-b border-slate-200/80 bg-white/90 backdrop-blur-xl">
         <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3 sm:px-6 lg:px-8">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-accent text-ink shadow-sm shadow-accent/20"><Headphones size={17} /></div>
-            <span className="text-base font-semibold tracking-tight">CallingFlow</span>
-          </div>
+          <Logo />
           <nav className="flex items-center gap-2">
             <button onClick={() => navigate("/home")} className="hidden rounded-lg px-3 py-2 text-sm font-medium text-slate-500 transition hover:bg-slate-50 hover:text-ink sm:inline-flex">Home</button>
             <button onClick={() => navigate(user ? (user.role === "admin" ? "/admin" : "/agent") : "/login")} className="rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-sm font-semibold text-ink shadow-sm transition hover:border-slate-300 hover:bg-slate-50">{user ? "Open dashboard" : "Login"}</button>
@@ -59,6 +58,7 @@ export default function HomePage() {
           </section>
         </div>
       </main>
+      <CorporateFooter className="px-4 pb-8" />
     </div>
   );
 }

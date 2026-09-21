@@ -14,7 +14,7 @@ export function DashboardPhone() {
     dial,
     answer,
     reject,
-    disconnect,
+    hangup,
     reconnect,
   } = useWebCall();
   const ready = state === "registered";
@@ -56,7 +56,7 @@ export function DashboardPhone() {
       {active ? (
         <div className="mt-5 flex items-center justify-between rounded-2xl bg-emerald-50 px-4 py-4">
           <div><p className="text-xs font-semibold uppercase tracking-[0.14em] text-emerald-600">Live call</p><p className="mt-1 text-base font-semibold text-emerald-950">{remoteName || "Connected caller"}</p></div>
-          <button onClick={() => void disconnect()} className="inline-flex items-center gap-2 rounded-xl bg-red-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-red-700"><PhoneOff size={15} /> Hang up</button>
+          <button onClick={() => void hangup()} className="inline-flex items-center gap-2 rounded-xl bg-red-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-red-700"><PhoneOff size={15} /> Hang up</button>
         </div>
       ) : (
         <div className="mt-5 grid gap-4 md:grid-cols-[minmax(0,1fr)_220px]">

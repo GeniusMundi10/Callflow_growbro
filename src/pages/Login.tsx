@@ -1,8 +1,10 @@
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { ArrowRight, PhoneCall } from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { useData } from "../context/DataContext";
 import { Avatar, PresenceDot } from "../components/ui";
+import { Logo } from "../components/Logo";
+import { CorporateFooter } from "../components/CorporateFooter";
 
 export function Login() {
   const { login } = useAuth();
@@ -21,8 +23,7 @@ export function Login() {
     <div className="min-h-screen bg-slate-50 px-4 py-10 text-ink sm:py-16">
       <div className="mx-auto w-full max-w-md">
         <div className="mb-7 text-center">
-          <div className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-2xl bg-accent text-ink shadow-sm shadow-accent/20"><PhoneCall size={20} /></div>
-          <h1 className="text-2xl font-semibold tracking-tight">CallingFlow</h1>
+          <div className="flex justify-center"><Logo /></div>
           <p className="mt-1 text-sm text-slate-500">Calling operations, kept simple.</p>
         </div>
         <div className="rounded-2xl border border-slate-200 bg-white p-2 shadow-[0_18px_55px_-38px_rgba(15,21,38,0.45)]">
@@ -36,6 +37,7 @@ export function Login() {
           </div>
         </div>
         <p className="mt-5 text-center text-xs text-slate-400">Select an active account to open its CallingFlow workspace.</p>
+        <CorporateFooter className="mt-8" />
       </div>
     </div>
   );

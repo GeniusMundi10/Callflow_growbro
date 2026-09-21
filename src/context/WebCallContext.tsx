@@ -55,6 +55,7 @@ interface WebCallContextValue {
   answer: () => Promise<void>;
   reject: () => Promise<void>;
   dial: () => Promise<void>;
+  hangup: () => Promise<void>;
 }
 
 const WebCallContext = createContext<WebCallContextValue | null>(null);
@@ -133,6 +134,8 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const intentionalDisconnectRef = useRef(false);
   const connectionAttemptRef = useRef(false);
+  const reconnectTimerRef = useRef<number | null>(null);
+  const reconnectAttemptRef = useRef(0);
   const attemptedEndpointKeyRef = useRef("");
   const tabIdRef = useRef(`tab-${Math.random().toString(36).slice(2)}-${Date.now()}`);
   const lockHeldRef = useRef(false);
@@ -283,12 +286,12 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
           sessionRef.current = null;
           setIncoming(null);
           setRemoteName("");
-          setState(userAgentsRef.current.size ? "registered" : "offline");
-          setMessage("Call ended.");
+          setState(userAgentsRef.current.size ? "registered" : enabled ? "error" : "offline");
+          setMessage(userAgentsRef.current.size ? "Call ended. Browser phone remains connected." : enabled ? "Call ended. Reconnecting browser phone automatically…" : "Call ended.");
         }
       });
     },
-    [attachRemoteAudio],
+    [attachRemoteAudio, enabled],
   );
 
   const connect = useCallback(async () => {
@@ -354,7 +357,7 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
               registerersRef.current.delete(endpointUsername);
               setRegisteredEndpoints((current) => current.filter((endpoint) => endpoint !== endpointUsername));
               setState("error");
-              setMessage(`Browser connection lost for ${endpointUsername}. Click Reconnect.`);
+              setMessage(`Browser connection lost for ${endpointUsername}. Reconnecting automatically…`);
               void userAgent?.stop().catch(() => {});
             }
           });
@@ -362,8 +365,12 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
           const registerer = new Registerer(userAgent);
           registerer.stateChange.addListener((registererState) => {
             if (registererState === RegistererState.Unregistered && !intentionalDisconnectRef.current && userAgentsRef.current.get(endpointUsername) === userAgent) {
+              userAgentsRef.current.delete(endpointUsername);
+              registerersRef.current.delete(endpointUsername);
+              setRegisteredEndpoints((current) => current.filter((endpoint) => endpoint !== endpointUsername));
               setState("error");
-              setMessage(`SIP registration expired for ${endpointUsername}. Click Reconnect.`);
+              setMessage(`SIP registration expired for ${endpointUsername}. Reconnecting automatically…`);
+              void userAgent?.stop().catch(() => {});
             }
           });
           await registerer.register();
@@ -385,6 +392,7 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
         await clearConnections(false, false);
         throw new Error(failures[0] ?? "WebRTC registration failed.");
       }
+      reconnectAttemptRef.current = 0;
       setState("registered");
       setMessage(
         failures.length
@@ -401,8 +409,27 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
   }, [acquireWebRtcLock, agentName, bindSession, clearConnections, enabled, endpointUsernames, releaseWebRtcLock]);
 
   useEffect(() => {
+    if (!enabled || !endpointKey || intentionalDisconnectRef.current || state !== "error") return;
+    if (reconnectTimerRef.current !== null) return;
+    const delay = Math.min(1000 * 2 ** reconnectAttemptRef.current, 15000);
+    reconnectAttemptRef.current += 1;
+    reconnectTimerRef.current = window.setTimeout(() => {
+      reconnectTimerRef.current = null;
+      attemptedEndpointKeyRef.current = "";
+      void connect();
+    }, delay);
+    return () => {
+      if (reconnectTimerRef.current !== null) {
+        window.clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+    };
+  }, [connect, enabled, endpointKey, state]);
+
+  useEffect(() => {
     if (!enabled) {
       attemptedEndpointKeyRef.current = "";
+      reconnectAttemptRef.current = 0;
       void clearConnections();
       setMessage("Browser calling is off. Calls will use mobile routing.");
       return;
@@ -437,7 +464,7 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
         const start = audioContext.currentTime + index * 0.34;
         oscillator.frequency.value = frequency;
         gain.gain.setValueAtTime(0.0001, start);
-        gain.gain.exponentialRampToValueAtTime(0.1, start + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.24, start + 0.02);
         gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.28);
         oscillator.connect(gain).connect(audioContext.destination);
         oscillator.start(start);
@@ -457,6 +484,19 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
     await clearConnections();
     setMessage("Browser phone disconnected. Web pickup remains enabled; reconnect when ready.");
   }, [clearConnections]);
+
+  const hangup = useCallback(async () => {
+    const session = sessionRef.current;
+    if (!session || session.state === SessionState.Terminated) return;
+    try {
+      await session.bye();
+    } catch {
+      // The remote party may have already ended the call; the session listener restores the phone state.
+      sessionRef.current = null;
+      setState(userAgentsRef.current.size ? "registered" : enabled ? "error" : "offline");
+      setMessage(userAgentsRef.current.size ? "Call ended. Browser phone remains connected." : "Call ended. Reconnecting browser phone automatically…");
+    }
+  }, [enabled]);
 
   const reconnect = useCallback(async () => {
     await clearConnections(false);
@@ -523,6 +563,7 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
     answer,
     reject,
     dial,
+    hangup,
   };
 
   return (
@@ -580,6 +621,7 @@ export function WebCallPanel() {
     answer,
     reject,
     dial,
+    hangup,
   } = useWebCall();
   const connected = state === "registered" || state === "incoming" || state === "in-call";
 
@@ -611,7 +653,7 @@ export function WebCallPanel() {
       </div>
       {incoming && <div className="mt-4 flex items-center justify-between rounded-xl border border-red-200 bg-red-50 px-4 py-3"><div className="flex items-center gap-2 text-sm font-semibold text-red-800"><BellRing size={16} /> Incoming call from {remoteName || "caller"}</div><div className="flex gap-2"><button onClick={() => void reject()} className="rounded-lg bg-white px-3 py-2 text-xs font-semibold text-red-700">Decline</button><button onClick={() => void answer()} className="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white">Answer</button></div></div>}
       {state === "registered" && <div className="mt-4 flex gap-2"><input value={destination} onChange={(event) => setDestination(event.target.value)} placeholder="Destination number" className="flex-1 rounded-lg border border-slate-200 px-3 py-2 text-sm" /><button onClick={() => void dial()} disabled={!destination.trim()} className="inline-flex items-center gap-2 rounded-lg bg-cobalt px-4 py-2 text-sm font-semibold text-white disabled:opacity-40"><Phone size={15} /> Dial</button></div>}
-      {state === "in-call" && <div className="mt-4 flex items-center justify-between rounded-xl bg-slate-50 px-4 py-3"><span className="flex items-center gap-2 text-sm font-medium text-ink"><PhoneCall size={15} className="text-emerald-600" /> Live call with {remoteName || "caller"}</span><button onClick={() => void disconnect()} className="inline-flex items-center gap-2 rounded-lg bg-red-50 px-3 py-2 text-xs font-semibold text-red-700"><PhoneOff size={14} /> Hang up</button></div>}
+      {state === "in-call" && <div className="mt-4 flex items-center justify-between rounded-xl bg-slate-50 px-4 py-3"><span className="flex items-center gap-2 text-sm font-medium text-ink"><PhoneCall size={15} className="text-emerald-600" /> Live call with {remoteName || "caller"}</span><button onClick={() => void hangup()} className="inline-flex items-center gap-2 rounded-lg bg-red-50 px-3 py-2 text-xs font-semibold text-red-700"><PhoneOff size={14} /> Hang up</button></div>}
       <div className="sr-only">Registered endpoints: {registeredEndpoints.join(", ")}</div>
     </section>
   );

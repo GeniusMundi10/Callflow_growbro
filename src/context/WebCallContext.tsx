@@ -464,7 +464,7 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
         const start = audioContext.currentTime + index * 0.34;
         oscillator.frequency.value = frequency;
         gain.gain.setValueAtTime(0.0001, start);
-        gain.gain.exponentialRampToValueAtTime(0.24, start + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.72, start + 0.02);
         gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.28);
         oscillator.connect(gain).connect(audioContext.destination);
         oscillator.start(start);

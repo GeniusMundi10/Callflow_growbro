@@ -171,6 +171,19 @@ export interface AgentCallPreference {
   updated_at: string;
 }
 
+export interface RoutePriorityTarget {
+  id?: string;
+  route_id: string;
+  priority: number;
+  agent_id: string;
+  agent_name: string;
+  agent_mobile: string;
+  ring_seconds: number;
+  delivery_mode: "mobile" | "web";
+  web_username: string | null;
+  enabled: boolean;
+}
+
 const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL as string | undefined) ??
   "https://zdhhylubcwfycviccwdh.supabase.co";
 const SUPABASE_KEY = (import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined) ??
@@ -508,6 +521,27 @@ export async function createRoutingChangeRequest(route: LiveRoute, agent: LiveAg
 export async function fetchLatestRoutingRequest(did: string) {
   const rows = await supabaseFetch<RoutingChangeRequest[]>(`/rest/v1/routing_change_requests?did_e164=eq.${encodeURIComponent(did)}&order=requested_at.desc&limit=1`);
   return rows[0] ?? null;
+}
+
+export async function fetchRoutePriorityTargets(routeId: string) {
+  return supabaseFetch<RoutePriorityTarget[]>(`/rest/v1/telephony_route_priority_targets?route_id=eq.${encodeURIComponent(routeId)}&enabled=eq.true&select=*&order=priority.asc&limit=10`);
+}
+
+export async function saveRoutePriorityTargets(routeId: string, targets: Array<Pick<RoutePriorityTarget, "agent_id" | "ring_seconds" | "delivery_mode" | "web_username" | "enabled">>) {
+  return supabaseFetch<{ request_id: string; route_id: string; target_count: number }>("/rest/v1/rpc/save_telephony_route_priority_targets", {
+    method: "POST",
+    body: JSON.stringify({
+      p_route_id: routeId,
+      p_targets: targets.map((target) => ({
+        agent_id: target.agent_id,
+        ring_seconds: target.ring_seconds,
+        delivery_mode: target.delivery_mode,
+        web_username: target.web_username,
+        enabled: target.enabled,
+      })),
+      p_requested_by: "admin_app",
+    }),
+  });
 }
 
 export async function createSignedRecordingUrl(storagePath: string, expiresIn = 900) {

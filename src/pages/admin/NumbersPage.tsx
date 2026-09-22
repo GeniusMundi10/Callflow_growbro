@@ -22,6 +22,7 @@ export default function NumbersPage() {
   const [priorityRingSeconds, setPriorityRingSeconds] = useState(15);
   const [priorityMode, setPriorityMode] = useState<"mobile" | "web">("mobile");
   const [priorityWebUsername, setPriorityWebUsername] = useState("");
+  const [prioritySummaries, setPrioritySummaries] = useState<Record<string, RoutePriorityTarget[]>>({});
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -30,6 +31,8 @@ export default function NumbersPage() {
       const [routeRows, agentRows] = await Promise.all([fetchRoutes(), fetchAgents()]);
       setRoutes(routeRows);
       setAgents(agentRows);
+      const priorityRows = await Promise.all(routeRows.map(async (route) => [route.id, await fetchRoutePriorityTargets(route.id)] as const));
+      setPrioritySummaries(Object.fromEntries(priorityRows));
       const requests = await Promise.all(routeRows.map(async (route) => [route.did_e164, (await fetchLatestRoutingRequest(route.did_e164))?.status ?? ""] as const));
       setRequestStates(Object.fromEntries(requests));
     } catch (err) {
@@ -169,10 +172,11 @@ export default function NumbersPage() {
             {filtered.map((route) => {
               const isEditing = editingId === route.id;
               const currentAgent = agents.find((agent) => agent.id === (route.agent_id ?? "")) ?? agents.find((agent) => agent.full_name === route.agent_name);
+              const priorityTargets = prioritySummaries[route.id] ?? [];
               const status = routeStatus(route);
               return <tr key={route.id} className={isEditing ? "bg-cobalt/[0.03]" : "hover:bg-slate-50"}>
                 <td className="px-5 py-4"><p className="font-semibold text-ink">{route.did_e164}</p><p className="text-xs text-slate-400">{route.source_name}</p></td>
-                <td className="px-5 py-4">{isEditing ? <AgentSelect agents={activeAgents} value={draftAgentId} onChange={setDraftAgentId} /> : <p className="font-medium text-slate-700">{currentAgent?.full_name ?? route.agent_name}</p>}</td>
+                <td className="px-5 py-4">{isEditing ? <AgentSelect agents={activeAgents} value={draftAgentId} onChange={setDraftAgentId} /> : <div><p className="font-medium text-slate-700">{currentAgent?.full_name ?? route.agent_name}</p>{priorityTargets.length > 0 && <p className="mt-1 max-w-[270px] text-[11px] leading-4 text-slate-400"><span className="font-semibold text-cobalt">Priority:</span> {priorityTargets.map((target, index) => `${index + 1}. ${target.agent_name}${target.delivery_mode === "web" ? " · Browser" : " · Mobile"}`).join("  →  ")}</p>}</div>}</td>
                 <td className="px-5 py-4 text-slate-600">{formatPhone(isEditing ? activeAgents.find((agent) => agent.id === draftAgentId)?.mobile ?? route.agent_mobile : route.agent_mobile)}</td>
                 <td className="px-5 py-4"><RecordBadge enabled={route.record_call} /></td>
                 <td className="px-5 py-4"><SyncBadge label={statusLabel(status)} className={statusClass(status)} /></td>
@@ -185,12 +189,13 @@ export default function NumbersPage() {
 
       <div className="mt-5 space-y-3 md:hidden">
         {filtered.map((route) => {
-          const isEditing = editingId === route.id;
-          const currentAgent = agents.find((agent) => agent.id === (route.agent_id ?? "")) ?? agents.find((agent) => agent.full_name === route.agent_name);
-          const status = routeStatus(route);
-          return <article key={route.id} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+            const isEditing = editingId === route.id;
+            const currentAgent = agents.find((agent) => agent.id === (route.agent_id ?? "")) ?? agents.find((agent) => agent.full_name === route.agent_name);
+            const priorityTargets = prioritySummaries[route.id] ?? [];
+            const status = routeStatus(route);
+            return <article key={route.id} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
             <div className="flex items-start justify-between gap-3"><div className="min-w-0"><p className="truncate text-base font-semibold text-ink">{route.did_e164}</p><p className="truncate text-xs text-slate-400">{route.source_name}</p></div><SyncBadge label={statusLabel(status)} className={statusClass(status)} /></div>
-            <div className="mt-4 grid grid-cols-2 gap-3 border-t border-slate-100 pt-3"><div><p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Current agent</p>{isEditing ? <div className="mt-1"><AgentSelect agents={activeAgents} value={draftAgentId} onChange={setDraftAgentId} /></div> : <p className="mt-1 font-medium text-slate-700">{currentAgent?.full_name ?? route.agent_name}</p>}</div><div><p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Recipient mobile</p><p className="mt-1 text-sm text-slate-600">{formatPhone(isEditing ? activeAgents.find((agent) => agent.id === draftAgentId)?.mobile ?? route.agent_mobile : route.agent_mobile)}</p></div></div>
+            <div className="mt-4 grid grid-cols-2 gap-3 border-t border-slate-100 pt-3"><div><p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Current agent</p>{isEditing ? <div className="mt-1"><AgentSelect agents={activeAgents} value={draftAgentId} onChange={setDraftAgentId} /></div> : <><p className="mt-1 font-medium text-slate-700">{currentAgent?.full_name ?? route.agent_name}</p>{priorityTargets.length > 0 && <p className="mt-1 text-[11px] leading-4 text-slate-400"><span className="font-semibold text-cobalt">Priority:</span> {priorityTargets.map((target, index) => `${index + 1}. ${target.agent_name}${target.delivery_mode === "web" ? " · Browser" : " · Mobile"}`).join(" → ")}</p>}</>}</div><div><p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Recipient mobile</p><p className="mt-1 text-sm text-slate-600">{formatPhone(isEditing ? activeAgents.find((agent) => agent.id === draftAgentId)?.mobile ?? route.agent_mobile : route.agent_mobile)}</p></div></div>
             <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-3"><RecordBadge enabled={route.record_call} /><div className="flex gap-2"><button onClick={() => void openPriority(route)} className="inline-flex items-center gap-1 rounded-lg border border-cobalt/20 px-2.5 py-1.5 text-xs font-semibold text-cobalt"><ListOrdered size={13} /> Priority</button><ManageButtons isEditing={isEditing} saving={savingId === route.id} onSave={() => void saveRoute(route)} onCancel={cancelEdit} onEdit={() => startEdit(route)} /></div></div>
           </article>;
         })}

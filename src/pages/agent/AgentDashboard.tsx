@@ -6,7 +6,7 @@ import { useWebCall } from "../../context/WebCallContext";
 import { DashboardLayout } from "../../components/DashboardLayout";
 import { Modal } from "../../components/Modal";
 import { DashboardPhone } from "../../components/DashboardPhone";
-import { createDeliveryChangeRequest, fetchAgentCallPreference, fetchRecordings, fetchRoutes, formatDuration, formatPhone, setAgentCallPreference, type AgentCallPreference, type LiveRecording, type LiveRoute } from "../../lib/telephony";
+import { createAgentDeliveryRefreshRequests, fetchAgentCallPreference, fetchRecordings, fetchRoutes, formatDuration, formatPhone, setAgentCallPreference, type AgentCallPreference, type LiveRecording, type LiveRoute } from "../../lib/telephony";
 
 export default function AgentDashboard() {
   const { user } = useAuth();
@@ -83,12 +83,9 @@ export default function AgentDashboard() {
     setPendingMode(next ? "web" : "mobile");
     setError(null);
     try {
-      await Promise.all(
-        routes
-          .filter((route) => route.delivery_mode !== (next ? "web" : "mobile"))
-          .map((route) => createDeliveryChangeRequest(route, next)),
-      );
-      setPreference(await setAgentCallPreference(user.name, next));
+      const nextPreference = await setAgentCallPreference(user.name, next);
+      await createAgentDeliveryRefreshRequests(user.id, next);
+      setPreference(nextPreference);
       setConfirmWebPickup(false);
       await Promise.all([load(), refreshWebCall()]);
     } catch (err) {

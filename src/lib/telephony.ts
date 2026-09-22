@@ -179,8 +179,9 @@ export interface RoutePriorityTarget {
   agent_name: string;
   agent_mobile: string;
   ring_seconds: number;
-  delivery_mode: "mobile" | "web";
-  web_username: string | null;
+  /** Legacy snapshot fields retained for compatibility; routing now resolves these from the agent's live setting. */
+  delivery_mode?: "mobile" | "web";
+  web_username?: string | null;
   enabled: boolean;
 }
 
@@ -493,7 +494,7 @@ export async function updateAgent(id: string, input: Partial<Pick<LiveAgent, "fu
   });
 }
 
-export async function createRoutingChangeRequest(route: LiveRoute, agent: LiveAgent) {
+export async function createRoutingChangeRequest(route: LiveRoute, agent: LiveAgent, requestedMode: "mobile" | "web" = route.delivery_mode ?? "mobile") {
   const rows = await supabaseFetch<RoutingChangeRequest[]>("/rest/v1/routing_change_requests", {
     method: "POST",
     headers: { Prefer: "return=representation" },
@@ -508,7 +509,7 @@ export async function createRoutingChangeRequest(route: LiveRoute, agent: LiveAg
       requested_agent_mobile: agent.mobile,
       previous_delivery_mode: route.delivery_mode ?? "mobile",
       previous_web_username: route.web_username ?? "",
-      requested_delivery_mode: route.delivery_mode ?? "mobile",
+      requested_delivery_mode: requestedMode,
       requested_web_username: route.web_username ?? "",
       requested_source_name: route.source_name,
       status: "pending",
@@ -527,7 +528,7 @@ export async function fetchRoutePriorityTargets(routeId: string) {
   return supabaseFetch<RoutePriorityTarget[]>(`/rest/v1/telephony_route_priority_targets?route_id=eq.${encodeURIComponent(routeId)}&enabled=eq.true&select=*&order=priority.asc&limit=10`);
 }
 
-export async function saveRoutePriorityTargets(routeId: string, targets: Array<Pick<RoutePriorityTarget, "agent_id" | "ring_seconds" | "delivery_mode" | "web_username" | "enabled">>) {
+export async function saveRoutePriorityTargets(routeId: string, targets: Array<Pick<RoutePriorityTarget, "agent_id" | "ring_seconds" | "enabled">>) {
   return supabaseFetch<{ request_id: string; route_id: string; target_count: number }>("/rest/v1/rpc/save_telephony_route_priority_targets", {
     method: "POST",
     body: JSON.stringify({
@@ -535,13 +536,38 @@ export async function saveRoutePriorityTargets(routeId: string, targets: Array<P
       p_targets: targets.map((target) => ({
         agent_id: target.agent_id,
         ring_seconds: target.ring_seconds,
-        delivery_mode: target.delivery_mode,
-        web_username: target.web_username,
         enabled: target.enabled,
       })),
       p_requested_by: "admin_app",
     }),
   });
+}
+
+/**
+ * Re-render every route where an agent is either the primary owner or a priority
+ * fallback. The routing worker reads the agent's current WebRTC/mobile setting
+ * when it applies these requests, so priority lists never keep stale mode data.
+ */
+export async function createAgentDeliveryRefreshRequests(agentId: string, webOnly: boolean) {
+  const routes = await fetchRoutes();
+  const priorityRows = await Promise.all(routes.map(async (route) => [route.id, await fetchRoutePriorityTargets(route.id)] as const));
+  const priorityByRoute = new Map(priorityRows);
+  const affected = routes.filter((route) => route.agent_id === agentId || (priorityByRoute.get(route.id) ?? []).some((target) => target.agent_id === agentId));
+  const requests = await Promise.all(affected.map(async (route) => {
+    const latest = await fetchLatestRoutingRequest(route.did_e164);
+    if (latest && (latest.status === "pending" || latest.status === "applying")) return null;
+    if (!route.agent_id) return null;
+    return createRoutingChangeRequest(route, {
+      id: route.agent_id,
+      full_name: route.agent_name,
+      mobile: route.agent_mobile,
+      email: null,
+      active: true,
+      created_at: route.updated_at,
+      updated_at: route.updated_at,
+    }, route.agent_id === agentId ? (webOnly ? "web" : "mobile") : (route.delivery_mode ?? "mobile"));
+  }));
+  return requests.filter((request): request is RoutingChangeRequest => request !== null);
 }
 
 export async function createSignedRecordingUrl(storagePath: string, expiresIn = 900) {

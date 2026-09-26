@@ -22,6 +22,7 @@ import {
   SessionState,
   TransportState,
   UserAgent,
+  Web,
   type Session,
 } from "sip.js";
 import { useAuth } from "./AuthContext";
@@ -137,6 +138,7 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
   const [destination, setDestination] = useState("");
   const userAgentsRef = useRef<Map<string, UserAgent>>(new Map());
   const registerersRef = useRef<Map<string, Registerer>>(new Map());
+  const localMediaStreamsRef = useRef<Map<string, MediaStream>>(new Map());
   const sessionRef = useRef<Session | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const remoteAudioCleanupRef = useRef<(() => void) | null>(null);
@@ -232,6 +234,10 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
     remoteAudioCleanupRef.current?.();
     remoteAudioCleanupRef.current = null;
     if (audioRef.current) audioRef.current.srcObject = null;
+    for (const stream of localMediaStreamsRef.current.values()) {
+      stream.getTracks().forEach((track) => track.stop());
+    }
+    localMediaStreamsRef.current.clear();
     sessionRef.current = null;
     registerersRef.current.clear();
     userAgentsRef.current.clear();
@@ -365,9 +371,19 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
         try {
           const uri = UserAgent.makeURI(`sip:${endpointUsername}@${SIP_DOMAIN}`);
           if (!uri) throw new Error("Invalid WebRTC username");
+          const mediaStreamFactory = async (constraints: MediaStreamConstraints) => {
+            const existingStream = localMediaStreamsRef.current.get(endpointUsername);
+            if (existingStream?.getAudioTracks().some((track) => track.readyState === "live")) {
+              return existingStream;
+            }
+            const stream = await navigator.mediaDevices.getUserMedia(constraints);
+            localMediaStreamsRef.current.set(endpointUsername, stream);
+            return stream;
+          };
           userAgent = new UserAgent({
             uri,
             transportOptions: { server: WSS_SERVER },
+            sessionDescriptionHandlerFactory: Web.defaultSessionDescriptionHandlerFactory(mediaStreamFactory),
             sessionDescriptionHandlerFactoryOptions: {
               iceGatheringTimeout: 5000,
               peerConnectionConfiguration: {
@@ -563,7 +579,9 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
   }, [incoming]);
 
   const dial = useCallback(async () => {
-    const userAgent = userAgentsRef.current.values().next().value as UserAgent | undefined;
+    const endpointEntry = userAgentsRef.current.entries().next().value as [string, UserAgent] | undefined;
+    const endpointUsername = endpointEntry?.[0];
+    const userAgent = endpointEntry?.[1];
     if (!userAgent) {
       setMessage("Browser phone is not registered yet. Reconnect and try again.");
       return;
@@ -572,6 +590,13 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
       const target = normalizeDialTarget(destination);
       const uri = UserAgent.makeURI(`sip:${target}@${SIP_DOMAIN}`);
       if (!uri) throw new Error("Enter a valid destination number");
+      if (endpointUsername) {
+        const existingStream = localMediaStreamsRef.current.get(endpointUsername);
+        if (!existingStream?.getAudioTracks().some((track) => track.readyState === "live")) {
+          const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+          localMediaStreamsRef.current.set(endpointUsername, stream);
+        }
+      }
       const inviter = new Inviter(userAgent, uri, {
         sessionDescriptionHandlerOptions: { constraints: { audio: true, video: false } },
       });

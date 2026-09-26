@@ -139,6 +139,7 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
   const registerersRef = useRef<Map<string, Registerer>>(new Map());
   const sessionRef = useRef<Session | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const remoteAudioCleanupRef = useRef<(() => void) | null>(null);
   const intentionalDisconnectRef = useRef(false);
   const connectionAttemptRef = useRef(false);
   const reconnectTimerRef = useRef<number | null>(null);
@@ -228,6 +229,9 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
         }
       }),
     );
+    remoteAudioCleanupRef.current?.();
+    remoteAudioCleanupRef.current = null;
+    if (audioRef.current) audioRef.current.srcObject = null;
     sessionRef.current = null;
     registerersRef.current.clear();
     userAgentsRef.current.clear();
@@ -264,19 +268,37 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
   }, [refresh]);
 
   const attachRemoteAudio = useCallback((session: Session) => {
-    const peerConnection = (
-      session.sessionDescriptionHandler as { peerConnection?: RTCPeerConnection } | undefined
-    )?.peerConnection;
+    remoteAudioCleanupRef.current?.();
+    remoteAudioCleanupRef.current = null;
+
+    const sessionDescriptionHandler = session.sessionDescriptionHandler as
+      | {
+          peerConnection?: RTCPeerConnection;
+          remoteMediaStream?: MediaStream;
+        }
+      | undefined;
     const audio = audioRef.current;
-    if (!peerConnection || !audio) return;
-    const stream = new MediaStream();
-    peerConnection.getReceivers().forEach((receiver) => {
-      if (receiver.track) stream.addTrack(receiver.track);
-    });
-    audio.srcObject = stream;
-    void audio.play().catch(() => {
-      setMessage("Your browser blocked automatic audio. Use the browser audio controls to start playback.");
-    });
+    const remoteMediaStream = sessionDescriptionHandler?.remoteMediaStream;
+    if (!audio || !remoteMediaStream) return;
+
+    const playRemoteAudio = () => {
+      audio.srcObject = remoteMediaStream;
+      audio.muted = false;
+      audio.volume = 1;
+      void audio.play().catch(() => {
+        setMessage("Click once in the CallingFlow page to allow call audio in this browser.");
+      });
+    };
+
+    const peerConnection = sessionDescriptionHandler.peerConnection;
+    remoteMediaStream.addEventListener("addtrack", playRemoteAudio);
+    peerConnection?.addEventListener("track", playRemoteAudio);
+    playRemoteAudio();
+
+    remoteAudioCleanupRef.current = () => {
+      remoteMediaStream.removeEventListener("addtrack", playRemoteAudio);
+      peerConnection?.removeEventListener("track", playRemoteAudio);
+    };
   }, []);
 
   const bindSession = useCallback(
@@ -290,6 +312,9 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
           attachRemoteAudio(session);
         }
         if (nextState === SessionState.Terminated) {
+          remoteAudioCleanupRef.current?.();
+          remoteAudioCleanupRef.current = null;
+          if (audioRef.current) audioRef.current.srcObject = null;
           sessionRef.current = null;
           setIncoming(null);
           setRemoteName("");

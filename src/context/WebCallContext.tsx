@@ -66,9 +66,16 @@ const WEBRTC_LOCK_TTL_MS = 15000;
 function normalizeDialTarget(value: string) {
   let digits = value.trim().replace(/\D/g, "");
   if (digits.startsWith("00")) digits = digits.slice(2);
-  if (digits.startsWith("0")) digits = digits.slice(1);
+
+  if (digits.startsWith("91")) {
+    digits = digits.slice(2);
+    if (digits.startsWith("0")) digits = digits.slice(1);
+  } else if (digits.startsWith("0")) {
+    digits = digits.slice(1);
+  }
+
   if (digits.length === 10) digits = `91${digits}`;
-  if (!/^91\d{10}$/.test(digits)) {
+  if (!/^91[6-9]\d{9}$/.test(digits)) {
     throw new Error("Enter a valid Indian number: 10 digits, +91 number, or 0-prefixed number.");
   }
   return digits;

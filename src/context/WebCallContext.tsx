@@ -368,6 +368,12 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
           userAgent = new UserAgent({
             uri,
             transportOptions: { server: WSS_SERVER },
+            sessionDescriptionHandlerFactoryOptions: {
+              iceGatheringTimeout: 5000,
+              peerConnectionConfiguration: {
+                iceServers: [{ urls: "stun:stun.l.google.com:19302" }],
+              },
+            },
             authorizationUsername: endpointUsername,
             authorizationPassword: payload.password,
             delegate: {

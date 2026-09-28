@@ -306,6 +306,9 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
         .find((candidate) => candidate.track?.kind === "audio" || !candidate.track);
       if (sender) {
         await sender.replaceTrack(track);
+      } else {
+        const stream = localMediaStreamsRef.current.get(endpointUsername);
+        if (stream) peerConnection.addTrack(track, stream);
       }
     },
     [ensureLocalAudioTrack],
@@ -322,10 +325,21 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
         }
       | undefined;
     const audio = audioRef.current;
-    const remoteMediaStream = sessionDescriptionHandler?.remoteMediaStream;
-    if (!audio || !remoteMediaStream) return;
+    const peerConnection = sessionDescriptionHandler?.peerConnection;
+    if (!audio || !peerConnection) return;
+    let remoteMediaStream = sessionDescriptionHandler.remoteMediaStream ?? new MediaStream();
+    const timers: number[] = [];
 
     const playRemoteAudio = () => {
+      const sipJsStream = sessionDescriptionHandler.remoteMediaStream;
+      if (sipJsStream && sipJsStream !== remoteMediaStream) remoteMediaStream = sipJsStream;
+      peerConnection.getReceivers().forEach((receiver) => {
+        const track = receiver.track;
+        if (track?.kind === "audio" && track.readyState === "live" && !remoteMediaStream.getAudioTracks().some((candidate) => candidate.id === track.id)) {
+          remoteMediaStream.addTrack(track);
+        }
+      });
+      if (!remoteMediaStream.getAudioTracks().length) return;
       audio.srcObject = remoteMediaStream;
       audio.muted = false;
       audio.volume = 1;
@@ -334,14 +348,22 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
       });
     };
 
-    const peerConnection = sessionDescriptionHandler.peerConnection;
-    remoteMediaStream.addEventListener("addtrack", playRemoteAudio);
-    peerConnection?.addEventListener("track", playRemoteAudio);
+    const onTrack = (event: RTCTrackEvent) => {
+      if (event.track.kind === "audio" && !remoteMediaStream.getAudioTracks().some((track) => track.id === event.track.id)) {
+        remoteMediaStream.addTrack(event.track);
+      }
+      playRemoteAudio();
+    };
+    const onRemoteStreamTrack = () => playRemoteAudio();
+    remoteMediaStream.addEventListener("addtrack", onRemoteStreamTrack);
+    peerConnection.addEventListener("track", onTrack);
     playRemoteAudio();
+    timers.push(window.setTimeout(playRemoteAudio, 100), window.setTimeout(playRemoteAudio, 500), window.setTimeout(playRemoteAudio, 1500));
 
     remoteAudioCleanupRef.current = () => {
-      remoteMediaStream.removeEventListener("addtrack", playRemoteAudio);
-      peerConnection?.removeEventListener("track", playRemoteAudio);
+      timers.forEach((timer) => window.clearTimeout(timer));
+      remoteMediaStream.removeEventListener("addtrack", onRemoteStreamTrack);
+      peerConnection.removeEventListener("track", onTrack);
     };
   }, []);
 

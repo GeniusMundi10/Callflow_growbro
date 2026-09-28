@@ -100,6 +100,17 @@ function accountNameKey(name: string) {
 
 function mergeLiveSalesAccounts(currentUsers: User[], liveAgents: Awaited<ReturnType<typeof fetchAgents>>) {
   const admin = currentUsers.find((user) => user.role === "admin") ?? seedUsers.find((user) => user.role === "admin");
+  const priorityNames = ["Abhishek Verma", "Saiansh Arora", "Himanshu Dubey", "Deepak Prasad"];
+  const orderedAgents = [...liveAgents].sort((left, right) => {
+    const leftPriority = priorityNames.indexOf(left.full_name);
+    const rightPriority = priorityNames.indexOf(right.full_name);
+    if (leftPriority !== -1 || rightPriority !== -1) {
+      if (leftPriority === -1) return 1;
+      if (rightPriority === -1) return -1;
+      return leftPriority - rightPriority;
+    }
+    return left.full_name.localeCompare(right.full_name);
+  });
   const existingByName = new Map(
     currentUsers
       .filter((user) => user.role === "sales_agent")
@@ -108,7 +119,7 @@ function mergeLiveSalesAccounts(currentUsers: User[], liveAgents: Awaited<Return
 
   return [
     ...(admin ? [admin] : []),
-    ...liveAgents.map((agent, index) => {
+    ...orderedAgents.map((agent, index) => {
       const existing = existingByName.get(accountNameKey(agent.full_name));
       return {
         id: existing?.id ?? `live-agent-${agent.id}`,

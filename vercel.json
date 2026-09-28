@@ -5,12 +5,19 @@
   "functions": {
     "api/analytics/**/*.ts": {
       "maxDuration": 120
+    },
+    "api/zoho/**/*.ts": {
+      "maxDuration": 60
     }
   },
   "crons": [
     {
       "path": "/api/analytics/process-pending",
       "schedule": "*/5 * * * *"
+    },
+    {
+      "path": "/api/zoho/sync-pending",
+      "schedule": "* * * * *"
     }
   ]
 }

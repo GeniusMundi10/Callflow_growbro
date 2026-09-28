@@ -1,5 +1,5 @@
 import { NavLink } from "react-router-dom";
-import { LayoutDashboard, Activity, Users, Hash, History, UserRound } from "lucide-react";
+import { LayoutDashboard, Activity, Users, Hash, History, UserRound, Workflow } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { Logo } from "./Logo";
 
@@ -9,6 +9,7 @@ const adminLinks = [
   { to: "/admin/agents", label: "Agents", icon: Users },
   { to: "/admin/calls", label: "Call logs", icon: History },
   { to: "/admin/clients", label: "Clients", icon: UserRound },
+  { to: "/admin/zoho", label: "Zoho CRM", icon: Workflow },
 ];
 
 const agentLinks = [

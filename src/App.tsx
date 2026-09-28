@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { ToastProvider } from "./context/ToastContext";
@@ -12,6 +13,8 @@ import AgentsPage from "./pages/admin/AgentsPage";
 import CallLogsPage from "./pages/admin/CallLogsPage";
 import ClientsPage from "./pages/admin/ClientsPage";
 import AgentDashboard from "./pages/agent/AgentDashboard";
+import ZohoSyncPage from "./pages/admin/ZohoSyncPage";
+import { captureZohoDialFromUrl } from "./lib/zohoSync";
 
 function RootRedirect() {
   const { user } = useAuth();
@@ -69,6 +72,15 @@ function AppRoutes() {
       />
 
       <Route
+        path="/admin/zoho"
+        element={
+          <ProtectedRoute role="admin">
+            <ZohoSyncPage />
+          </ProtectedRoute>
+        }
+      />
+
+      <Route
         path="/agent"
         element={
           <ProtectedRoute role="sales_agent">
@@ -99,6 +111,8 @@ function AppRoutes() {
 }
 
 function App() {
+  // Capture a "Call via CallFlow" link from Zoho CRM before any login redirect drops the query string.
+  useState(() => captureZohoDialFromUrl(window.location.search));
   return (
     <BrowserRouter>
       <ToastProvider>

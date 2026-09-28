@@ -67,6 +67,14 @@ src/
   routes/ProtectedRoute.tsx role-gated routing
 ```
 
+## Zoho CRM integration (runs alongside SmartDial)
+
+CallFlow calls are logged into Zoho CRM as `[CallFlow]` Calls records, next to
+SmartDial's, with owner, linked Lead/Contact, recording link, notes and AI
+summary. See [docs/zoho-crm-integration.md](docs/zoho-crm-integration.md) for
+the design, the database tables and the 15-minute setup, and use the
+**Zoho CRM** admin page to monitor, link and compare calls.
+
 ## Going to production
 
 To turn this into a real calling application:

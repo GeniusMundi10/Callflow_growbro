@@ -22,7 +22,6 @@ import {
   SessionState,
   TransportState,
   UserAgent,
-  Web,
   type Session,
 } from "sip.js";
 import { useAuth } from "./AuthContext";
@@ -55,7 +54,7 @@ interface WebCallContextValue {
   disconnect: () => Promise<void>;
   answer: () => Promise<void>;
   reject: () => Promise<void>;
-  dial: () => Promise<void>;
+  dial: (target?: string) => Promise<void>;
   hangup: () => Promise<void>;
 }
 
@@ -67,16 +66,9 @@ const WEBRTC_LOCK_TTL_MS = 15000;
 function normalizeDialTarget(value: string) {
   let digits = value.trim().replace(/\D/g, "");
   if (digits.startsWith("00")) digits = digits.slice(2);
-
-  if (digits.startsWith("91")) {
-    digits = digits.slice(2);
-    if (digits.startsWith("0")) digits = digits.slice(1);
-  } else if (digits.startsWith("0")) {
-    digits = digits.slice(1);
-  }
-
+  if (digits.startsWith("0")) digits = digits.slice(1);
   if (digits.length === 10) digits = `91${digits}`;
-  if (!/^91[6-9]\d{9}$/.test(digits)) {
+  if (!/^91\d{10}$/.test(digits)) {
     throw new Error("Enter a valid Indian number: 10 digits, +91 number, or 0-prefixed number.");
   }
   return digits;
@@ -138,10 +130,8 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
   const [destination, setDestination] = useState("");
   const userAgentsRef = useRef<Map<string, UserAgent>>(new Map());
   const registerersRef = useRef<Map<string, Registerer>>(new Map());
-  const localMediaStreamsRef = useRef<Map<string, MediaStream>>(new Map());
   const sessionRef = useRef<Session | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const remoteAudioCleanupRef = useRef<(() => void) | null>(null);
   const intentionalDisconnectRef = useRef(false);
   const connectionAttemptRef = useRef(false);
   const reconnectTimerRef = useRef<number | null>(null);
@@ -231,13 +221,6 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
         }
       }),
     );
-    remoteAudioCleanupRef.current?.();
-    remoteAudioCleanupRef.current = null;
-    if (audioRef.current) audioRef.current.srcObject = null;
-    for (const stream of localMediaStreamsRef.current.values()) {
-      stream.getTracks().forEach((track) => track.stop());
-    }
-    localMediaStreamsRef.current.clear();
     sessionRef.current = null;
     registerersRef.current.clear();
     userAgentsRef.current.clear();
@@ -273,102 +256,24 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
     return () => window.clearInterval(timer);
   }, [refresh]);
 
-  const ensureLocalAudioTrack = useCallback(async (endpointUsername: string) => {
-    let stream = localMediaStreamsRef.current.get(endpointUsername);
-    const liveTrack = stream?.getAudioTracks().find((track) => track.readyState === "live");
-    if (!stream || !liveTrack) {
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          autoGainControl: true,
-          echoCancellation: true,
-          noiseSuppression: true,
-        },
-        video: false,
-      });
-      localMediaStreamsRef.current.set(endpointUsername, stream);
-    }
-    const track = stream.getAudioTracks().find((candidate) => candidate.readyState === "live");
-    if (!track) throw new Error("The browser microphone is not available for this call.");
-    track.enabled = true;
-    return track;
-  }, []);
-
-  const bindLocalAudioToSession = useCallback(
-    async (session: Session, endpointUsername: string) => {
-      const sessionDescriptionHandler = session.sessionDescriptionHandler as
-        | { peerConnection?: RTCPeerConnection }
-        | undefined;
-      const peerConnection = sessionDescriptionHandler?.peerConnection;
-      if (!peerConnection) return;
-      const track = await ensureLocalAudioTrack(endpointUsername);
-      const sender = peerConnection
-        .getSenders()
-        .find((candidate) => candidate.track?.kind === "audio" || !candidate.track);
-      if (sender) {
-        await sender.replaceTrack(track);
-      } else {
-        const stream = localMediaStreamsRef.current.get(endpointUsername);
-        if (stream) peerConnection.addTrack(track, stream);
-      }
-    },
-    [ensureLocalAudioTrack],
-  );
-
   const attachRemoteAudio = useCallback((session: Session) => {
-    remoteAudioCleanupRef.current?.();
-    remoteAudioCleanupRef.current = null;
-
-    const sessionDescriptionHandler = session.sessionDescriptionHandler as
-      | {
-          peerConnection?: RTCPeerConnection;
-          remoteMediaStream?: MediaStream;
-        }
-      | undefined;
+    const peerConnection = (
+      session.sessionDescriptionHandler as { peerConnection?: RTCPeerConnection } | undefined
+    )?.peerConnection;
     const audio = audioRef.current;
-    const peerConnection = sessionDescriptionHandler?.peerConnection;
-    if (!audio || !peerConnection) return;
-    let remoteMediaStream = sessionDescriptionHandler.remoteMediaStream ?? new MediaStream();
-    const timers: number[] = [];
-
-    const playRemoteAudio = () => {
-      const sipJsStream = sessionDescriptionHandler.remoteMediaStream;
-      if (sipJsStream && sipJsStream !== remoteMediaStream) remoteMediaStream = sipJsStream;
-      peerConnection.getReceivers().forEach((receiver) => {
-        const track = receiver.track;
-        if (track?.kind === "audio" && track.readyState === "live" && !remoteMediaStream.getAudioTracks().some((candidate) => candidate.id === track.id)) {
-          remoteMediaStream.addTrack(track);
-        }
-      });
-      if (!remoteMediaStream.getAudioTracks().length) return;
-      audio.srcObject = remoteMediaStream;
-      audio.muted = false;
-      audio.volume = 1;
-      void audio.play().catch(() => {
-        setMessage("Click once in the CallingFlow page to allow call audio in this browser.");
-      });
-    };
-
-    const onTrack = (event: RTCTrackEvent) => {
-      if (event.track.kind === "audio" && !remoteMediaStream.getAudioTracks().some((track) => track.id === event.track.id)) {
-        remoteMediaStream.addTrack(event.track);
-      }
-      playRemoteAudio();
-    };
-    const onRemoteStreamTrack = () => playRemoteAudio();
-    remoteMediaStream.addEventListener("addtrack", onRemoteStreamTrack);
-    peerConnection.addEventListener("track", onTrack);
-    playRemoteAudio();
-    timers.push(window.setTimeout(playRemoteAudio, 100), window.setTimeout(playRemoteAudio, 500), window.setTimeout(playRemoteAudio, 1500));
-
-    remoteAudioCleanupRef.current = () => {
-      timers.forEach((timer) => window.clearTimeout(timer));
-      remoteMediaStream.removeEventListener("addtrack", onRemoteStreamTrack);
-      peerConnection.removeEventListener("track", onTrack);
-    };
+    if (!peerConnection || !audio) return;
+    const stream = new MediaStream();
+    peerConnection.getReceivers().forEach((receiver) => {
+      if (receiver.track) stream.addTrack(receiver.track);
+    });
+    audio.srcObject = stream;
+    void audio.play().catch(() => {
+      setMessage("Your browser blocked automatic audio. Use the browser audio controls to start playback.");
+    });
   }, []);
 
   const bindSession = useCallback(
-    (session: Session, displayName: string, endpointUsername: string) => {
+    (session: Session, displayName: string) => {
       sessionRef.current = session;
       setRemoteName(displayName);
       session.stateChange.addListener((nextState) => {
@@ -376,14 +281,8 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
           setState("in-call");
           setMessage("Connected. Your microphone and speaker are active.");
           attachRemoteAudio(session);
-          void bindLocalAudioToSession(session, endpointUsername).catch(() => {
-            setMessage("The call connected, but the browser microphone could not be attached.");
-          });
         }
         if (nextState === SessionState.Terminated) {
-          remoteAudioCleanupRef.current?.();
-          remoteAudioCleanupRef.current = null;
-          if (audioRef.current) audioRef.current.srcObject = null;
           sessionRef.current = null;
           setIncoming(null);
           setRemoteName("");
@@ -392,7 +291,7 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
         }
       });
     },
-    [attachRemoteAudio, bindLocalAudioToSession, enabled],
+    [attachRemoteAudio, enabled],
   );
 
   const connect = useCallback(async () => {
@@ -434,25 +333,9 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
         try {
           const uri = UserAgent.makeURI(`sip:${endpointUsername}@${SIP_DOMAIN}`);
           if (!uri) throw new Error("Invalid WebRTC username");
-          const mediaStreamFactory = async (constraints: MediaStreamConstraints) => {
-            const existingStream = localMediaStreamsRef.current.get(endpointUsername);
-            if (existingStream?.getAudioTracks().some((track) => track.readyState === "live")) {
-              return existingStream;
-            }
-            const stream = await navigator.mediaDevices.getUserMedia(constraints);
-            localMediaStreamsRef.current.set(endpointUsername, stream);
-            return stream;
-          };
           userAgent = new UserAgent({
             uri,
             transportOptions: { server: WSS_SERVER },
-            sessionDescriptionHandlerFactory: Web.defaultSessionDescriptionHandlerFactory(mediaStreamFactory),
-            sessionDescriptionHandlerFactoryOptions: {
-              iceGatheringTimeout: 5000,
-              peerConnectionConfiguration: {
-                iceServers: [{ urls: "stun:stun.l.google.com:19302" }],
-              },
-            },
             authorizationUsername: endpointUsername,
             authorizationPassword: payload.password,
             delegate: {
@@ -461,7 +344,7 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
                   void invitation.reject();
                   return;
                 }
-                bindSession(invitation, invitation.remoteIdentity.uri.user ?? "Incoming caller", endpointUsername);
+                bindSession(invitation, invitation.remoteIdentity.uri.user ?? "Incoming caller");
                 setIncoming(invitation);
                 setState("incoming");
                 setMessage(`Incoming call on ${endpointUsername}. Choose Answer or Decline.`);
@@ -641,31 +524,29 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
     setMessage("Incoming call declined.");
   }, [incoming]);
 
-  const dial = useCallback(async () => {
-    const endpointEntry = userAgentsRef.current.entries().next().value as [string, UserAgent] | undefined;
-    const endpointUsername = endpointEntry?.[0];
-    const userAgent = endpointEntry?.[1];
+  const dial = useCallback(async (target?: string) => {
+    const userAgent = userAgentsRef.current.values().next().value as UserAgent | undefined;
     if (!userAgent) {
       setMessage("Browser phone is not registered yet. Reconnect and try again.");
       return;
     }
     try {
-      const target = normalizeDialTarget(destination);
-      const uri = UserAgent.makeURI(`sip:${target}@${SIP_DOMAIN}`);
+      const dialTarget = normalizeDialTarget(typeof target === "string" ? target : destination);
+      if (typeof target === "string") setDestination(target);
+      const uri = UserAgent.makeURI(`sip:${dialTarget}@${SIP_DOMAIN}`);
       if (!uri) throw new Error("Enter a valid destination number");
-      if (endpointUsername) await ensureLocalAudioTrack(endpointUsername);
       const inviter = new Inviter(userAgent, uri, {
         sessionDescriptionHandlerOptions: { constraints: { audio: true, video: false } },
       });
-      bindSession(inviter, `+${target}`, endpointUsername ?? "");
+      bindSession(inviter, `+${dialTarget}`);
       setState("connecting");
-      setMessage(`Calling +${target}…`);
+      setMessage(`Calling +${dialTarget}…`);
       await inviter.invite();
     } catch (error) {
       setState("registered");
       setMessage(error instanceof Error ? error.message : "The call could not be started.");
     }
-  }, [bindSession, destination, ensureLocalAudioTrack]);
+  }, [bindSession, destination]);
 
   const value: WebCallContextValue = {
     enabled,

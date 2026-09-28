@@ -194,7 +194,7 @@ function assertConfig() {
   if (!SUPABASE_URL || !SUPABASE_KEY) throw new Error("Supabase is not configured.");
 }
 
-async function supabaseFetch<T>(path: string, init?: RequestInit): Promise<T> {
+export async function supabaseFetch<T>(path: string, init?: RequestInit): Promise<T> {
   assertConfig();
   const response = await fetch(`${SUPABASE_URL}${path}`, {
     ...init,

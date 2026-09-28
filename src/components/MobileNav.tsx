@@ -1,5 +1,5 @@
 import { NavLink } from "react-router-dom";
-import { Hash, History, LayoutDashboard, UserRound, Users } from "lucide-react";
+import { Hash, History, LayoutDashboard, UserRound, Users, Workflow } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 
 const adminLinks = [
@@ -8,6 +8,7 @@ const adminLinks = [
   { to: "/admin/agents", label: "Agents", icon: Users },
   { to: "/admin/calls", label: "Call logs", icon: History },
   { to: "/admin/clients", label: "Clients", icon: UserRound },
+  { to: "/admin/zoho", label: "Zoho", icon: Workflow },
 ];
 
 const agentLinks = [
@@ -21,7 +22,7 @@ export function MobileNav() {
   const links = user.role === "admin" ? adminLinks : agentLinks;
 
   return (
-    <nav className={`mobile-bottom-nav fixed inset-x-0 bottom-0 z-40 grid border-t border-slate-200 bg-white/95 backdrop-blur md:hidden ${user.role === "admin" ? "grid-cols-5" : "grid-cols-2"}`}>
+    <nav className={`mobile-bottom-nav fixed inset-x-0 bottom-0 z-40 grid border-t border-slate-200 bg-white/95 backdrop-blur md:hidden ${user.role === "admin" ? "grid-cols-6" : "grid-cols-2"}`}>
       {links.map(({ to, label, icon: Icon, end }) => (
         <NavLink
           key={to}

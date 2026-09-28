@@ -54,7 +54,7 @@ interface WebCallContextValue {
   disconnect: () => Promise<void>;
   answer: () => Promise<void>;
   reject: () => Promise<void>;
-  dial: () => Promise<void>;
+  dial: (target?: string) => Promise<void>;
   hangup: () => Promise<void>;
 }
 
@@ -524,22 +524,23 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
     setMessage("Incoming call declined.");
   }, [incoming]);
 
-  const dial = useCallback(async () => {
+  const dial = useCallback(async (target?: string) => {
     const userAgent = userAgentsRef.current.values().next().value as UserAgent | undefined;
     if (!userAgent) {
       setMessage("Browser phone is not registered yet. Reconnect and try again.");
       return;
     }
     try {
-      const target = normalizeDialTarget(destination);
-      const uri = UserAgent.makeURI(`sip:${target}@${SIP_DOMAIN}`);
+      const dialTarget = normalizeDialTarget(typeof target === "string" ? target : destination);
+      if (typeof target === "string") setDestination(target);
+      const uri = UserAgent.makeURI(`sip:${dialTarget}@${SIP_DOMAIN}`);
       if (!uri) throw new Error("Enter a valid destination number");
       const inviter = new Inviter(userAgent, uri, {
         sessionDescriptionHandlerOptions: { constraints: { audio: true, video: false } },
       });
-      bindSession(inviter, `+${target}`);
+      bindSession(inviter, `+${dialTarget}`);
       setState("connecting");
-      setMessage(`Calling +${target}…`);
+      setMessage(`Calling +${dialTarget}…`);
       await inviter.invite();
     } catch (error) {
       setState("registered");

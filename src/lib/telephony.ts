@@ -213,6 +213,45 @@ async function supabaseFetch<T>(path: string, init?: RequestInit): Promise<T> {
   return response.json() as Promise<T>;
 }
 
+function extractWebUsername(...values: Array<string | null | undefined>) {
+  for (const value of values) {
+    const match = value?.match(/\bETL_Corb_\d+\b/i);
+    if (match) return match[0].toUpperCase();
+  }
+  for (const value of values) {
+    const match = value?.match(/(?:^|_)((?:20[1-9]|210))(?:_|\.|$)/);
+    if (match) return `ETL_CORB_${Number(match[1]) - 200}`;
+  }
+  return null;
+}
+
+export function resolveOutboundAgentIdentity(
+  input: Pick<LiveCdrRecord, "channel" | "destination_channel" | "caller_name" | "extension"> & { filename?: string | null },
+  routes: LiveRoute[],
+) {
+  const username = extractWebUsername(
+    input.channel,
+    input.destination_channel,
+    input.caller_name,
+    input.extension,
+    input.filename,
+  );
+  if (!username) return { agent_name: null, agent_number: null, web_username: null };
+
+  // A retired mobile route may retain an old web_username. Prefer the currently
+  // active WebRTC route so outbound calls are attributed to the browser identity
+  // that actually originated them.
+  const matchingRoutes = routes
+    .filter((route) => route.enabled && route.web_username?.toUpperCase() === username)
+    .sort((left, right) => Number(right.delivery_mode === "web") - Number(left.delivery_mode === "web"));
+  const route = matchingRoutes[0];
+  return {
+    agent_name: route?.agent_name ?? null,
+    agent_number: route?.agent_mobile ?? null,
+    web_username: username,
+  };
+}
+
 function enrichFilenameMetadata(row: LiveRecording, routes: LiveRoute[], history: RouteHistory[]) {
   const inboundMatch = row.filename.match(/^inbound_(\d{8}-\d{6})_([^_]+)_([^_]+)_([^_]+)_([^_]+)_(.+)\.wav$/i);
   const outboundMatch = row.filename.match(/^outbound_(\d{8}-\d{6})_([^_]+)_([^_]+)_([^_]+)_(.+)\.wav$/i);
@@ -240,13 +279,16 @@ function enrichFilenameMetadata(row: LiveRecording, routes: LiveRoute[], history
   const route = routes.find((candidate) => candidate.did_e164 === normalizedDid);
   const callTime = new Date(started).getTime();
   const historicalRoute = history.find((candidate) => candidate.did_e164 === normalizedDid && new Date(candidate.effective_from).getTime() <= callTime && (!candidate.effective_to || callTime < new Date(candidate.effective_to).getTime()));
+  const outboundAgent = isOutbound
+    ? resolveOutboundAgentIdentity({ channel: null, destination_channel: null, caller_name: row.caller_name, extension: null, filename: row.filename }, routes)
+    : null;
   return {
     ...row,
     caller_number: row.caller_number ?? `+91${caller.replace(/^91/, "")}`,
     called_did: normalizedDid,
     source_name: row.source_name ?? historicalRoute?.source_name ?? route?.source_name ?? null,
-    agent_name: row.agent_name ?? historicalRoute?.agent_name ?? (agent ? agent : route?.agent_name ?? null),
-    agent_number: row.agent_number ?? historicalRoute?.agent_mobile ?? route?.agent_mobile ?? (destination ? `+91${destination.replace(/^91/, "")}` : null),
+    agent_name: row.agent_name ?? (isOutbound ? outboundAgent?.agent_name ?? null : historicalRoute?.agent_name ?? (agent ? agent : route?.agent_name ?? null)),
+    agent_number: row.agent_number ?? (isOutbound ? outboundAgent?.agent_number ?? null : historicalRoute?.agent_mobile ?? route?.agent_mobile ?? (destination ? `+91${destination.replace(/^91/, "")}` : null)),
     started_at: started,
   };
 }
@@ -375,6 +417,11 @@ export async function fetchCalls(): Promise<LiveCall[]> {
     const callTime = new Date(rawCdr.started_at ?? rawCdr.created_at).getTime();
     const historicalRoute = did ? history.find((candidate) => candidate.did_e164 === did && new Date(candidate.effective_from).getTime() <= callTime && (!candidate.effective_to || callTime < new Date(candidate.effective_to).getTime())) : undefined;
     const route = did ? routes.find((candidate) => candidate.did_e164 === did) : undefined;
+    const key = rawCdr.unique_id ?? rawCdr.linked_id ?? rawCdr.record_key;
+    const recording = recordingsById.get(key) ?? null;
+    const outboundAgent = outbound
+      ? resolveOutboundAgentIdentity({ ...rawCdr, filename: recording?.filename }, routes)
+      : null;
     const cdr: LiveCdrRecord = outbound
       ? {
           ...rawCdr,
@@ -382,12 +429,10 @@ export async function fetchCalls(): Promise<LiveCall[]> {
           called_number: rawCdr.destination ?? rawCdr.called_number,
           did_e164: did,
           source_name: rawCdr.source_name ?? historicalRoute?.source_name ?? route?.source_name ?? null,
-          agent_name: rawCdr.agent_name ?? historicalRoute?.agent_name ?? route?.agent_name ?? null,
-          agent_number: rawCdr.agent_number ?? historicalRoute?.agent_mobile ?? route?.agent_mobile ?? null,
+          agent_name: rawCdr.agent_name ?? outboundAgent?.agent_name ?? null,
+          agent_number: rawCdr.agent_number ?? outboundAgent?.agent_number ?? null,
         }
       : rawCdr;
-    const key = cdr.unique_id ?? cdr.linked_id ?? cdr.record_key;
-    const recording = recordingsById.get(key) ?? null;
     const client = clients.find((candidate) => normalizeCaller(candidate.phone_number) === normalizeCaller(cdr.caller_number));
     const answeredCall = isAnswered(cdr.disposition) || recordingIsAnswered(recording);
     return {

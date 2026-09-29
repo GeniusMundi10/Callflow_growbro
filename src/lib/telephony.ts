@@ -133,6 +133,7 @@ export interface RouteHistory {
   agent_mobile: string;
   effective_from: string;
   effective_to: string | null;
+  web_username: string | null;
 }
 
 export interface LiveAgent {
@@ -226,8 +227,9 @@ function extractWebUsername(...values: Array<string | null | undefined>) {
 }
 
 export function resolveOutboundAgentIdentity(
-  input: Pick<LiveCdrRecord, "channel" | "destination_channel" | "caller_name" | "extension"> & { filename?: string | null },
+  input: Pick<LiveCdrRecord, "channel" | "destination_channel" | "caller_name" | "extension"> & { filename?: string | null; started_at?: string | null },
   routes: LiveRoute[],
+  history: RouteHistory[] = [],
 ) {
   const username = extractWebUsername(
     input.channel,
@@ -238,9 +240,29 @@ export function resolveOutboundAgentIdentity(
   );
   if (!username) return { agent_name: null, agent_number: null, web_username: null };
 
-  // A retired mobile route may retain an old web_username. Prefer the currently
-  // active WebRTC route so outbound calls are attributed to the browser identity
-  // that actually originated them.
+  const callTime = input.started_at ? new Date(input.started_at).getTime() : Number.NaN;
+  const historicalRoute = Number.isNaN(callTime)
+    ? undefined
+    : history
+        .filter((route) => route.web_username?.toUpperCase() === username)
+        .find((route) => {
+          const starts = new Date(route.effective_from).getTime();
+          const ends = route.effective_to ? new Date(route.effective_to).getTime() : Number.POSITIVE_INFINITY;
+          return starts <= callTime && callTime < ends;
+        });
+  // Resolve against the immutable route period first. This keeps historical
+  // calls with a retired browser route attached to the agent who placed them,
+  // even after that endpoint is assigned to someone else.
+  if (historicalRoute) {
+    return {
+      agent_name: historicalRoute.agent_name,
+      agent_number: historicalRoute.agent_mobile,
+      web_username: username,
+    };
+  }
+  // For new rows without a matching history period, use the current active
+  // WebRTC route. A retired mobile route may retain an old web_username, so
+  // prefer a current web route when more than one route matches.
   const matchingRoutes = routes
     .filter((route) => route.enabled && route.web_username?.toUpperCase() === username)
     .sort((left, right) => Number(right.delivery_mode === "web") - Number(left.delivery_mode === "web"));
@@ -280,7 +302,7 @@ function enrichFilenameMetadata(row: LiveRecording, routes: LiveRoute[], history
   const callTime = new Date(started).getTime();
   const historicalRoute = history.find((candidate) => candidate.did_e164 === normalizedDid && new Date(candidate.effective_from).getTime() <= callTime && (!candidate.effective_to || callTime < new Date(candidate.effective_to).getTime()));
   const outboundAgent = isOutbound
-    ? resolveOutboundAgentIdentity({ channel: null, destination_channel: null, caller_name: row.caller_name, extension: null, filename: row.filename }, routes)
+    ? resolveOutboundAgentIdentity({ channel: null, destination_channel: null, caller_name: row.caller_name, extension: null, started_at: started, filename: row.filename }, routes, history)
     : null;
   return {
     ...row,
@@ -420,7 +442,7 @@ export async function fetchCalls(): Promise<LiveCall[]> {
     const key = rawCdr.unique_id ?? rawCdr.linked_id ?? rawCdr.record_key;
     const recording = recordingsById.get(key) ?? null;
     const outboundAgent = outbound
-      ? resolveOutboundAgentIdentity({ ...rawCdr, filename: recording?.filename }, routes)
+      ? resolveOutboundAgentIdentity({ ...rawCdr, filename: recording?.filename }, routes, history)
       : null;
     const cdr: LiveCdrRecord = outbound
       ? {
@@ -475,7 +497,7 @@ export async function fetchRoutes(): Promise<LiveRoute[]> {
 }
 
 export async function fetchRouteHistory(): Promise<RouteHistory[]> {
-  return supabaseFetch<RouteHistory[]>("/rest/v1/telephony_route_history?select=route_id,did_e164,source_name,agent_id,agent_name,agent_mobile,effective_from,effective_to&order=effective_from.asc&limit=1000");
+  return supabaseFetch<RouteHistory[]>("/rest/v1/telephony_route_history?select=route_id,did_e164,source_name,agent_id,agent_name,agent_mobile,effective_from,effective_to,web_username&order=effective_from.asc&limit=1000");
 }
 
 export async function fetchAgents(): Promise<LiveAgent[]> {

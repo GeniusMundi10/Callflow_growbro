@@ -34,6 +34,20 @@ const routes = [
   },
 ];
 
+const history = [
+  {
+    route_id: "historical-jatin-route",
+    did_e164: "+911144454642",
+    source_name: "Youtube Legal Reg",
+    agent_id: "jatin",
+    agent_name: "Jatin",
+    agent_mobile: "9899567160",
+    effective_from: "2026-09-26T05:42:20Z",
+    effective_to: "2026-09-26T07:18:58Z",
+    web_username: "ETL_Corb_3",
+  },
+];
+
 describe("resolveOutboundAgentIdentity", () => {
   it("maps an outbound CDR extension to the active browser route", () => {
     expect(resolveOutboundAgentIdentity({ channel: null, destination_channel: null, caller_name: null, extension: "205" }, routes)).toMatchObject({
@@ -45,5 +59,13 @@ describe("resolveOutboundAgentIdentity", () => {
 
   it("uses the endpoint username from an outbound recording filename", () => {
     expect(resolveOutboundAgentIdentity({ channel: null, destination_channel: null, caller_name: "ETL_Corb_5", extension: null, filename: "outbound_20260928-143840_911144454644_919899567160_205_1790586520.155.wav" }, routes).agent_name).toBe("Saiansh Arora");
+  });
+
+  it("keeps a historical outbound call with a retired browser endpoint on its original agent", () => {
+    expect(resolveOutboundAgentIdentity({ channel: "PJSIP/ETL_Corb_3-0000002b", destination_channel: null, caller_name: '"ETL_Corb_3" <+911144454642>', extension: "203", started_at: "2026-09-26T06:24:56Z" }, routes, history)).toMatchObject({
+      agent_name: "Jatin",
+      agent_number: "9899567160",
+      web_username: "ETL_CORB_3",
+    });
   });
 });

@@ -6,55 +6,58 @@ import {
   type ReactNode,
 } from "react";
 import type { User } from "../types";
-import { useData } from "./DataContext";
+import {
+  changePassword as changeSupabasePassword,
+  restoreSession,
+  signInWithPassword,
+  signOut,
+} from "../lib/auth";
 
 interface AuthContextValue {
   user: User | null;
-  login: (userId: string) => void;
-  logout: () => void;
+  loading: boolean;
+  login: (email: string, password: string) => Promise<User>;
+  logout: () => Promise<void>;
+  changePassword: (password: string) => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
-const STORAGE_KEY = "calldesk.session";
-
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const { users } = useData();
-  const [userId, setUserId] = useState<string | null>(null);
+  const [user, setUser] = useState<User | null>(null);
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    const savedId = localStorage.getItem(STORAGE_KEY);
-    if (savedId && users.some((candidate) => candidate.id === savedId)) {
-      setUserId(savedId);
-    }
-  }, [users]);
+    let cancelled = false;
+    void restoreSession()
+      .then((result) => {
+        if (!cancelled) setUser(result?.user ?? null);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
-  const user: User | null = userId
-    ? users.find((candidate) => candidate.id === userId) ?? null
-    : null;
-
-  useEffect(() => {
-    if (userId && !user) {
-      setUserId(null);
-      localStorage.removeItem(STORAGE_KEY);
-    }
-  }, [user, userId]);
-
-  const login = (id: string) => {
-    const found = users.find((candidate) => candidate.id === id);
-    if (found && found.status === "active") {
-      setUserId(found.id);
-      localStorage.setItem(STORAGE_KEY, found.id);
-    }
+  const login = async (email: string, password: string) => {
+    const result = await signInWithPassword(email, password);
+    setUser(result.user);
+    return result.user;
   };
 
-  const logout = () => {
-    setUserId(null);
-    localStorage.removeItem(STORAGE_KEY);
+  const logout = async () => {
+    setUser(null);
+    await signOut();
+  };
+
+  const changePassword = async (password: string) => {
+    await changeSupabasePassword(password);
   };
 
   return (
-    <AuthContext.Provider value={{ user, login, logout }}>
+    <AuthContext.Provider value={{ user, loading, login, logout, changePassword }}>
       {children}
     </AuthContext.Provider>
   );

@@ -10,8 +10,15 @@ export function ProtectedRoute({
   role: Role;
   children: ReactNode;
 }) {
-  const { user } = useAuth();
+  const { user, loading } = useAuth();
 
+  if (loading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-50 text-sm text-slate-500">
+        Loading your CallingFlow workspace…
+      </div>
+    );
+  }
   if (!user) return <Navigate to="/login" replace />;
   if (user.role !== role) {
     return <Navigate to={user.role === "admin" ? "/admin" : "/agent"} replace />;

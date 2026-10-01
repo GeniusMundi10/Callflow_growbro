@@ -1,0 +1,146 @@
+import { authenticatedAgent, config, mobileRecordKey, mobileStoragePath, parseJsonBody, setCors, stableUuid, supabaseJson } from "./_lib";
+
+function isoFromMillis(value: unknown) {
+  const millis = Number(value);
+  if (!Number.isFinite(millis) || millis <= 0) throw new Error("A valid call timestamp is required.");
+  return new Date(millis).toISOString();
+}
+
+function normalizeNumber(value: unknown) {
+  const digits = String(value ?? "").replace(/\D/g, "");
+  if (!digits) return null;
+  if (digits.length === 10) return `+91${digits}`;
+  if (digits.startsWith("91") && digits.length === 12) return `+${digits}`;
+  return `+${digits}`;
+}
+
+function directionFor(value: unknown) {
+  return value === "outgoing" ? "outbound" : "inbound";
+}
+
+function answeredFor(call: any) {
+  return call.call_type === "answered" && Number(call.duration_seconds) > 0;
+}
+
+export default async function handler(req: any, res: any) {
+  setCors(res);
+  if (req.method === "OPTIONS") return res.status(204).end();
+  if (req.method !== "POST") return res.status(405).json({ error: "Method not allowed" });
+  try {
+    const agent = await authenticatedAgent(req);
+    const body = parseJsonBody(req);
+    const externalId = String(body.external_id ?? "").trim();
+    if (!externalId) throw new Error("external_id is required.");
+    const startedAt = isoFromMillis(body.started_at_ms);
+    const durationSeconds = Math.max(0, Math.round(Number(body.duration_seconds) || 0));
+    const direction = directionFor(body.direction);
+    const callerNumber = direction === "inbound" ? normalizeNumber(body.remote_number) : normalizeNumber(agent.mobile);
+    const calledNumber = direction === "inbound" ? normalizeNumber(agent.mobile) : normalizeNumber(body.remote_number);
+    const recordKey = mobileRecordKey(agent.id, externalId);
+    const endedAt = new Date(new Date(startedAt).getTime() + durationSeconds * 1000).toISOString();
+    const answered = answeredFor({ direction, call_type: body.call_type, duration_seconds: durationSeconds });
+    const disposition = answered ? "ANSWERED" : "NO ANSWER";
+    const cdr = {
+      record_key: recordKey,
+      started_at: startedAt,
+      answered_at: answered ? startedAt : null,
+      ended_at: endedAt,
+      duration_seconds: durationSeconds,
+      billable_seconds: answered ? durationSeconds : 0,
+      disposition,
+      caller_name: typeof body.remote_name === "string" && body.remote_name.trim() ? body.remote_name.trim().slice(0, 160) : null,
+      caller_number: callerNumber,
+      called_number: calledNumber,
+      context: "mobile-import",
+      channel: "Mobile handset",
+      destination_channel: null,
+      last_app: "MobileImport",
+      last_data: direction,
+      unique_id: recordKey,
+      linked_id: recordKey,
+      sequence_number: "mobile",
+      account_code: null,
+      direction,
+      did_e164: null,
+      source_name: "Mobile handset",
+      agent_name: agent.full_name,
+      agent_number: normalizeNumber(agent.mobile),
+      extension: null,
+      outbound_did: null,
+      destination: calledNumber,
+      recording_file: null,
+      raw_fields: { source: "android", external_id: externalId, call_type: body.call_type ?? null },
+    };
+    await supabaseJson("/rest/v1/telephony_cdr_records?on_conflict=record_key", {
+      method: "POST",
+      headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+      body: JSON.stringify(cdr),
+    });
+
+    const filename = String(body.recording?.filename ?? `mobile_${externalId}.m4a`).slice(0, 150);
+    const base64 = typeof body.recording?.base64 === "string" ? body.recording.base64 : null;
+    const contentType = typeof body.recording?.content_type === "string" ? body.recording.content_type : "audio/mp4";
+    if (!base64) return res.status(200).json({ ok: true, record_key: recordKey, recording: "not_provided" });
+    if (base64.length > 28_000_000) return res.status(413).json({ error: "Recording is too large for this sync request." });
+
+    const storagePath = mobileStoragePath(agent.id, recordKey, filename);
+    const recordingId = stableUuid(recordKey);
+    const now = new Date().toISOString();
+    await supabaseJson("/rest/v1/call_recordings?on_conflict=filename", {
+      method: "POST",
+      headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+      body: JSON.stringify({
+        id: recordingId,
+        linked_id: recordKey,
+        unique_id: recordKey,
+        filename,
+        caller_number: callerNumber,
+        called_did: calledNumber,
+        source_name: "Mobile handset",
+        agent_name: agent.full_name,
+        agent_number: normalizeNumber(agent.mobile),
+        started_at: startedAt,
+        answered_at: answered ? startedAt : null,
+        ended_at: endedAt,
+        duration_seconds: durationSeconds,
+        billable_seconds: answered ? durationSeconds : 0,
+        storage_bucket: "call-recordings",
+        storage_path: storagePath,
+        size_bytes: Math.floor((base64.length * 3) / 4),
+        content_type: contentType,
+        upload_status: "pending",
+        call_status: answered ? "ANSWERED" : "NO ANSWER",
+        disposition,
+        direction,
+        created_at: now,
+        updated_at: now,
+      }),
+    });
+
+    const { url, key } = config();
+    const binary = Buffer.from(base64, "base64");
+    const uploadResponse = await fetch(`${url}/storage/v1/object/call-recordings/${storagePath.split("/").map(encodeURIComponent).join("/")}`, {
+      method: "POST",
+      headers: { apikey: key, Authorization: `Bearer ${key}`, "Content-Type": contentType, "x-upsert": "true" },
+      body: binary,
+    });
+    if (!uploadResponse.ok) {
+      const detail = await uploadResponse.text();
+      await supabaseJson(`/rest/v1/call_recordings?linked_id=eq.${encodeURIComponent(recordKey)}`, {
+        method: "PATCH",
+        headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({ upload_status: "failed", upload_error: detail.slice(0, 500), updated_at: new Date().toISOString() }),
+      });
+      throw new Error("The call was saved, but the recording upload failed.");
+    }
+    await supabaseJson(`/rest/v1/call_recordings?linked_id=eq.${encodeURIComponent(recordKey)}`, {
+      method: "PATCH",
+      headers: { Prefer: "return=minimal" },
+      body: JSON.stringify({ upload_status: "uploaded", uploaded_at: new Date().toISOString(), updated_at: new Date().toISOString() }),
+    });
+    return res.status(200).json({ ok: true, record_key: recordKey, recording: "uploaded" });
+  } catch (error) {
+    const status = Number((error as any)?.statusCode) || 400;
+    return res.status(status).json({ error: error instanceof Error ? error.message : "Mobile import failed." });
+  }
+}

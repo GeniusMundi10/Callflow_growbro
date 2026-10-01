@@ -1,0 +1,263 @@
+package com.geniusmundi10.salesflow;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.ContentResolver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.provider.CallLog;
+import android.provider.OpenableColumns;
+import android.util.Base64;
+import androidx.activity.result.ActivityResult;
+import androidx.annotation.NonNull;
+import androidx.core.content.ContextCompat;
+import androidx.documentfile.provider.DocumentFile;
+import com.getcapacitor.JSArray;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.annotation.Permission;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+
+@CapacitorPlugin(
+    name = "MobileCallSync",
+    permissions = {
+        @Permission(
+            alias = "callLog",
+            strings = { Manifest.permission.READ_CALL_LOG, Manifest.permission.READ_PHONE_STATE }
+        )
+    }
+)
+public class MobileCallSyncPlugin extends Plugin {
+    private static final String PREFS = "salesflow_mobile_sync";
+    private static final String FOLDER_URI = "recording_folder_uri";
+    private static final long MAX_FILE_BYTES = 20L * 1024L * 1024L;
+    private static final Set<String> AUDIO_EXTENSIONS = new HashSet<>();
+
+    static {
+        Collections.addAll(AUDIO_EXTENSIONS, "wav", "mp3", "m4a", "aac", "amr", "3gp", "ogg", "opus", "mka");
+    }
+
+    private SharedPreferences prefs() {
+        return getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    }
+
+    @PluginMethod
+    public void getStatus(PluginCall call) {
+        JSObject result = new JSObject();
+        result.put("callLogGranted", hasCallLogPermission());
+        result.put("recordingFolderSelected", prefs().getString(FOLDER_URI, null) != null);
+        result.put("recordingFolderUri", prefs().getString(FOLDER_URI, null));
+        result.put("platform", "android");
+        call.resolve(result);
+    }
+
+    @PluginMethod
+    public void requestPermissions(PluginCall call) {
+        requestPermissionForAlias("callLog", call, "permissionCallback");
+    }
+
+    @com.getcapacitor.annotation.PermissionCallback
+    public void permissionCallback(PluginCall call) {
+        JSObject result = new JSObject();
+        result.put("callLogGranted", hasCallLogPermission());
+        result.put("recordingFolderSelected", prefs().getString(FOLDER_URI, null) != null);
+        call.resolve(result);
+    }
+
+    private boolean hasCallLogPermission() {
+        return ContextCompat.checkSelfPermission(getContext(), Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    @PluginMethod
+    public void pickRecordingFolder(PluginCall call) {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        intent.addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        intent.addFlags(Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+        startActivityForResult(call, intent, "folderPickerResult");
+    }
+
+    @ActivityCallback
+    public void folderPickerResult(PluginCall call, ActivityResult result) {
+        if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null || result.getData().getData() == null) {
+            call.reject("Recording folder selection was cancelled.");
+            return;
+        }
+        Uri uri = result.getData().getData();
+        try {
+            getContext().getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (SecurityException ignored) {
+            // Some document providers do not offer persistable permission; the current session still works.
+        }
+        prefs().edit().putString(FOLDER_URI, uri.toString()).apply();
+        JSObject response = new JSObject();
+        response.put("recordingFolderSelected", true);
+        response.put("recordingFolderUri", uri.toString());
+        call.resolve(response);
+    }
+
+    @PluginMethod
+    public void clearRecordingFolder(PluginCall call) {
+        String saved = prefs().getString(FOLDER_URI, null);
+        if (saved != null) {
+            try {
+                getContext().getContentResolver().releasePersistableUriPermission(Uri.parse(saved), Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch (SecurityException ignored) {
+                // Permission may already have been revoked by Android.
+            }
+        }
+        prefs().edit().remove(FOLDER_URI).apply();
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void getCallLog(PluginCall call) {
+        if (!hasCallLogPermission()) {
+            call.reject("Call-log permission is required.");
+            return;
+        }
+        int limit = Math.min(Math.max(call.getInt("limit", 500), 1), 1000);
+        List<JSObject> rows = new ArrayList<>();
+        String[] projection = {
+            CallLog.Calls._ID,
+            CallLog.Calls.NUMBER,
+            CallLog.Calls.DATE,
+            CallLog.Calls.DURATION,
+            CallLog.Calls.TYPE,
+            CallLog.Calls.CACHED_NAME
+        };
+        try (android.database.Cursor cursor = getContext().getContentResolver().query(
+            CallLog.Calls.CONTENT_URI,
+            projection,
+            null,
+            null,
+            CallLog.Calls.DATE + " DESC"
+        )) {
+            if (cursor != null) {
+                int count = 0;
+                while (cursor.moveToNext() && count < limit) {
+                    int type = cursor.getInt(cursor.getColumnIndexOrThrow(CallLog.Calls.TYPE));
+                    String direction = type == CallLog.Calls.OUTGOING_TYPE ? "outgoing" : "incoming";
+                    String callType = type == CallLog.Calls.MISSED_TYPE ? "missed" : type == CallLog.Calls.REJECTED_TYPE ? "rejected" : "answered";
+                    JSObject row = new JSObject();
+                    row.put("external_id", cursor.getString(cursor.getColumnIndexOrThrow(CallLog.Calls._ID)));
+                    row.put("remote_number", cursor.getString(cursor.getColumnIndexOrThrow(CallLog.Calls.NUMBER)));
+                    row.put("remote_name", cursor.getString(cursor.getColumnIndexOrThrow(CallLog.Calls.CACHED_NAME)));
+                    row.put("started_at_ms", cursor.getLong(cursor.getColumnIndexOrThrow(CallLog.Calls.DATE)));
+                    row.put("duration_seconds", cursor.getLong(cursor.getColumnIndexOrThrow(CallLog.Calls.DURATION)));
+                    row.put("direction", direction);
+                    row.put("call_type", callType);
+                    rows.add(row);
+                    count++;
+                }
+            }
+            JSArray array = new JSArray();
+            for (JSObject row : rows) array.put(row);
+            JSObject response = new JSObject();
+            response.put("calls", array);
+            call.resolve(response);
+        } catch (Exception error) {
+            call.reject("Unable to read the phone call log.", error);
+        }
+    }
+
+    @PluginMethod
+    public void listRecordingFiles(PluginCall call) {
+        String saved = prefs().getString(FOLDER_URI, null);
+        if (saved == null) {
+            call.reject("Choose the phone recording folder first.");
+            return;
+        }
+        int limit = Math.min(Math.max(call.getInt("limit", 300), 1), 500);
+        List<JSObject> files = new ArrayList<>();
+        DocumentFile root = DocumentFile.fromTreeUri(getContext(), Uri.parse(saved));
+        if (root == null || !root.canRead()) {
+            call.reject("The selected recording folder is no longer available.");
+            return;
+        }
+        collectAudioFiles(root, files, 0, limit);
+        files.sort(Comparator.comparingLong(file -> -file.optLong("modified_at_ms", 0)));
+        JSArray array = new JSArray();
+        for (JSObject file : files) array.put(file);
+        JSObject response = new JSObject();
+        response.put("files", array);
+        response.put("folderName", root.getName());
+        call.resolve(response);
+    }
+
+    private void collectAudioFiles(DocumentFile directory, List<JSObject> files, int depth, int limit) {
+        if (depth > 6 || files.size() >= limit) return;
+        DocumentFile[] children = directory.listFiles();
+        for (DocumentFile child : children) {
+            if (files.size() >= limit) return;
+            if (child.isDirectory()) {
+                collectAudioFiles(child, files, depth + 1, limit);
+            } else if (child.isFile() && isAudio(child.getName())) {
+                JSObject file = new JSObject();
+                file.put("uri", child.getUri().toString());
+                file.put("filename", child.getName() == null ? "recording" : child.getName());
+                file.put("size_bytes", child.length());
+                file.put("modified_at_ms", child.lastModified());
+                file.put("content_type", child.getType() == null ? "audio/*" : child.getType());
+                files.add(file);
+            }
+        }
+    }
+
+    private boolean isAudio(String name) {
+        if (name == null) return false;
+        int dot = name.lastIndexOf('.');
+        return dot > 0 && AUDIO_EXTENSIONS.contains(name.substring(dot + 1).toLowerCase(Locale.US));
+    }
+
+    @PluginMethod
+    public void readRecordingFile(PluginCall call) {
+        String uriValue = call.getString("uri");
+        if (uriValue == null || uriValue.isEmpty()) {
+            call.reject("Recording file URI is required.");
+            return;
+        }
+        try {
+            Uri uri = Uri.parse(uriValue);
+            long requestedSize = call.getLong("size_bytes", -1L);
+            if (requestedSize > MAX_FILE_BYTES) {
+                call.reject("This recording is larger than the 20 MB mobile sync limit.");
+                return;
+            }
+            ContentResolver resolver = getContext().getContentResolver();
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            try (InputStream input = resolver.openInputStream(uri)) {
+                if (input == null) throw new IllegalStateException("Unable to open recording file.");
+                byte[] buffer = new byte[8192];
+                int read;
+                long total = 0;
+                while ((read = input.read(buffer)) != -1) {
+                    total += read;
+                    if (total > MAX_FILE_BYTES) throw new IllegalStateException("This recording is larger than the 20 MB mobile sync limit.");
+                    output.write(buffer, 0, read);
+                }
+            }
+            JSObject response = new JSObject();
+            response.put("base64", Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP));
+            response.put("content_type", resolver.getType(uri) == null ? "audio/*" : resolver.getType(uri));
+            call.resolve(response);
+        } catch (Exception error) {
+            call.reject(error.getMessage() == null ? "Unable to read the recording file." : error.getMessage(), error);
+        }
+    }
+}

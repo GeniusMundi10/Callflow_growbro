@@ -227,7 +227,7 @@ function extractWebUsername(...values: Array<string | null | undefined>) {
 }
 
 export function resolveOutboundAgentIdentity(
-  input: Pick<LiveCdrRecord, "channel" | "destination_channel" | "caller_name" | "extension"> & { filename?: string | null; started_at?: string | null },
+  input: Pick<LiveCdrRecord, "channel" | "destination_channel" | "caller_name" | "extension" | "did_e164"> & { filename?: string | null; started_at?: string | null },
   routes: LiveRoute[],
   history: RouteHistory[] = [],
 ) {
@@ -244,15 +244,15 @@ export function resolveOutboundAgentIdentity(
   const historicalRoute = Number.isNaN(callTime)
     ? undefined
     : history
-        .filter((route) => route.web_username?.toUpperCase() === username)
+        .filter((route) => input.did_e164 ? route.did_e164 === input.did_e164 : route.web_username?.toUpperCase() === username)
         .find((route) => {
           const starts = new Date(route.effective_from).getTime();
           const ends = route.effective_to ? new Date(route.effective_to).getTime() : Number.POSITIVE_INFINITY;
           return starts <= callTime && callTime < ends;
         });
-  // Resolve against the immutable route period first. This keeps historical
-  // calls with a retired browser route attached to the agent who placed them,
-  // even after that endpoint is assigned to someone else.
+  // Resolve against the immutable DID route period first. A SIP username can
+  // temporarily be reused by two route rows during a server migration, while
+  // the DID plus call timestamp remains the stable ownership key.
   if (historicalRoute) {
     return {
       agent_name: historicalRoute.agent_name,
@@ -260,9 +260,19 @@ export function resolveOutboundAgentIdentity(
       web_username: username,
     };
   }
-  // For new rows without a matching history period, use the current active
-  // WebRTC route. A retired mobile route may retain an old web_username, so
-  // prefer a current web route when more than one route matches.
+  if (input.did_e164) {
+    const didRoute = routes.find((route) => route.enabled && route.did_e164 === input.did_e164);
+    if (didRoute) {
+      return {
+        agent_name: didRoute.agent_name,
+        agent_number: didRoute.agent_mobile,
+        web_username: username,
+      };
+    }
+  }
+  // For rows without a matching DID route, use the current active WebRTC
+  // route. A retired mobile route may retain an old web_username, so prefer a
+  // current web route when more than one route matches.
   const matchingRoutes = routes
     .filter((route) => route.enabled && route.web_username?.toUpperCase() === username)
     .sort((left, right) => Number(right.delivery_mode === "web") - Number(left.delivery_mode === "web"));
@@ -302,7 +312,7 @@ function enrichFilenameMetadata(row: LiveRecording, routes: LiveRoute[], history
   const callTime = new Date(started).getTime();
   const historicalRoute = history.find((candidate) => candidate.did_e164 === normalizedDid && new Date(candidate.effective_from).getTime() <= callTime && (!candidate.effective_to || callTime < new Date(candidate.effective_to).getTime()));
   const outboundAgent = isOutbound
-    ? resolveOutboundAgentIdentity({ channel: null, destination_channel: null, caller_name: row.caller_name, extension: null, started_at: started, filename: row.filename }, routes, history)
+    ? resolveOutboundAgentIdentity({ channel: null, destination_channel: null, caller_name: row.caller_name, extension: null, did_e164: normalizedDid, started_at: started, filename: row.filename }, routes, history)
     : null;
   return {
     ...row,
@@ -442,7 +452,7 @@ export async function fetchCalls(): Promise<LiveCall[]> {
     const key = rawCdr.unique_id ?? rawCdr.linked_id ?? rawCdr.record_key;
     const recording = recordingsById.get(key) ?? null;
     const outboundAgent = outbound
-      ? resolveOutboundAgentIdentity({ ...rawCdr, filename: recording?.filename }, routes, history)
+      ? resolveOutboundAgentIdentity({ ...rawCdr, did_e164: did, filename: recording?.filename }, routes, history)
       : null;
     const cdr: LiveCdrRecord = outbound
       ? {

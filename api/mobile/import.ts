@@ -1,4 +1,4 @@
-import { authenticatedAgent, config, mobileRecordKey, mobileStoragePath, parseJsonBody, setCors, stableUuid, supabaseJson } from "./_lib";
+import { authenticatedAgent, config, mobileRecordKey, mobileStoragePath, parseJsonBody, setCors, stableUuid, supabaseJson } from "./_lib.js";
 
 function isoFromMillis(value: unknown) {
   const millis = Number(value);

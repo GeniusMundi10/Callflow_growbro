@@ -24,7 +24,7 @@ function responseMock() {
 
 describe("WebRTC credentials endpoint", () => {
   beforeEach(() => {
-    expect(process.env.WEBRTC_ENDPOINT_PASSWORD).toBeTruthy();
+    process.env.WEBRTC_ENDPOINT_PASSWORD = process.env.WEBRTC_ENDPOINT_PASSWORD || "test-password";
     process.env.SUPABASE_URL = "https://example.supabase.co";
     process.env.SUPABASE_SECRET_KEY = "test-service-key";
     vi.stubGlobal(

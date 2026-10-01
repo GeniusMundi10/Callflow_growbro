@@ -69,7 +69,7 @@ describe("runSync", () => {
       CallFlow_Call_ID: "1790580308.2845",
       To_Number__s: "+919899567160",
     });
-    expect(record.CallFlow_Recording).toMatch(/^https:\/\/grow-brow-calling-flow\.vercel\.app\/api\/zoho\/recording\?id=7b0b2c1e/);
+    expect(record.CallFlow_Recording).toMatch(/^https:\/\/callflow\.eltcorporate\.com\/api\/zoho\/recording\?id=7b0b2c1e/);
     expect(record.CallFlow_Summary).toContain("BIS certification");
 
     const authHeader = (vi.mocked(fetch).mock.calls.find(([u]) => String(u).endsWith("/crm/v8/Calls"))![1] as RequestInit).headers as Record<string, string>;

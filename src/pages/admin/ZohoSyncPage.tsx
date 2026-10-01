@@ -32,7 +32,7 @@ function dateTime(value: string | null) {
   return new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
 }
 
-const APP_URL = typeof window !== "undefined" ? window.location.origin : "https://grow-brow-calling-flow.vercel.app";
+const APP_URL = typeof window !== "undefined" ? window.location.origin : "https://callflow.eltcorporate.com";
 
 export default function ZohoSyncPage() {
   const [tab, setTab] = useState<Tab>("calls");

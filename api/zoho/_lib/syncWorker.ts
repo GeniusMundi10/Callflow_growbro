@@ -35,7 +35,7 @@ import {
 type AnyRecord = Record<string, any>;
 
 const MAX_ATTEMPTS = 8;
-const DEFAULT_PUBLIC_URL = "https://grow-brow-calling-flow.vercel.app";
+const DEFAULT_PUBLIC_URL = "https://callflow.eltcorporate.com";
 
 interface Settings {
   sync_enabled: boolean;

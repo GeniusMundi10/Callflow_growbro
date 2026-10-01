@@ -241,18 +241,28 @@ export function resolveOutboundAgentIdentity(
   if (!username) return { agent_name: null, agent_number: null, web_username: null };
 
   const callTime = input.started_at ? new Date(input.started_at).getTime() : Number.NaN;
-  const historicalRoute = Number.isNaN(callTime)
+  const endpointMatches = Number.isNaN(callTime)
+    ? []
+    : history.filter((route) => route.web_username?.toUpperCase() === username).filter((route) => {
+        const starts = new Date(route.effective_from).getTime();
+        const ends = route.effective_to ? new Date(route.effective_to).getTime() : Number.POSITIVE_INFINITY;
+        return starts <= callTime && callTime < ends;
+      });
+  const didMatch = Number.isNaN(callTime) || !input.did_e164
     ? undefined
-    : history
-        .filter((route) => input.did_e164 ? route.did_e164 === input.did_e164 : route.web_username?.toUpperCase() === username)
-        .find((route) => {
-          const starts = new Date(route.effective_from).getTime();
-          const ends = route.effective_to ? new Date(route.effective_to).getTime() : Number.POSITIVE_INFINITY;
-          return starts <= callTime && callTime < ends;
-        });
-  // Resolve against the immutable DID route period first. A SIP username can
-  // temporarily be reused by two route rows during a server migration, while
-  // the DID plus call timestamp remains the stable ownership key.
+    : history.find((route) => {
+        const starts = new Date(route.effective_from).getTime();
+        const ends = route.effective_to ? new Date(route.effective_to).getTime() : Number.POSITIVE_INFINITY;
+        return route.did_e164 === input.did_e164 && starts <= callTime && callTime < ends;
+      });
+  const endpointAgents = new Set(endpointMatches.map((route) => route.agent_id ?? route.agent_name));
+  // The browser endpoint is the strongest outbound identity. If a username
+  // was accidentally assigned to two routes at the same time, the DID route
+  // period disambiguates that specific call instead of guessing from current
+  // state.
+  const historicalRoute = endpointMatches.length === 1 || endpointAgents.size === 1
+    ? endpointMatches[0]
+    : didMatch ?? endpointMatches[0];
   if (historicalRoute) {
     return {
       agent_name: historicalRoute.agent_name,

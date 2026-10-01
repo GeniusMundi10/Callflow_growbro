@@ -84,4 +84,31 @@ describe("resolveOutboundAgentIdentity", () => {
       },
     ])).toMatchObject({ agent_name: "Sandeep", agent_number: "8585912731" });
   });
+
+  it("keeps the browser endpoint owner when the outbound DID is a different route", () => {
+    expect(resolveOutboundAgentIdentity({ channel: "PJSIP/ETL_Corb_4-0000002b", destination_channel: null, caller_name: null, extension: "204", did_e164: "+911144454643", started_at: "2026-09-29T12:00:00Z" }, routes, [
+      {
+        route_id: "historical-abhishek-route",
+        did_e164: "+911144454640",
+        source_name: "AEO",
+        agent_id: "abhishek",
+        agent_name: "Abhishek Verma",
+        agent_mobile: "9218182015",
+        effective_from: "2026-09-28T09:00:00Z",
+        effective_to: null,
+        web_username: "ETL_Corb_4",
+      },
+      {
+        route_id: "historical-deepak-route",
+        did_e164: "+911144454643",
+        source_name: "MDR Website",
+        agent_id: "deepak",
+        agent_name: "Deepak Prasad",
+        agent_mobile: "9218182013",
+        effective_from: "2026-09-28T09:00:00Z",
+        effective_to: null,
+        web_username: "ETL_Corb_7",
+      },
+    ])).toMatchObject({ agent_name: "Abhishek Verma", agent_number: "9218182015" });
+  });
 });

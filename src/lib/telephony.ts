@@ -227,7 +227,7 @@ function extractWebUsername(...values: Array<string | null | undefined>) {
 }
 
 export function resolveOutboundAgentIdentity(
-  input: Pick<LiveCdrRecord, "channel" | "destination_channel" | "caller_name" | "extension"> & { filename?: string | null; started_at?: string | null },
+  input: Pick<LiveCdrRecord, "channel" | "destination_channel" | "caller_name" | "extension" | "did_e164"> & { filename?: string | null; started_at?: string | null },
   routes: LiveRoute[],
   history: RouteHistory[] = [],
 ) {
@@ -241,18 +241,28 @@ export function resolveOutboundAgentIdentity(
   if (!username) return { agent_name: null, agent_number: null, web_username: null };
 
   const callTime = input.started_at ? new Date(input.started_at).getTime() : Number.NaN;
-  const historicalRoute = Number.isNaN(callTime)
+  const endpointMatches = Number.isNaN(callTime)
+    ? []
+    : history.filter((route) => route.web_username?.toUpperCase() === username).filter((route) => {
+        const starts = new Date(route.effective_from).getTime();
+        const ends = route.effective_to ? new Date(route.effective_to).getTime() : Number.POSITIVE_INFINITY;
+        return starts <= callTime && callTime < ends;
+      });
+  const didMatch = Number.isNaN(callTime) || !input.did_e164
     ? undefined
-    : history
-        .filter((route) => route.web_username?.toUpperCase() === username)
-        .find((route) => {
-          const starts = new Date(route.effective_from).getTime();
-          const ends = route.effective_to ? new Date(route.effective_to).getTime() : Number.POSITIVE_INFINITY;
-          return starts <= callTime && callTime < ends;
-        });
-  // Resolve against the immutable route period first. This keeps historical
-  // calls with a retired browser route attached to the agent who placed them,
-  // even after that endpoint is assigned to someone else.
+    : history.find((route) => {
+        const starts = new Date(route.effective_from).getTime();
+        const ends = route.effective_to ? new Date(route.effective_to).getTime() : Number.POSITIVE_INFINITY;
+        return route.did_e164 === input.did_e164 && starts <= callTime && callTime < ends;
+      });
+  const endpointAgents = new Set(endpointMatches.map((route) => route.agent_id ?? route.agent_name));
+  // The browser endpoint is the strongest outbound identity. If a username
+  // was accidentally assigned to two routes at the same time, the DID route
+  // period disambiguates that specific call instead of guessing from current
+  // state.
+  const historicalRoute = endpointMatches.length === 1 || endpointAgents.size === 1
+    ? endpointMatches[0]
+    : didMatch ?? endpointMatches[0];
   if (historicalRoute) {
     return {
       agent_name: historicalRoute.agent_name,
@@ -260,9 +270,19 @@ export function resolveOutboundAgentIdentity(
       web_username: username,
     };
   }
-  // For new rows without a matching history period, use the current active
-  // WebRTC route. A retired mobile route may retain an old web_username, so
-  // prefer a current web route when more than one route matches.
+  if (input.did_e164) {
+    const didRoute = routes.find((route) => route.enabled && route.did_e164 === input.did_e164);
+    if (didRoute) {
+      return {
+        agent_name: didRoute.agent_name,
+        agent_number: didRoute.agent_mobile,
+        web_username: username,
+      };
+    }
+  }
+  // For rows without a matching DID route, use the current active WebRTC
+  // route. A retired mobile route may retain an old web_username, so prefer a
+  // current web route when more than one route matches.
   const matchingRoutes = routes
     .filter((route) => route.enabled && route.web_username?.toUpperCase() === username)
     .sort((left, right) => Number(right.delivery_mode === "web") - Number(left.delivery_mode === "web"));
@@ -302,7 +322,7 @@ function enrichFilenameMetadata(row: LiveRecording, routes: LiveRoute[], history
   const callTime = new Date(started).getTime();
   const historicalRoute = history.find((candidate) => candidate.did_e164 === normalizedDid && new Date(candidate.effective_from).getTime() <= callTime && (!candidate.effective_to || callTime < new Date(candidate.effective_to).getTime()));
   const outboundAgent = isOutbound
-    ? resolveOutboundAgentIdentity({ channel: null, destination_channel: null, caller_name: row.caller_name, extension: null, started_at: started, filename: row.filename }, routes, history)
+    ? resolveOutboundAgentIdentity({ channel: null, destination_channel: null, caller_name: row.caller_name, extension: null, did_e164: normalizedDid, started_at: started, filename: row.filename }, routes, history)
     : null;
   return {
     ...row,
@@ -442,7 +462,7 @@ export async function fetchCalls(): Promise<LiveCall[]> {
     const key = rawCdr.unique_id ?? rawCdr.linked_id ?? rawCdr.record_key;
     const recording = recordingsById.get(key) ?? null;
     const outboundAgent = outbound
-      ? resolveOutboundAgentIdentity({ ...rawCdr, filename: recording?.filename }, routes, history)
+      ? resolveOutboundAgentIdentity({ ...rawCdr, did_e164: did, filename: recording?.filename }, routes, history)
       : null;
     const cdr: LiveCdrRecord = outbound
       ? {

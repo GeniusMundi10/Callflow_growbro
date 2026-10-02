@@ -50,7 +50,7 @@ const history = [
 
 describe("resolveOutboundAgentIdentity", () => {
   it("maps an outbound CDR extension to the active browser route", () => {
-    expect(resolveOutboundAgentIdentity({ channel: null, destination_channel: null, caller_name: null, extension: "205" }, routes)).toMatchObject({
+    expect(resolveOutboundAgentIdentity({ channel: null, destination_channel: null, caller_name: null, extension: "205", did_e164: null }, routes)).toMatchObject({
       agent_name: "Saiansh Arora",
       agent_number: "9218182011",
       web_username: "ETL_CORB_5",
@@ -58,14 +58,57 @@ describe("resolveOutboundAgentIdentity", () => {
   });
 
   it("uses the endpoint username from an outbound recording filename", () => {
-    expect(resolveOutboundAgentIdentity({ channel: null, destination_channel: null, caller_name: "ETL_Corb_5", extension: null, filename: "outbound_20260928-143840_911144454644_919899567160_205_1790586520.155.wav" }, routes).agent_name).toBe("Saiansh Arora");
+    expect(resolveOutboundAgentIdentity({ channel: null, destination_channel: null, caller_name: "ETL_Corb_5", extension: null, did_e164: null, filename: "outbound_20260928-143840_911144454644_919899567160_205_1790586520.155.wav" }, routes).agent_name).toBe("Saiansh Arora");
   });
 
   it("keeps a historical outbound call with a retired browser endpoint on its original agent", () => {
-    expect(resolveOutboundAgentIdentity({ channel: "PJSIP/ETL_Corb_3-0000002b", destination_channel: null, caller_name: '"ETL_Corb_3" <+911144454642>', extension: "203", started_at: "2026-09-26T06:24:56Z" }, routes, history)).toMatchObject({
+    expect(resolveOutboundAgentIdentity({ channel: "PJSIP/ETL_Corb_3-0000002b", destination_channel: null, caller_name: '"ETL_Corb_3" <+911144454642>', extension: "203", did_e164: "+911144454642", started_at: "2026-09-26T06:24:56Z" }, routes, history)).toMatchObject({
       agent_name: "Jatin",
       agent_number: "9899567160",
       web_username: "ETL_CORB_3",
     });
+  });
+
+  it("uses the DID route period when two routes share a SIP username", () => {
+    expect(resolveOutboundAgentIdentity({ channel: "PJSIP/ETL_Corb_5-0000002b", destination_channel: null, caller_name: null, extension: "205", did_e164: "+911144454644", started_at: "2026-09-29T12:00:00Z" }, routes, [
+      {
+        route_id: "historical-sandeep-route",
+        did_e164: "+911144454644",
+        source_name: "Legacy",
+        agent_id: "sandeep",
+        agent_name: "Sandeep",
+        agent_mobile: "8585912731",
+        effective_from: "2026-09-28T09:00:00Z",
+        effective_to: null,
+        web_username: "ETL_Corb_5",
+      },
+    ])).toMatchObject({ agent_name: "Sandeep", agent_number: "8585912731" });
+  });
+
+  it("keeps the browser endpoint owner when the outbound DID is a different route", () => {
+    expect(resolveOutboundAgentIdentity({ channel: "PJSIP/ETL_Corb_4-0000002b", destination_channel: null, caller_name: null, extension: "204", did_e164: "+911144454643", started_at: "2026-09-29T12:00:00Z" }, routes, [
+      {
+        route_id: "historical-abhishek-route",
+        did_e164: "+911144454640",
+        source_name: "AEO",
+        agent_id: "abhishek",
+        agent_name: "Abhishek Verma",
+        agent_mobile: "9218182015",
+        effective_from: "2026-09-28T09:00:00Z",
+        effective_to: null,
+        web_username: "ETL_Corb_4",
+      },
+      {
+        route_id: "historical-deepak-route",
+        did_e164: "+911144454643",
+        source_name: "MDR Website",
+        agent_id: "deepak",
+        agent_name: "Deepak Prasad",
+        agent_mobile: "9218182013",
+        effective_from: "2026-09-28T09:00:00Z",
+        effective_to: null,
+        web_username: "ETL_Corb_7",
+      },
+    ])).toMatchObject({ agent_name: "Abhishek Verma", agent_number: "9218182015" });
   });
 });

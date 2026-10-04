@@ -68,6 +68,23 @@ export function safeFilename(value: string) {
   return cleaned || "mobile_recording.bin";
 }
 
+export function recordingContentType(filename: string, provided?: string | null) {
+  const extension = filename.toLowerCase().split(".").pop() ?? "";
+  const byExtension: Record<string, string> = {
+    m4a: "audio/mp4",
+    mp4: "audio/mp4",
+    mp3: "audio/mpeg",
+    wav: "audio/wav",
+    aac: "audio/aac",
+    amr: "audio/amr",
+    ogg: "audio/ogg",
+    opus: "audio/opus",
+    "3gp": "audio/3gpp",
+    mka: "audio/x-matroska",
+  };
+  return byExtension[extension] ?? (provided && provided !== "audio/*" ? provided : "application/octet-stream");
+}
+
 export function mobileRecordKey(agentId: string, externalId: string) {
   return `mobile:${agentId}:${externalId}`;
 }
@@ -103,7 +120,7 @@ export async function createSignedUploadUrl(bucket: string, storagePath: string)
   if (!response.ok || typeof body?.url !== "string") {
     throw new Error(typeof body?.message === "string" ? body.message : "Unable to prepare the recording upload.");
   }
-  const signedUrl = new URL(body.url, `${url}/storage/v1`).toString();
+  const signedUrl = /^https?:\/\//i.test(body.url) ? body.url : `${url}/storage/v1${body.url}`;
   return { signed_url: signedUrl, storage_path: storagePath };
 }
 

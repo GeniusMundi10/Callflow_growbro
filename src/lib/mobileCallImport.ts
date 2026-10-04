@@ -114,7 +114,7 @@ async function importCall(call: MobileCall, recording: MobileRecordingFile | nul
 
   const bytes = base64ToBytes(file.base64);
   try {
-    await uploadWithRetry(prepared.upload.signed_url, bytes, metadata.content_type);
+    await uploadWithRetry(prepared.upload.signed_url, bytes, prepared.content_type || metadata.content_type);
   } catch (error) {
     await postImport(token, call, { recording: metadata, finalize_recording: true, recording_status: "failed", upload_error: error instanceof Error ? error.message : "Recording upload failed." }).catch(() => undefined);
     throw error;

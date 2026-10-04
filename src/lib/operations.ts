@@ -6,6 +6,7 @@ export interface OperationsHealth {
   healthy: boolean;
   agents: { total: number; active: number };
   routes: { total: number; enabled: number; sync_statuses: Record<string, number>; failed: number };
+  identities: { total: number; states: Record<string, number>; reconciliation: Record<string, number>; gaps: number; failed_calls: number };
   recordings: { statuses: Record<string, number>; pending: number; failed: number; latest_at: string | null };
   analytics: { statuses: Record<string, number>; transcript_statuses: Record<string, number>; pending: number; failed: number; latest_at: string | null };
   freshness: { last_call_at: string | null; last_recording_at: string | null; last_analysis_at: string | null };
@@ -22,4 +23,17 @@ export async function fetchOperationsHealth() {
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(typeof payload?.error === "string" ? payload.error : "Unable to load system health");
   return payload as OperationsHealth;
+}
+
+export async function retryCallAnalysis(recordingId: string) {
+  const token = currentAccessToken();
+  if (!token) throw new Error("Your session has expired. Please sign in again.");
+  const response = await fetch("/api/analytics/retry", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ recording_id: recordingId }),
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(typeof payload?.error === "string" ? payload.error : "Unable to retry analysis");
+  return payload as { recording_id: string; analysis_status: string; transcript_status: string };
 }

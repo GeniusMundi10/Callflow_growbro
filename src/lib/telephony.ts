@@ -2,6 +2,7 @@ import type { SyntheticEvent } from "react";
 
 export interface LiveRecording {
   id: string;
+  call_identity_id: string | null;
   linked_id: string | null;
   filename: string;
   caller_number: string | null;
@@ -22,11 +23,19 @@ export interface LiveRecording {
   storage_path: string;
   size_bytes: number | null;
   upload_status: "pending" | "uploading" | "uploaded" | "failed";
+  failure_code: string | null;
+  failure_message: string | null;
   uploaded_at: string | null;
   created_at: string;
 }
 
 export interface LiveCdrRecord {
+  id?: string;
+  call_identity_id: string | null;
+  identity_source?: string | null;
+  failure_code?: string | null;
+  failure_message?: string | null;
+  call_state?: "unknown" | "completed" | "missed" | "failed" | string;
   record_key: string;
   started_at: string | null;
   answered_at: string | null;
@@ -80,6 +89,7 @@ export function mergeHistoricalRows<T extends { id: string }>(current: T[], inco
 export interface TelephonyCallAnalysis {
   id: string;
   recording_id: string;
+  call_identity_id: string | null;
   transcript: string | null;
   transcript_language: string | null;
   transcript_status: "pending" | "processing" | "completed" | "failed";
@@ -409,10 +419,11 @@ function choosePrimaryCdr(rows: LiveCdrRecord[]) {
 }
 
 function recordingCall(recording: LiveRecording): LiveCall {
-  const uniqueId = recording.linked_id ?? recording.filename.match(/_(\d+(?:\.\d+)?)\.wav$/i)?.[1] ?? recording.id;
+  const uniqueId = recording.call_identity_id ?? recording.linked_id ?? recording.filename.match(/_(\d+(?:\.\d+)?)\.wav$/i)?.[1] ?? recording.id;
   const outbound = recording.filename.toLowerCase().startsWith("outbound_");
   const answeredCall = recordingIsAnswered(recording);
   return {
+    call_identity_id: recording.call_identity_id ?? null,
     record_key: `${uniqueId}:${recording.id}`,
     started_at: recording.started_at ?? recording.created_at,
     answered_at: answeredCall ? recording.started_at : null,
@@ -440,7 +451,7 @@ function recordingCall(recording: LiveRecording): LiveCall {
     destination: outbound ? recording.caller_number : recording.agent_number,
     recording_file: recording.filename,
     created_at: recording.created_at,
-    id: recording.id,
+    id: recording.call_identity_id ?? recording.id,
     client_name: recording.client_name ?? cleanCallerName(recording.caller_name),
     recording,
   };
@@ -459,13 +470,13 @@ export async function fetchCalls(): Promise<LiveCall[]> {
   const analysisByRecording = new Map(analyses.map((analysis) => [analysis.recording_id, analysis]));
   const primaryByCall = new Map<string, LiveCdrRecord>();
   for (const row of cdrRows) {
-    const key = row.unique_id ?? row.linked_id ?? row.record_key;
+    const key = row.call_identity_id ?? row.unique_id ?? row.linked_id ?? row.record_key;
     const current = primaryByCall.get(key);
     primaryByCall.set(key, current ? choosePrimaryCdr([current, row]) : row);
   }
   const recordingsById = new Map<string, LiveRecording>();
   for (const recording of recordingRows) {
-    const key = recording.linked_id ?? recording.filename.match(/_(\d+(?:\.\d+)?)\.wav$/i)?.[1];
+    const key = recording.call_identity_id ?? recording.linked_id ?? recording.filename.match(/_(\d+(?:\.\d+)?)\.wav$/i)?.[1];
     if (key) recordingsById.set(key, recording);
   }
   const calls: LiveCall[] = Array.from(primaryByCall.values()).map((rawCdr) => {
@@ -474,7 +485,7 @@ export async function fetchCalls(): Promise<LiveCall[]> {
     const callTime = new Date(rawCdr.started_at ?? rawCdr.created_at).getTime();
     const historicalRoute = did ? history.find((candidate) => candidate.did_e164 === did && new Date(candidate.effective_from).getTime() <= callTime && (!candidate.effective_to || callTime < new Date(candidate.effective_to).getTime())) : undefined;
     const route = did ? routes.find((candidate) => candidate.did_e164 === did) : undefined;
-    const key = rawCdr.unique_id ?? rawCdr.linked_id ?? rawCdr.record_key;
+    const key = rawCdr.call_identity_id ?? rawCdr.unique_id ?? rawCdr.linked_id ?? rawCdr.record_key;
     const recording = recordingsById.get(key) ?? null;
     const outboundAgent = outbound
       ? resolveOutboundAgentIdentity({ ...rawCdr, did_e164: did, filename: recording?.filename }, routes, history)
@@ -495,7 +506,7 @@ export async function fetchCalls(): Promise<LiveCall[]> {
     return {
       ...cdr,
       disposition: answeredCall ? "ANSWERED" : cdr.disposition,
-      id: cdr.record_key,
+      id: rawCdr.call_identity_id ?? rawCdr.record_key,
       caller_name: cleanCallerName(cdr.caller_name),
       client_name: client?.display_name ?? cleanCallerName(cdr.caller_name),
       recording,
@@ -504,7 +515,7 @@ export async function fetchCalls(): Promise<LiveCall[]> {
   });
   const cdrKeys = new Set(primaryByCall.keys());
   for (const recording of recordingRows) {
-    const key = recording.linked_id ?? recording.filename.match(/_(\d+(?:\.\d+)?)\.wav$/i)?.[1] ?? recording.id;
+    const key = recording.call_identity_id ?? recording.linked_id ?? recording.filename.match(/_(\d+(?:\.\d+)?)\.wav$/i)?.[1] ?? recording.id;
     if (!cdrKeys.has(key)) {
       const call = recordingCall(recording);
       call.analysis = analysisByRecording.get(recording.id) ?? null;

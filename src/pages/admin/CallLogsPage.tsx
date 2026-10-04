@@ -2,6 +2,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type React
 import {
   ArrowDownLeft,
   ArrowUpRight,
+  AlertTriangle,
   BarChart3,
   CheckCircle2,
   ChevronDown,
@@ -14,6 +15,7 @@ import {
   RefreshCw,
   Search,
   Sparkles,
+  XCircle,
 } from "lucide-react";
 import { DashboardLayout } from "../../components/DashboardLayout";
 import { ZohoCallPanel, ZohoStatusBadge } from "../../components/ZohoCallPanel";
@@ -30,6 +32,7 @@ import {
   mergeHistoricalRows,
   type LiveCall,
 } from "../../lib/telephony";
+import { retryCallAnalysis } from "../../lib/operations";
 
 function dateLabel(value: string | null) {
   if (!value) return "Unknown time";
@@ -49,6 +52,14 @@ function dayLabel(value: string | null) {
 
 function answered(call: LiveCall) {
   return (call.disposition ?? "").toUpperCase() === "ANSWERED";
+}
+
+function failed(call: LiveCall) {
+  return ["FAILED", "BUSY", "CONGESTION", "CHANUNAVAIL"].includes((call.disposition ?? "").toUpperCase()) || call.call_state === "failed";
+}
+
+function missed(call: LiveCall) {
+  return !answered(call) && !failed(call);
 }
 
 function avatarTone(value: string | null | undefined) {
@@ -72,6 +83,7 @@ export default function CallLogsPage({ agentOnly = false }: { agentOnly?: boolea
   const [analysisId, setAnalysisId] = useState<string | null>(null);
   const [zohoByKey, setZohoByKey] = useState<Record<string, ZohoCallSync>>({});
   const [zohoId, setZohoId] = useState<string | null>(null);
+  const [retryingAnalysisId, setRetryingAnalysisId] = useState<string | null>(null);
   const refreshInFlight = useRef(false);
   const hasLoaded = useRef(false);
 
@@ -114,13 +126,14 @@ export default function CallLogsPage({ agentOnly = false }: { agentOnly?: boolea
   const agents = useMemo(() => Array.from(new Set(calls.map((call) => call.agent_name).filter(Boolean))) as string[], [calls]);
   const filtered = useMemo(() => calls.filter((call) => {
     const haystack = [call.caller_number, call.client_name, call.caller_name, call.did_e164, call.source_name, call.agent_name].join(" ").toLowerCase();
-    const matchesStatus = status === "all" || (status === "answered" ? answered(call) : !answered(call));
+    const matchesStatus = status === "all" || (status === "answered" ? answered(call) : status === "failed" ? failed(call) : missed(call));
     return (!query || haystack.includes(query.toLowerCase())) && (agent === "all" || call.agent_name === agent) && matchesStatus;
   }), [calls, query, agent, status]);
 
   const answeredCount = calls.filter(answered).length;
   const analyzedCount = calls.filter((call) => call.analysis?.analysis_status === "completed").length;
-  const missedCount = calls.length - answeredCount;
+  const failedCount = calls.filter(failed).length;
+  const missedCount = calls.filter(missed).length;
   const totalTalkTime = calls.reduce((sum, call) => sum + (call.billable_seconds ?? 0), 0);
   const grouped = useMemo(() => {
     const groups = new Map<string, LiveCall[]>();
@@ -153,6 +166,19 @@ export default function CallLogsPage({ agentOnly = false }: { agentOnly?: boolea
     }
   };
 
+  const retryAnalysis = async (recordingId: string) => {
+    setRetryingAnalysisId(recordingId);
+    setError(null);
+    try {
+      await retryCallAnalysis(recordingId);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to retry call analysis");
+    } finally {
+      setRetryingAnalysisId(null);
+    }
+  };
+
   return (
     <DashboardLayout title="Call logs">
       <div className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
@@ -160,9 +186,9 @@ export default function CallLogsPage({ agentOnly = false }: { agentOnly?: boolea
         <button onClick={() => void load()} className="mt-3 inline-flex w-fit items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-medium text-slate-600 transition hover:bg-slate-50 sm:mt-0"><RefreshCw size={15} className={refreshing ? "animate-spin" : ""} /> Refresh</button>
       </div>
 
-      <div className="mt-5 grid grid-cols-2 gap-3 lg:grid-cols-5"><SummaryCard label="All calls" value={calls.length} icon={<PhoneCall size={17} />} /><SummaryCard label="Answered" value={answeredCount} icon={<CheckCircle2 size={17} />} tone="green" /><SummaryCard label="Missed" value={missedCount} icon={<PhoneMissed size={17} />} tone="red" /><SummaryCard label="Talk time" value={formatDuration(totalTalkTime)} icon={<Clock3 size={17} />} /><SummaryCard label="Analyzed" value={analyzedCount} icon={<Sparkles size={17} />} tone="violet" /></div>
+      <div className="mt-5 grid grid-cols-2 gap-3 lg:grid-cols-6"><SummaryCard label="All calls" value={calls.length} icon={<PhoneCall size={17} />} /><SummaryCard label="Answered" value={answeredCount} icon={<CheckCircle2 size={17} />} tone="green" /><SummaryCard label="Missed" value={missedCount} icon={<PhoneMissed size={17} />} tone="red" /><SummaryCard label="Failed" value={failedCount} icon={<AlertTriangle size={17} />} tone="red" /><SummaryCard label="Talk time" value={formatDuration(totalTalkTime)} icon={<Clock3 size={17} />} /><SummaryCard label="Analyzed" value={analyzedCount} icon={<Sparkles size={17} />} tone="violet" /></div>
 
-      <div className="mt-6 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4"><div className="flex flex-col gap-3 lg:flex-row"><div className="relative min-w-0 flex-1"><Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search by caller, number, source or agent" className="w-full rounded-xl border border-slate-200 bg-slate-50/70 py-2.5 pl-9 pr-3 text-sm outline-none transition focus:border-cobalt focus:bg-white focus:ring-2 focus:ring-cobalt/10" /></div><div className="flex gap-2"><FilterSelect value={status} onChange={setStatus} ariaLabel="Call status"><option value="all">All calls</option><option value="answered">Answered</option><option value="missed">Missed</option></FilterSelect><FilterSelect value={agent} onChange={setAgent} ariaLabel="Sales agent"><option value="all">All agents</option>{agents.map((name) => <option key={name} value={name}>{name}</option>)}</FilterSelect></div></div></div>
+      <div className="mt-6 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4"><div className="flex flex-col gap-3 lg:flex-row"><div className="relative min-w-0 flex-1"><Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search by caller, number, source or agent" className="w-full rounded-xl border border-slate-200 bg-slate-50/70 py-2.5 pl-9 pr-3 text-sm outline-none transition focus:border-cobalt focus:bg-white focus:ring-2 focus:ring-cobalt/10" /></div><div className="flex gap-2"><FilterSelect value={status} onChange={setStatus} ariaLabel="Call status"><option value="all">All calls</option><option value="answered">Answered</option><option value="missed">Missed</option><option value="failed">Failed</option></FilterSelect><FilterSelect value={agent} onChange={setAgent} ariaLabel="Sales agent"><option value="all">All agents</option>{agents.map((name) => <option key={name} value={name}>{name}</option>)}</FilterSelect></div></div></div>
 
       {error && <div className="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}
       <div className="mt-5 flex items-center justify-between"><p className="text-sm font-medium text-slate-600">{filtered.length} {filtered.length === 1 ? "call" : "calls"}</p><p className="hidden text-xs text-slate-400 sm:block">Recordings appear for answered calls</p></div>
@@ -170,7 +196,7 @@ export default function CallLogsPage({ agentOnly = false }: { agentOnly?: boolea
       {loading && <div className="mt-3 rounded-2xl border border-slate-200 bg-white py-16 text-center text-sm text-slate-400">Loading call history…</div>}
       {!loading && filtered.length === 0 && <div className="mt-3 rounded-2xl border border-dashed border-slate-200 bg-white py-16 text-center"><PhoneCall size={25} className="mx-auto text-slate-300" /><p className="mt-3 text-sm font-semibold text-slate-600">No calls found</p><p className="mt-1 text-xs text-slate-400">Try a different search or filter.</p></div>}
 
-      {!loading && grouped.map(([group, groupCalls]) => <section key={group} className="mt-6"><div className="mb-2 flex items-center gap-3"><span className="text-xs font-bold uppercase tracking-[0.14em] text-slate-400">{group}</span><div className="h-px flex-1 bg-slate-200" /></div><div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">{groupCalls.map((call, index) => <Fragment key={call.id}><CallCard call={call} expanded={expandedId === call.id} analysisExpanded={analysisId === call.id} audioUrl={audioUrls[call.id]} audioLoading={audioLoading === call.id} onToggle={() => void togglePlayer(call)} onAnalysis={() => setAnalysisId(analysisId === call.id ? null : call.id)} first={index === 0} zoho={zohoByKey[zohoKey(call) ?? ""] ?? null} zohoExpanded={zohoId === call.id} onZoho={() => setZohoId(zohoId === call.id ? null : call.id)} onZohoChanged={() => void load()} /></Fragment>)}</div></section>)}
+      {!loading && grouped.map(([group, groupCalls]) => <section key={group} className="mt-6"><div className="mb-2 flex items-center gap-3"><span className="text-xs font-bold uppercase tracking-[0.14em] text-slate-400">{group}</span><div className="h-px flex-1 bg-slate-200" /></div><div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">{groupCalls.map((call, index) => <Fragment key={call.id}><CallCard call={call} expanded={expandedId === call.id} analysisExpanded={analysisId === call.id} audioUrl={audioUrls[call.id]} audioLoading={audioLoading === call.id} onToggle={() => void togglePlayer(call)} onAnalysis={() => setAnalysisId(analysisId === call.id ? null : call.id)} onRetryAnalysis={(recordingId) => void retryAnalysis(recordingId)} retryingAnalysis={retryingAnalysisId === call.recording?.id} first={index === 0} zoho={zohoByKey[zohoKey(call) ?? ""] ?? null} zohoExpanded={zohoId === call.id} onZoho={() => setZohoId(zohoId === call.id ? null : call.id)} onZohoChanged={() => void load()} /></Fragment>)}</div></section>)}
     </DashboardLayout>
   );
 }
@@ -179,8 +205,9 @@ function zohoKey(call: LiveCall) {
   return call.linked_id ?? call.unique_id ?? call.recording?.linked_id ?? null;
 }
 
-function CallCard({ call, expanded, analysisExpanded, audioUrl, audioLoading, onToggle, onAnalysis, first, zoho, zohoExpanded, onZoho, onZohoChanged }: { call: LiveCall; expanded: boolean; analysisExpanded: boolean; audioUrl?: string; audioLoading: boolean; onToggle: () => void; onAnalysis: () => void; first: boolean; zoho: ZohoCallSync | null; zohoExpanded: boolean; onZoho: () => void; onZohoChanged: () => void }) {
+function CallCard({ call, expanded, analysisExpanded, audioUrl, audioLoading, onToggle, onAnalysis, onRetryAnalysis, retryingAnalysis, first, zoho, zohoExpanded, onZoho, onZohoChanged }: { call: LiveCall; expanded: boolean; analysisExpanded: boolean; audioUrl?: string; audioLoading: boolean; onToggle: () => void; onAnalysis: () => void; onRetryAnalysis: (recordingId: string) => void; retryingAnalysis: boolean; first: boolean; zoho: ZohoCallSync | null; zohoExpanded: boolean; onZoho: () => void; onZohoChanged: () => void }) {
   const isAnswered = answered(call);
+  const isFailed = failed(call);
   const outbound = call.direction === "outbound";
   const ready = isAnswered && call.recording?.upload_status === "uploaded";
   const name = cleanCallerName(call.client_name) ?? cleanCallerName(call.caller_name);
@@ -192,9 +219,9 @@ function CallCard({ call, expanded, analysisExpanded, audioUrl, audioLoading, on
     <div className="flex gap-3 px-4 py-3 sm:gap-4 sm:px-5 sm:py-3.5">
       <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-xs font-semibold shadow-sm ${tone}`}>{initials}</div>
       <div className="min-w-0 flex-1">
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between"><div className="min-w-0"><p className="truncate text-[15px] font-semibold text-ink">{identity}</p>{name && <p className="mt-0.5 text-sm text-slate-500">{number}</p>}</div><div className="flex items-center gap-2 sm:pl-3"><span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs font-semibold ${isAnswered ? "bg-emerald-50 text-emerald-700" : "bg-red-50 text-red-600"}`}>{isAnswered ? <CheckCircle2 size={13} /> : <PhoneMissed size={13} />}{isAnswered ? "Answered" : "Missed"}</span>{outbound ? <ArrowUpRight size={15} className={isAnswered ? "text-cobalt" : "text-red-400"} /> : <ArrowDownLeft size={15} className={isAnswered ? "text-emerald-500" : "text-red-400"} />}</div></div>
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between"><div className="min-w-0"><p className="truncate text-[15px] font-semibold text-ink">{identity}</p>{name && <p className="mt-0.5 text-sm text-slate-500">{number}</p>}</div><div className="flex items-center gap-2 sm:pl-3"><span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs font-semibold ${isAnswered ? "bg-emerald-50 text-emerald-700" : isFailed ? "bg-amber-50 text-amber-700" : "bg-red-50 text-red-600"}`}>{isAnswered ? <CheckCircle2 size={13} /> : isFailed ? <XCircle size={13} /> : <PhoneMissed size={13} />}{isAnswered ? "Answered" : isFailed ? (call.failure_code ?? call.disposition ?? "Failed") : "Missed"}</span>{outbound ? <ArrowUpRight size={15} className={isAnswered ? "text-cobalt" : "text-red-400"} /> : <ArrowDownLeft size={15} className={isAnswered ? "text-emerald-500" : "text-red-400"} />}</div></div>
         <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-400"><span className="font-medium text-slate-600">{outbound ? "Outbound" : formatPhone(call.did_e164 ?? call.called_number)}</span><span>{outbound ? `From ${formatPhone(call.did_e164)}` : (call.source_name ?? "Direct line")}</span><span>{call.agent_name ?? "Unassigned"}</span><span>{dateLabel(call.started_at)}</span></div>
-        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-3"><div className="flex items-center gap-4 text-xs">{isAnswered && <span><span className="text-slate-400">Talk time </span><strong className="font-semibold text-slate-700">{formatDuration(call.billable_seconds)}</strong></span>}{ready && <span className="inline-flex items-center gap-1.5 text-cobalt"><Headphones size={13} /> Recording ready</span>}{call.analysis?.analysis_status === "completed" && <span className="inline-flex items-center gap-1.5 text-violet-600"><Sparkles size={13} /> Insights ready</span>}{call.analysis && call.analysis.analysis_status !== "completed" && <span className="text-amber-600">Analysis {call.analysis.analysis_status}</span>}</div><div className="flex items-center gap-2">{zoho && <button onClick={onZoho} aria-expanded={zohoExpanded} className="rounded-full transition hover:opacity-80"><ZohoStatusBadge sync={zoho} /></button>}{call.analysis && <button onClick={onAnalysis} className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${analysisExpanded ? "bg-violet-600 text-white" : "border border-violet-200 bg-violet-50 text-violet-700 hover:bg-violet-100"}`}><BarChart3 size={13} />{analysisExpanded ? "Hide call details" : "Call details"}</button>}{ready && <button disabled={audioLoading} onClick={onToggle} className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${expanded ? "bg-cobalt text-white" : "bg-ink text-white hover:bg-navy-800"} disabled:cursor-not-allowed disabled:opacity-50`}>{audioLoading ? <Loader2 size={13} className="animate-spin" /> : <Headphones size={13} />}{audioLoading ? "Loading" : expanded ? "Hide recording" : "Listen"}{expanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}</button>}</div></div>
+        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-3"><div className="flex items-center gap-4 text-xs">{isAnswered && <span><span className="text-slate-400">Talk time </span><strong className="font-semibold text-slate-700">{formatDuration(call.billable_seconds)}</strong></span>}{isFailed && <span className="inline-flex items-center gap-1 text-amber-700"><AlertTriangle size={13} /> {call.failure_message ?? "The call leg failed"}</span>}{ready && <span className="inline-flex items-center gap-1.5 text-cobalt"><Headphones size={13} /> Recording ready</span>}{call.analysis?.analysis_status === "completed" && <span className="inline-flex items-center gap-1.5 text-violet-600"><Sparkles size={13} /> Insights ready</span>}{call.analysis && call.analysis.analysis_status !== "completed" && <span className="text-amber-600">Analysis {call.analysis.analysis_status}</span>}</div><div className="flex items-center gap-2">{zoho && <button onClick={onZoho} aria-expanded={zohoExpanded} className="rounded-full transition hover:opacity-80"><ZohoStatusBadge sync={zoho} /></button>}{call.analysis && <button onClick={onAnalysis} className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${analysisExpanded ? "bg-violet-600 text-white" : "border border-violet-200 bg-violet-50 text-violet-700 hover:bg-violet-100"}`}><BarChart3 size={13} />{analysisExpanded ? "Hide call details" : "Call details"}</button>}{call.analysis?.analysis_status === "failed" && call.recording?.id && <button disabled={retryingAnalysis} onClick={() => onRetryAnalysis(call.recording!.id)} className="inline-flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-700 hover:bg-amber-100 disabled:opacity-50">{retryingAnalysis ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />} Retry analysis</button>}{ready && <button disabled={audioLoading} onClick={onToggle} className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${expanded ? "bg-cobalt text-white" : "bg-ink text-white hover:bg-navy-800"} disabled:cursor-not-allowed disabled:opacity-50`}>{audioLoading ? <Loader2 size={13} className="animate-spin" /> : <Headphones size={13} />}{audioLoading ? "Loading" : expanded ? "Hide recording" : "Listen"}{expanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}</button>}</div></div>
       </div>
     </div>
     {expanded && audioUrl && <div className="border-t border-cobalt/10 bg-cobalt/[0.025] px-4 pb-5 pt-4 sm:px-5"><div className="rounded-2xl border border-cobalt/15 bg-white p-4"><div className="mb-3 flex items-center gap-3"><span className="rounded-xl bg-cobalt/10 p-2 text-cobalt"><Headphones size={16} /></span><div><p className="text-sm font-semibold text-ink">Call recording</p><p className="text-xs text-slate-400">{number} · {formatDuration(call.billable_seconds)} talk time</p></div></div><audio className="h-10 w-full" controls autoPlay preload="metadata" src={audioUrl} /></div></div>}

@@ -8,7 +8,7 @@ export interface OperationsHealth {
   routes: { total: number; enabled: number; sync_statuses: Record<string, number>; failed: number };
   identities: { total: number; states: Record<string, number>; reconciliation: Record<string, number>; gaps: number; failed_calls: number };
   recordings: { statuses: Record<string, number>; pending: number; failed: number; latest_at: string | null };
-  analytics: { statuses: Record<string, number>; transcript_statuses: Record<string, number>; pending: number; failed: number; latest_at: string | null };
+  analytics: { statuses: Record<string, number>; transcript_statuses: Record<string, number>; pending: number; scheduled_retries: number; failed: number; latest_at: string | null };
   freshness: { last_call_at: string | null; last_recording_at: string | null; last_analysis_at: string | null };
   oldest_pending: { recording_at: string | null; analysis_at: string | null };
 }

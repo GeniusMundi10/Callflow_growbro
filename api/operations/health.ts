@@ -71,6 +71,14 @@ function oldestPendingTimestamp(rows: AnyRecord[], statusField: string, pendingS
   return timestamps.sort()[0] || null;
 }
 
+function retryIsDue(row: AnyRecord, now: number) {
+  const status = String(row.analysis_status || "").toLowerCase();
+  if (status === "pending" || status === "processing") return true;
+  if (status !== "failed") return false;
+  const nextAttempt = row.next_attempt_at ? new Date(String(row.next_attempt_at)).getTime() : NaN;
+  return !Number.isFinite(nextAttempt) || nextAttempt <= now;
+}
+
 export default async function handler(req: any, res: any) {
   res.setHeader("Cache-Control", "no-store");
   if (req.method !== "GET") return res.status(405).json({ error: "Method not allowed" });
@@ -78,7 +86,7 @@ export default async function handler(req: any, res: any) {
     if (!(await verifyAdmin(req))) return res.status(403).json({ error: "Admin access required" });
     const [recordings, analyses, calls, routes, agents, identities] = await Promise.all([
       supabaseRows("/rest/v1/call_recordings?select=upload_status,created_at,uploaded_at&order=created_at.desc&limit=500"),
-      supabaseRows("/rest/v1/telephony_call_analyses?select=transcript_status,analysis_status,analysis_error,created_at,updated_at&order=created_at.desc&limit=500"),
+      supabaseRows("/rest/v1/telephony_call_analyses?select=transcript_status,analysis_status,analysis_error,next_attempt_at,created_at,updated_at&order=created_at.desc&limit=500"),
       supabaseRows("/rest/v1/telephony_cdr_records?select=started_at,created_at&order=started_at.desc.nullslast,created_at.desc&limit=1"),
       supabaseRows("/rest/v1/telephony_routes?select=enabled,server_sync_status,updated_at&limit=200"),
       supabaseRows("/rest/v1/sales_agents?select=active&limit=100"),
@@ -92,7 +100,9 @@ export default async function handler(req: any, res: any) {
     const reconciliationStates = countBy(identities, "reconciliation_status");
     const failedAnalyses = analyses.filter((row) => String(row.analysis_status || "").toLowerCase() === "failed").length;
     const failedRecordings = recordings.filter((row) => String(row.upload_status || "").toLowerCase() === "failed").length;
-    const pendingAnalyses = (analysisStatuses.pending || 0) + (analysisStatuses.processing || 0) + (analysisStatuses.failed || 0);
+    const now = Date.now();
+    const pendingAnalyses = analyses.filter((row) => retryIsDue(row, now)).length;
+    const scheduledRetries = analyses.filter((row) => String(row.analysis_status || "").toLowerCase() === "failed" && !retryIsDue(row, now)).length;
     const pendingRecordings = (recordingStatuses.pending || 0) + (recordingStatuses.uploading || 0);
     const staleRouteCount = routes.filter((row) => String(row.server_sync_status || "").toLowerCase() === "failed").length;
     const identityGaps = identities.filter((row) => String(row.reconciliation_status || "").toLowerCase() !== "linked").length;
@@ -100,7 +110,7 @@ export default async function handler(req: any, res: any) {
     const lastCallAt = newestTimestamp(calls, ["started_at", "created_at"]);
     const lastRecordingAt = newestTimestamp(recordings, ["uploaded_at", "created_at"]);
     const lastAnalysisAt = newestTimestamp(analyses, ["updated_at", "created_at"]);
-    const healthy = failedRecordings === 0 && failedAnalyses === 0 && staleRouteCount === 0 && identityGaps === 0;
+    const healthy = failedRecordings === 0 && pendingAnalyses === 0 && staleRouteCount === 0 && identityGaps === 0;
     return res.status(200).json({
       ok: true,
       generated_at: new Date().toISOString(),
@@ -109,7 +119,7 @@ export default async function handler(req: any, res: any) {
       routes: { total: routes.length, enabled: routes.filter((row) => row.enabled === true).length, sync_statuses: routeStatuses, failed: staleRouteCount },
       identities: { total: identities.length, states: identityStates, reconciliation: reconciliationStates, gaps: identityGaps, failed_calls: failedCalls },
       recordings: { statuses: recordingStatuses, pending: pendingRecordings, failed: failedRecordings, latest_at: lastRecordingAt },
-      analytics: { statuses: analysisStatuses, transcript_statuses: transcriptStatuses, pending: pendingAnalyses, failed: failedAnalyses, latest_at: lastAnalysisAt },
+      analytics: { statuses: analysisStatuses, transcript_statuses: transcriptStatuses, pending: pendingAnalyses, scheduled_retries: scheduledRetries, failed: failedAnalyses, latest_at: lastAnalysisAt },
       freshness: { last_call_at: lastCallAt, last_recording_at: lastRecordingAt, last_analysis_at: lastAnalysisAt },
       oldest_pending: {
         recording_at: oldestPendingTimestamp(recordings, "upload_status", ["pending", "uploading"]),

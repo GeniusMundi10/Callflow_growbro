@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { enqueueRecording } from "../analytics/_lib/callAnalytics.js";
 import { authenticatedAgent, createSignedUploadUrl, mobileRecordKey, mobileStoragePath, parseJsonBody, recordingContentType, safeFilename, setCors, supabaseJson } from "./_lib.js";
 
 function isoFromMillis(value: unknown) {
@@ -27,6 +28,15 @@ function uploadState(body: any) {
   return body.recording_status === "failed" ? "failed" : "uploaded";
 }
 
+async function queueAnalytics(recordingId: string) {
+  try {
+    await enqueueRecording(recordingId);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export default async function handler(req: any, res: any) {
   setCors(res);
   if (req.method === "OPTIONS") return res.status(204).end();
@@ -49,7 +59,7 @@ export default async function handler(req: any, res: any) {
     const existing = existingRecordings[0];
 
     if (existing?.upload_status === "uploaded" && body.finalize_recording !== true) {
-      return res.status(200).json({ ok: true, record_key: recordKey, recording: "uploaded" });
+      return res.status(200).json({ ok: true, record_key: recordKey, recording: "uploaded", analytics_queued: await queueAnalytics(existing.id) });
     }
 
     const cdr = {
@@ -94,6 +104,7 @@ export default async function handler(req: any, res: any) {
     if (!recordingMeta && !existing?.storage_path) return res.status(200).json({ ok: true, record_key: recordKey, recording: "not_provided" });
 
     const storagePath = existing?.storage_path ?? mobileStoragePath(agent.id, recordKey, filename);
+    const recordingId = existing?.id ?? randomUUID();
     const contentType = recordingContentType(filename, typeof recordingMeta?.content_type === "string" ? recordingMeta.content_type : null);
     const now = new Date().toISOString();
     const recordingPayload = {
@@ -132,7 +143,7 @@ export default async function handler(req: any, res: any) {
       await supabaseJson("/rest/v1/call_recordings", {
       method: "POST",
         headers: { Prefer: "return=minimal" },
-        body: JSON.stringify({ id: randomUUID(), created_at: now, ...recordingPayload }),
+        body: JSON.stringify({ id: recordingId, created_at: now, ...recordingPayload }),
       });
     }
 
@@ -142,7 +153,7 @@ export default async function handler(req: any, res: any) {
         headers: { Prefer: "return=minimal" },
         body: JSON.stringify({ recording_file: filename }),
       });
-      return res.status(200).json({ ok: true, record_key: recordKey, recording: uploadState(body) });
+      return res.status(200).json({ ok: true, record_key: recordKey, recording: uploadState(body), analytics_queued: uploadState(body) === "uploaded" ? await queueAnalytics(recordingId) : false });
     }
 
     const upload = await createSignedUploadUrl("call-recordings", storagePath);

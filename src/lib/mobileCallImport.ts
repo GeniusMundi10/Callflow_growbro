@@ -4,6 +4,7 @@ import { isMobileCallSyncAvailable, mobileCallSync, type MobileCall, type Mobile
 const API_BASE = "https://callflow.eltcorporate.com";
 const MATCH_WINDOW_MS = 15 * 60 * 1000;
 const FAILED_CALLS_KEY = "salesflow.mobile.failedCallIds";
+let activeSync: Promise<MobileSyncResult> | null = null;
 
 export type MobileSyncStatus = {
   callLogGranted: boolean;
@@ -34,6 +35,10 @@ function phoneNumberAppearsInName(call: MobileCall, file: MobileRecordingFile) {
   const phone = normalizedDigits(call.remote_number);
   if (!phone) return false;
   return normalizedDigits(file.filename).includes(phone.slice(-7));
+}
+
+function hasRecordedConversation(call: MobileCall) {
+  return call.call_type === "answered" && Number(call.duration_seconds) > 0;
 }
 
 function chooseRecording(call: MobileCall, files: MobileRecordingFile[], used: Set<string>) {
@@ -93,6 +98,7 @@ async function uploadWithRetry(uploadUrl: string, bytes: Uint8Array, contentType
       if (response.ok) return;
       const detail = await response.text().catch(() => "");
       lastError = `Recording upload failed (${response.status}${detail ? `: ${detail.slice(0, 120)}` : ""}).`;
+      if (response.status >= 400 && response.status < 500 && ![408, 409, 425, 429].includes(response.status)) break;
     } catch (error) {
       lastError = error instanceof Error ? error.message : lastError;
     }
@@ -138,6 +144,16 @@ export async function chooseMobileRecordingFolder() {
 }
 
 export async function syncMobileCalls(onProgress?: (message: string) => void, sinceMs = 0): Promise<MobileSyncResult> {
+  if (activeSync) return activeSync;
+  activeSync = syncMobileCallsInternal(onProgress, sinceMs);
+  try {
+    return await activeSync;
+  } finally {
+    activeSync = null;
+  }
+}
+
+async function syncMobileCallsInternal(onProgress?: (message: string) => void, sinceMs = 0): Promise<MobileSyncResult> {
   if (!isMobileCallSyncAvailable()) throw new Error("Mobile sync is available in the Android app only.");
   const [{ calls }, { files }] = await Promise.all([mobileCallSync.getCallLog({ limit: 500 }), mobileCallSync.listRecordingFiles({ limit: 500 })]);
   const failedIds = failedCallIds();
@@ -148,7 +164,7 @@ export async function syncMobileCalls(onProgress?: (message: string) => void, si
   const errors: string[] = [];
 
   for (const [index, call] of candidateCalls.entries()) {
-    const recording = call.call_type === "answered" ? chooseRecording(call, files, used) : null;
+    const recording = hasRecordedConversation(call) ? chooseRecording(call, files, used) : null;
     if (recording) used.add(recording.uri);
     onProgress?.(`Syncing ${index + 1} of ${candidateCalls.length}`);
     try {

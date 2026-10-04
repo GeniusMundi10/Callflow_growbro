@@ -102,7 +102,7 @@ async function upsertAnalysis(values: AnyRecord) {
 
 async function claimAnalysis(recordingId: string, attempts: number) {
   const { serviceKey } = config();
-  const response = await supabaseRequest(`/rest/v1/${ANALYSIS_TABLE}?recording_id=eq.${encodeURIComponent(recordingId)}&analysis_status=in.(pending,failed)`, {
+  const response = await supabaseRequest(`/rest/v1/${ANALYSIS_TABLE}?recording_id=eq.${encodeURIComponent(recordingId)}&analysis_status=in.(pending,failed)&locked_at=is.null`, {
     method: "PATCH",
     headers: { ...supabaseHeaders(serviceKey, true), Prefer: "return=representation" },
     body: JSON.stringify({

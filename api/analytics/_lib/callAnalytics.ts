@@ -100,6 +100,25 @@ async function upsertAnalysis(values: AnyRecord) {
   return rows[0] || values;
 }
 
+async function claimAnalysis(recordingId: string, attempts: number) {
+  const { serviceKey } = config();
+  const response = await supabaseRequest(`/rest/v1/${ANALYSIS_TABLE}?recording_id=eq.${encodeURIComponent(recordingId)}&analysis_status=in.(pending,failed)`, {
+    method: "PATCH",
+    headers: { ...supabaseHeaders(serviceKey, true), Prefer: "return=representation" },
+    body: JSON.stringify({
+      transcript_status: "processing",
+      analysis_status: "processing",
+      analysis_error: null,
+      processing_attempts: attempts,
+      next_attempt_at: null,
+      locked_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    }),
+  });
+  const rows = await response.json() as AnyRecord[];
+  return rows[0] || null;
+}
+
 async function downloadRecording(recording: AnyRecord) {
   const path = recording.storage_path.split("/").map((part: string) => encodeURIComponent(part)).join("/");
   const response = await supabaseRequest(`/storage/v1/object/${encodeURIComponent(recording.storage_bucket)}/${path}`);
@@ -366,7 +385,11 @@ export async function processRecording(recordingId: string) {
     if (!Number.isNaN(lockedAt) && Date.now() - lockedAt < 15 * 60 * 1000) return existing;
   }
   const attempts = (existing?.processing_attempts || 0) + 1;
-  await upsertAnalysis({ recording_id: recordingId, transcript_status: "processing", analysis_status: "processing", analysis_error: null, processing_attempts: attempts, next_attempt_at: null, locked_at: new Date().toISOString() });
+  const claimed = await claimAnalysis(recordingId, attempts);
+  if (!claimed) {
+    const current = await getExistingAnalysis(recordingId);
+    return current || existing;
+  }
   try {
     const tx = await transcribe(recording);
     const analysis = await analyzeTranscript(recording, tx.text);

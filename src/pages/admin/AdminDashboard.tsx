@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import { Activity, ArrowDownLeft, CheckCircle2, Clock3, Headphones, PhoneCall, PhoneMissed, Route } from "lucide-react";
+import { Activity, AlertTriangle, ArrowDownLeft, CheckCircle2, Clock3, Headphones, PhoneCall, PhoneMissed, RefreshCw, Route } from "lucide-react";
 import { DashboardLayout } from "../../components/DashboardLayout";
 import { callerInitials, callerLabel, cleanCallerName, fetchCalls, fetchRoutes, formatDuration, formatPhone, mergeHistoricalRows, type LiveCall, type LiveRoute } from "../../lib/telephony";
+import { fetchOperationsHealth, type OperationsHealth } from "../../lib/operations";
 
 function answered(call: LiveCall) {
   return (call.disposition ?? "").toUpperCase() === "ANSWERED";
@@ -21,6 +22,9 @@ function avatarTone(value: string | null | undefined) {
 export default function AdminDashboard() {
   const [calls, setCalls] = useState<LiveCall[]>([]);
   const [routes, setRoutes] = useState<LiveRoute[]>([]);
+  const [health, setHealth] = useState<OperationsHealth | null>(null);
+  const [healthLoading, setHealthLoading] = useState(true);
+  const [healthError, setHealthError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -39,6 +43,26 @@ export default function AdminDashboard() {
   }, []);
   useEffect(() => { void load(); }, [load]);
 
+  const loadHealth = useCallback(async () => {
+    setHealthLoading(true);
+    try {
+      setHealth(await fetchOperationsHealth());
+      setHealthError(null);
+    } catch (err) {
+      setHealthError(err instanceof Error ? err.message : "Unable to load system health");
+    } finally {
+      setHealthLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadHealth();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void loadHealth();
+    }, 60000);
+    return () => window.clearInterval(timer);
+  }, [loadHealth]);
+
   const answeredCalls = calls.filter(answered);
   const missedCalls = calls.length - answeredCalls.length;
   const talkTime = calls.reduce((sum, call) => sum + (call.billable_seconds ?? 0), 0);
@@ -53,7 +77,20 @@ export default function AdminDashboard() {
       <div className="rounded-2xl border border-slate-200 bg-white p-5 lg:col-span-2"><div className="flex items-center justify-between"><div><h3 className="text-sm font-semibold text-ink">Agent activity</h3><p className="mt-1 text-xs text-slate-400">Calls handled by each agent</p></div><a href="/admin/agents" className="text-xs font-semibold text-cobalt hover:underline">Manage</a></div><div className="mt-5 space-y-4">{agentCounts.map(({ agentName, calls: count }) => <div key={agentName}><div className="mb-1 flex justify-between text-sm"><span className="font-medium text-ink">{agentName}</span><span className="text-slate-400">{count}</span></div><div className="h-2 rounded-full bg-slate-100"><div className="h-2 rounded-full bg-cobalt" style={{ width: `${calls.length ? Math.max(8, (count / calls.length) * 100) : 0}%` }} /></div></div>)}{!loading && agentCounts.length === 0 && <p className="py-8 text-center text-sm text-slate-400">No agent activity yet.</p>}</div></div>
     </div>
     <div className="mt-6 rounded-2xl border border-slate-200 bg-white p-5"><div className="flex items-center gap-3"><span className="rounded-xl bg-emerald-50 p-2 text-emerald-600"><Activity size={16} /></span><div><h3 className="text-sm font-semibold text-ink">Routing health</h3><p className="mt-1 text-xs text-slate-400">{routes.filter((route) => route.enabled).length} active numbers are ready to receive calls</p></div><Route size={18} className="ml-auto text-slate-300" /></div></div>
+    <OperationsHealthCard health={health} loading={healthLoading} error={healthError} onRefresh={() => void loadHealth()} />
   </DashboardLayout>;
+}
+
+function OperationsHealthCard({ health, loading, error, onRefresh }: { health: OperationsHealth | null; loading: boolean; error: string | null; onRefresh: () => void }) {
+  const healthy = health?.healthy === true;
+  const analysisFailed = health?.analytics.failed ?? 0;
+  const recordingFailed = health?.recordings.failed ?? 0;
+  return <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><div className="flex items-start justify-between gap-4"><div className="flex items-start gap-3"><span className={`rounded-xl p-2 ${healthy ? "bg-emerald-50 text-emerald-600" : "bg-amber-50 text-amber-600"}`}>{healthy ? <Activity size={16} /> : <AlertTriangle size={16} />}</span><div><h3 className="text-sm font-semibold text-ink">Production data pipeline</h3><p className="mt-1 text-xs text-slate-400">Recording, analytics, and routing readiness</p></div></div><button onClick={onRefresh} disabled={loading} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-500 hover:bg-slate-50 disabled:opacity-50"><RefreshCw size={13} className={loading ? "animate-spin" : ""} /> Refresh</button></div>{error && <p className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-800">{error}</p>}{health && <><div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4"><HealthMetric label="Active agents" value={`${health.agents.active}/${health.agents.total}`} /><HealthMetric label="Route sync failures" value={health.routes.failed} tone={health.routes.failed ? "danger" : "default"} /><HealthMetric label="Recording queue" value={health.recordings.pending} tone={health.recordings.pending ? "warning" : "default"} /><HealthMetric label="Analytics queue" value={health.analytics.pending} tone={health.analytics.pending ? "warning" : "default"} /></div><div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-xs text-slate-500"><span>{recordingFailed} recording failure{recordingFailed === 1 ? "" : "s"}</span><span>{analysisFailed} analytics failure{analysisFailed === 1 ? "" : "s"}</span><span>Last call {health.freshness.last_call_at ? new Date(health.freshness.last_call_at).toLocaleString("en-IN") : "not available"}</span></div></>}</section>;
+}
+
+function HealthMetric({ label, value, tone = "default" }: { label: string; value: string | number; tone?: "default" | "warning" | "danger" }) {
+  const valueClass = tone === "danger" ? "text-red-600" : tone === "warning" ? "text-amber-600" : "text-ink";
+  return <div className="rounded-xl border border-slate-100 bg-slate-50/70 px-3 py-2.5"><p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">{label}</p><p className={`mt-1 text-lg font-semibold ${valueClass}`}>{value}</p></div>;
 }
 
 function RecentCall({ call }: { call: LiveCall }) {

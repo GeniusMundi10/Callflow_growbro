@@ -39,8 +39,11 @@ Optional:
 - `GET/POST /api/analytics/process-pending` for the protected minute-level retry worker. It processes a bounded batch concurrently and skips recordings already locked by another worker.
 - `GET /api/analytics/status/:recording_id`.
 - `GET /api/analytics/health`.
+- `GET /api/operations/health` — Admin-only sanitized production pipeline health.
 
 All processing endpoints require `X-CallingFlow-Secret`.
+
+The Admin operations health endpoint uses the signed-in Supabase Auth access token and does not expose service credentials or recording content.
 
 ## Supabase webhook
 

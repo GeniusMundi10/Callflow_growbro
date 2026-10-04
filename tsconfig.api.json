@@ -11,5 +11,5 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true
   },
-  "include": ["api/zoho/**/*.ts", "api/mobile/**/*.ts"]
+  "include": ["api/zoho/**/*.ts", "api/mobile/**/*.ts", "api/operations/**/*.ts"]
 }

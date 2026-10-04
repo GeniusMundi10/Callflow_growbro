@@ -94,6 +94,13 @@ export default function CallLogsPage({ agentOnly = false }: { agentOnly?: boolea
 
   useEffect(() => { void load(); }, [load]);
 
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void load();
+    }, 30000);
+    return () => window.clearInterval(timer);
+  }, [load]);
+
   const agents = useMemo(() => Array.from(new Set(calls.map((call) => call.agent_name).filter(Boolean))) as string[], [calls]);
   const filtered = useMemo(() => calls.filter((call) => {
     const haystack = [call.caller_number, call.client_name, call.caller_name, call.did_e164, call.source_name, call.agent_name].join(" ").toLowerCase();

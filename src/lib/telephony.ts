@@ -433,13 +433,14 @@ function recordingCall(recording: LiveRecording): LiveCall {
 }
 
 export async function fetchCalls(): Promise<LiveCall[]> {
-  const [cdrRows, recordingRows, clients, routes, history] = await Promise.all([
+  const [cdrRows, rawRecordings, clients, routes, history] = await Promise.all([
     supabaseFetch<LiveCdrRecord[]>("/rest/v1/telephony_cdr_records?select=*&order=started_at.desc.nullslast&limit=1000"),
-    fetchRecordings(),
+    supabaseFetch<LiveRecording[]>("/rest/v1/call_recordings?select=*&order=started_at.desc.nullslast,created_at.desc&limit=500"),
     fetchClients(),
     fetchRoutes(),
     fetchRouteHistory(),
   ]);
+  const recordingRows = rawRecordings.map((row) => enrichClient(enrichFilenameMetadata(row, routes, history), clients));
   const analyses = await fetchCallAnalyses(recordingRows.map((recording) => recording.id));
   const analysisByRecording = new Map(analyses.map((analysis) => [analysis.recording_id, analysis]));
   const primaryByCall = new Map<string, LiveCdrRecord>();

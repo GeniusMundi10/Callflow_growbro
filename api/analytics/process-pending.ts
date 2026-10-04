@@ -12,15 +12,11 @@ export default async function handler(req: any, res: any) {
   if (!authorized(req)) return res.status(401).json({ error: "Unauthorized" });
   try {
     const jobs = await getPendingRecordingIds(Number(req.query?.limit || 3));
-    const results: Array<{ recording_id: string; status: string }> = [];
-    for (const job of jobs) {
-      try {
-        const result = await processRecording(job.recording_id);
-        results.push({ recording_id: job.recording_id, status: result.analysis_status || "completed" });
-      } catch {
-        results.push({ recording_id: job.recording_id, status: "failed" });
-      }
-    }
+    const settled = await Promise.allSettled(jobs.map((job) => processRecording(job.recording_id)));
+    const results = settled.map((result, index) => ({
+      recording_id: jobs[index].recording_id,
+      status: result.status === "fulfilled" ? result.value.analysis_status || "completed" : "failed",
+    }));
     return res.status(200).json({ processed: results.length, results });
   } catch (error) {
     return res.status(500).json({ error: error instanceof Error ? error.message : "Pending analytics processing failed" });

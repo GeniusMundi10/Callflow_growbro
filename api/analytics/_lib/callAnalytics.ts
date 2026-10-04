@@ -361,6 +361,10 @@ export async function processRecording(recordingId: string) {
   const recording = await getRecording(recordingId);
   const existing = await getExistingAnalysis(recordingId);
   if (existing?.analysis_status === "completed" && existing?.transcript_status === "completed") return existing;
+  if (existing?.analysis_status === "processing") {
+    const lockedAt = existing.locked_at ? new Date(existing.locked_at).getTime() : NaN;
+    if (!Number.isNaN(lockedAt) && Date.now() - lockedAt < 15 * 60 * 1000) return existing;
+  }
   const attempts = (existing?.processing_attempts || 0) + 1;
   await upsertAnalysis({ recording_id: recordingId, transcript_status: "processing", analysis_status: "processing", analysis_error: null, processing_attempts: attempts, next_attempt_at: null, locked_at: new Date().toISOString() });
   try {

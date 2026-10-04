@@ -51,6 +51,13 @@ export default function RecordingsPage() {
 
   useEffect(() => { void load(); }, [load]);
 
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void load();
+    }, 30000);
+    return () => window.clearInterval(timer);
+  }, [load]);
+
   const filtered = useMemo(() => records.filter((record) => [record.caller_number, record.caller_name, record.client_name, record.called_did, record.source_name, record.filename].join(" ").toLowerCase().includes(query.toLowerCase())), [records, query]);
   const grouped = useMemo(() => {
     const groups = new Map<string, LiveRecording[]>();

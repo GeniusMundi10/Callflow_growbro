@@ -36,8 +36,11 @@ export function MobileCallSyncPanel({ onSynced }: { onSynced?: () => void }) {
       const lastSync = Number(localStorage.getItem("salesflow.mobile.lastSyncAt") ?? 0);
       const result = await syncMobileCalls((progress) => setMessage(progress), lastSync);
       localStorage.setItem("salesflow.mobile.lastSyncAt", String(Date.now()));
-      setMessage(`${result.imported} phone call${result.imported === 1 ? "" : "s"} synced · ${result.recordings} recording${result.recordings === 1 ? "" : "s"} uploaded.`);
-      onSynced?.();
+      setMessage(result.failed > 0
+        ? `${result.imported} call${result.imported === 1 ? "" : "s"} saved · ${result.recordings} recording${result.recordings === 1 ? "" : "s"} uploaded · ${result.failed} will retry.`
+        : `${result.imported} phone call${result.imported === 1 ? "" : "s"} synced · ${result.recordings} recording${result.recordings === 1 ? "" : "s"} uploaded.`);
+      if (result.imported > 0) onSynced?.();
+      if (result.errors.length > 0) setError(result.errors.slice(0, 3).join("\n"));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to sync phone calls automatically.");
     } finally {
@@ -111,10 +114,11 @@ export function MobileCallSyncPanel({ onSynced }: { onSynced?: () => void }) {
       <div className="mt-5 flex flex-wrap gap-2">
         {!permissionsReady && <button onClick={() => void requestAccess()} disabled={busy !== null} className="inline-flex items-center gap-2 rounded-xl bg-cobalt px-3.5 py-2.5 text-sm font-semibold text-white transition hover:bg-navy-800 disabled:opacity-50">{busy === "permissions" ? <Loader2 size={15} className="animate-spin" /> : <ShieldCheck size={15} />} Grant call access</button>}
         {permissionsReady && <button onClick={() => void chooseFolder()} disabled={busy !== null} className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-600 transition hover:border-cobalt/30 hover:text-cobalt disabled:opacity-50">{busy === "folder" ? <Loader2 size={15} className="animate-spin" /> : <FolderOpen size={15} />} {folderReady ? "Change recording folder" : "Choose recording folder"}</button>}
+        {configured && <button onClick={() => void runAutomaticSync()} disabled={busy !== null} className="inline-flex items-center gap-2 rounded-xl bg-cobalt px-3.5 py-2.5 text-sm font-semibold text-white transition hover:bg-navy-800 disabled:opacity-50">{busy === "sync" ? <Loader2 size={15} className="animate-spin" /> : <PhoneCall size={15} />} {busy === "sync" ? "Syncing…" : "Sync now / retry failed"}</button>}
       </div>
       {configured && <div className="mt-4 flex items-center gap-2 rounded-xl border border-emerald-100 bg-emerald-50/70 px-3.5 py-2.5 text-xs font-medium text-emerald-800"><CheckCircle2 size={15} /> {busy === "sync" ? "Syncing phone calls automatically…" : "Automatic sync is active"}</div>}
       {message && <p className="mt-3 text-xs font-medium text-emerald-700">{message}</p>}
-      {error && <p className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs leading-5 text-red-700">{error}</p>}
+      {error && <p className="mt-3 whitespace-pre-line rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs leading-5 text-amber-800">Some items could not upload yet. They remain queued and will retry automatically.{"\n"}{error}</p>}
       <p className="mt-4 text-[11px] leading-5 text-slate-400">After setup, sync runs automatically when the app opens and every five minutes while it is open. New calls and matching recordings are deduplicated, linked to the same call log, and sent through the existing analytics process.</p>
     </section>
   );

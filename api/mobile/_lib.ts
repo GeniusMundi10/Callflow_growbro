@@ -86,6 +86,27 @@ export async function supabaseJson<T>(path: string, init: RequestInit = {}) {
   return requestJson<T>(path, init);
 }
 
+export async function createSignedUploadUrl(bucket: string, storagePath: string) {
+  const { url, key } = config();
+  const encodedPath = storagePath.split("/").map(encodeURIComponent).join("/");
+  const response = await fetch(`${url}/storage/v1/object/upload/sign/${encodeURIComponent(bucket)}/${encodedPath}`, {
+    method: "POST",
+    headers: {
+      apikey: key,
+      Authorization: `Bearer ${key}`,
+      "Content-Type": "application/json",
+      "x-upsert": "true",
+    },
+    body: JSON.stringify({}),
+  });
+  const body = await response.json().catch(() => null);
+  if (!response.ok || typeof body?.url !== "string") {
+    throw new Error(typeof body?.message === "string" ? body.message : "Unable to prepare the recording upload.");
+  }
+  const signedUrl = new URL(body.url, `${url}/storage/v1`).toString();
+  return { signed_url: signedUrl, storage_path: storagePath };
+}
+
 export async function patchRecording(recordKey: string, patch: Record<string, unknown>) {
   return requestJson(`/rest/v1/call_recordings?linked_id=eq.${encodeURIComponent(recordKey)}`, {
     method: "PATCH",

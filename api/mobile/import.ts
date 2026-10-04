@@ -1,4 +1,4 @@
-import { authenticatedAgent, config, mobileRecordKey, mobileStoragePath, parseJsonBody, setCors, stableUuid, supabaseJson } from "./_lib.js";
+import { authenticatedAgent, config, mobileRecordKey, mobileStoragePath, parseJsonBody, safeFilename, setCors, stableUuid, supabaseJson } from "./_lib.js";
 
 function isoFromMillis(value: unknown) {
   const millis = Number(value);
@@ -40,6 +40,10 @@ export default async function handler(req: any, res: any) {
     const endedAt = new Date(new Date(startedAt).getTime() + durationSeconds * 1000).toISOString();
     const answered = answeredFor({ direction, call_type: body.call_type, duration_seconds: durationSeconds });
     const disposition = answered ? "ANSWERED" : "NO ANSWER";
+    const existingRecordings = await supabaseJson<Array<{ upload_status?: string }>>(`/rest/v1/call_recordings?linked_id=eq.${encodeURIComponent(recordKey)}&select=upload_status&limit=1`);
+    if (existingRecordings[0]?.upload_status === "uploaded") {
+      return res.status(200).json({ ok: true, record_key: recordKey, recording: "uploaded" });
+    }
     const cdr = {
       record_key: recordKey,
       started_at: startedAt,
@@ -77,7 +81,7 @@ export default async function handler(req: any, res: any) {
       body: JSON.stringify(cdr),
     });
 
-    const filename = String(body.recording?.filename ?? `mobile_${externalId}.m4a`).slice(0, 150);
+    const filename = safeFilename(String(body.recording?.filename ?? `mobile_${externalId}.m4a`));
     const base64 = typeof body.recording?.base64 === "string" ? body.recording.base64 : null;
     const contentType = typeof body.recording?.content_type === "string" ? body.recording.content_type : "audio/mp4";
     if (!base64) return res.status(200).json({ ok: true, record_key: recordKey, recording: "not_provided" });
@@ -137,6 +141,11 @@ export default async function handler(req: any, res: any) {
       method: "PATCH",
       headers: { Prefer: "return=minimal" },
       body: JSON.stringify({ upload_status: "uploaded", uploaded_at: new Date().toISOString(), updated_at: new Date().toISOString() }),
+    });
+    await supabaseJson(`/rest/v1/telephony_cdr_records?record_key=eq.${encodeURIComponent(recordKey)}`, {
+      method: "PATCH",
+      headers: { Prefer: "return=minimal" },
+      body: JSON.stringify({ recording_file: filename }),
     });
     return res.status(200).json({ ok: true, record_key: recordKey, recording: "uploaded" });
   } catch (error) {

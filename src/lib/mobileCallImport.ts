@@ -70,16 +70,17 @@ export async function chooseMobileRecordingFolder() {
   return mobileCallSync.pickRecordingFolder();
 }
 
-export async function syncMobileCalls(onProgress?: (message: string) => void) {
+export async function syncMobileCalls(onProgress?: (message: string) => void, sinceMs = 0) {
   if (!isMobileCallSyncAvailable()) throw new Error("Mobile sync is available in the Android app only.");
   const [{ calls }, { files }] = await Promise.all([mobileCallSync.getCallLog({ limit: 500 }), mobileCallSync.listRecordingFiles({ limit: 500 })]);
+  const candidateCalls = sinceMs > 0 ? calls.filter((call) => call.started_at_ms >= sinceMs - MATCH_WINDOW_MS) : calls;
   const used = new Set<string>();
   let imported = 0;
   let recordings = 0;
-  for (const call of calls) {
+  for (const call of candidateCalls) {
     const recording = call.call_type === "answered" ? chooseRecording(call, files, used) : null;
     if (recording) used.add(recording.uri);
-    onProgress?.(`Syncing ${imported + 1} of ${calls.length}`);
+    onProgress?.(`Syncing ${imported + 1} of ${candidateCalls.length}`);
     const result = await importCall(call, recording);
     imported += 1;
     if (result.recording === "uploaded") recordings += 1;

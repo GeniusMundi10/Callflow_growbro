@@ -28,12 +28,12 @@ export function MobileCallSyncPanel({ onSynced }: { onSynced?: () => void }) {
   useEffect(() => {
     if (!status?.callLogGranted || !status.recordingFolderSelected || autoSyncStarted.current) return;
     const lastSync = Number(localStorage.getItem("salesflow.mobile.lastSyncAt") ?? 0);
-    if (Date.now() - lastSync < 30 * 60 * 1000) return;
+    if (Date.now() - lastSync < 5 * 60 * 1000) return;
     autoSyncStarted.current = true;
     setBusy("sync");
     setError(null);
     setMessage("Checking your phone calls for new records…");
-    void syncMobileCalls((progress) => setMessage(progress))
+    void syncMobileCalls((progress) => setMessage(progress), lastSync)
       .then((result) => {
         localStorage.setItem("salesflow.mobile.lastSyncAt", String(Date.now()));
         setMessage(`${result.imported} phone call${result.imported === 1 ? "" : "s"} synced · ${result.recordings} recording${result.recordings === 1 ? "" : "s"} uploaded.`);
@@ -80,7 +80,9 @@ export function MobileCallSyncPanel({ onSynced }: { onSynced?: () => void }) {
     setError(null);
     setMessage(null);
     try {
-      const result = await syncMobileCalls((progress) => setMessage(progress));
+      const lastSync = Number(localStorage.getItem("salesflow.mobile.lastSyncAt") ?? 0);
+      const result = await syncMobileCalls((progress) => setMessage(progress), lastSync);
+      localStorage.setItem("salesflow.mobile.lastSyncAt", String(Date.now()));
       setMessage(`${result.imported} phone call${result.imported === 1 ? "" : "s"} synced · ${result.recordings} recording${result.recordings === 1 ? "" : "s"} uploaded.`);
       onSynced?.();
     } catch (err) {

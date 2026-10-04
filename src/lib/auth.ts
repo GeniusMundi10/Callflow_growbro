@@ -6,6 +6,7 @@ import { AVATAR_COLORS } from "../data/mockData";
 const SUPABASE_URL = ((import.meta.env.VITE_SUPABASE_URL as string | undefined) ?? "https://zdhhylubcwfycviccwdh.supabase.co").replace(/\/$/, "");
 const SUPABASE_KEY = (import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined) ?? "sb_publishable_cscXIe_uZzpQfGrnwlaiDg_tKcrVLiw";
 const AUTH_STORAGE_KEY = "calldesk.auth.v1";
+const USER_STORAGE_KEY = "calldesk.user.v1";
 const ADMIN_EMAIL = "priya.nair@eltcorporate.com";
 
 type SupabaseUser = {
@@ -24,6 +25,8 @@ type SupabaseSession = {
 
 type StoredSession = SupabaseSession & { expires_at: number };
 
+type AuthFailure = Error & { status?: number; transient?: boolean };
+
 function authHeaders(accessToken?: string) {
   return {
     apikey: SUPABASE_KEY,
@@ -33,14 +36,19 @@ function authHeaders(accessToken?: string) {
 }
 
 async function authRequest<T>(path: string, init: RequestInit = {}, accessToken?: string): Promise<T> {
-  const response = await fetch(`${SUPABASE_URL}/auth/v1${path}`, {
-    ...init,
-    headers: { ...authHeaders(accessToken), ...(init.headers ?? {}) },
-  });
+  let response: Response;
+  try {
+    response = await fetch(`${SUPABASE_URL}/auth/v1${path}`, {
+      ...init,
+      headers: { ...authHeaders(accessToken), ...(init.headers ?? {}) },
+    });
+  } catch (cause) {
+    throw Object.assign(new Error("Authentication service is temporarily unreachable."), { transient: true, cause });
+  }
   const body = await response.json().catch(() => ({}));
   if (!response.ok) {
     const message = typeof body?.msg === "string" ? body.msg : typeof body?.message === "string" ? body.message : "Unable to complete authentication.";
-    throw new Error(message);
+    throw Object.assign(new Error(message), { status: response.status });
   }
   return body as T;
 }
@@ -64,8 +72,23 @@ function readStoredSession(): StoredSession | null {
   }
 }
 
+function saveUser(user: User) {
+  localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(user));
+  return user;
+}
+
+function readStoredUser(): User | null {
+  try {
+    const raw = localStorage.getItem(USER_STORAGE_KEY);
+    return raw ? JSON.parse(raw) as User : null;
+  } catch {
+    return null;
+  }
+}
+
 function clearStoredSession() {
   localStorage.removeItem(AUTH_STORAGE_KEY);
+  localStorage.removeItem(USER_STORAGE_KEY);
 }
 
 function avatarColorFor(name: string) {
@@ -91,8 +114,8 @@ async function resolveCallingFlowUser(authUser: SupabaseUser): Promise<User> {
   let agents: LiveAgent[];
   try {
     agents = await fetchAgents();
-  } catch {
-    throw new Error("Unable to verify this CallingFlow account right now. Please try again.");
+  } catch (cause) {
+    throw Object.assign(new Error("Unable to verify this CallingFlow account right now. Please try again."), { transient: true, cause });
   }
   const agent = agents.find((candidate) => candidate.email?.trim().toLowerCase() === email);
   if (!agent) throw new Error("This email is not enabled for CallingFlow.");
@@ -115,6 +138,7 @@ export async function signInWithPassword(email: string, password: string) {
     body: JSON.stringify({ email: email.trim().toLowerCase(), password }),
   });
   const user = await resolveCallingFlowUser(session.user);
+  saveUser(user);
   return { session: saveSession(session), user };
 }
 
@@ -124,22 +148,27 @@ async function refreshSession(stored: StoredSession) {
     body: JSON.stringify({ refresh_token: stored.refresh_token }),
   });
   const user = await resolveCallingFlowUser(session.user);
+  saveUser(user);
   return { session: saveSession(session), user };
 }
 
 export async function restoreSession() {
   const stored = readStoredSession();
   if (!stored) return null;
+  const cachedUser = readStoredUser();
   try {
     const now = Math.floor(Date.now() / 1000);
     if (stored.expires_at <= now + 30) return await refreshSession(stored);
     const authUser = await authRequest<SupabaseUser>("/user", {}, stored.access_token);
     const user = await resolveCallingFlowUser(authUser);
+    saveUser(user);
     return { session: stored, user };
-  } catch {
+  } catch (error) {
+    if ((error as AuthFailure).transient && cachedUser) return { session: stored, user: cachedUser };
     try {
       return await refreshSession(stored);
-    } catch {
+    } catch (refreshError) {
+      if ((refreshError as AuthFailure).transient && cachedUser) return { session: stored, user: cachedUser };
       clearStoredSession();
       return null;
     }

@@ -45,3 +45,5 @@ The shared Admin and Sales Agent call-intelligence panel now contains:
 - Existing **Call details**, **Transcript**, and **Summary** tabs.
 
 All new fields are telephony-only columns on `public.telephony_call_analyses`; CRM tables are not modified.
+
+Completed historical transcripts that do not yet have `metric_evaluations` are picked up by the existing protected analytics worker. They are re-analyzed from the stored transcript, not re-transcribed, and new recordings receive the scoring in the same analysis pass.

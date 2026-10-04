@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CheckCircle2, ChevronDown, ChevronUp, Headphones, Loader2, RefreshCw, Search } from "lucide-react";
 import { useAuth } from "../../context/AuthContext";
 import { DashboardLayout } from "../../components/DashboardLayout";
-import { callerInitials, callerLabel, cleanCallerName, createSignedRecordingUrl, fetchRecordings, formatDuration, formatPhone, type LiveRecording } from "../../lib/telephony";
+import { callerInitials, callerLabel, cleanCallerName, createSignedRecordingUrl, fetchRecordings, formatDuration, formatPhone, mergeHistoricalRows, type LiveRecording } from "../../lib/telephony";
 
 function dayLabel(value: string | null) {
   if (!value) return "Earlier";
@@ -31,21 +31,31 @@ export default function RecordingsPage() {
   const [records, setRecords] = useState<LiveRecording[]>([]);
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
   const [urls, setUrls] = useState<Record<string, string>>({});
   const [loadingId, setLoadingId] = useState<string | null>(null);
+  const refreshInFlight = useRef(false);
+  const hasLoaded = useRef(false);
 
   const load = useCallback(async () => {
     if (!user) return;
-    setLoading(true);
+    if (refreshInFlight.current) return;
+    refreshInFlight.current = true;
+    setRefreshing(true);
+    if (!hasLoaded.current) setLoading(true);
     setError(null);
     try {
-      setRecords((await fetchRecordings()).filter((record) => record.agent_name === user.name && record.upload_status === "uploaded"));
+      const nextRecords = (await fetchRecordings()).filter((record) => record.agent_name === user.name && record.upload_status === "uploaded");
+      setRecords((current) => mergeHistoricalRows(current, nextRecords));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to load your recordings");
     } finally {
+      hasLoaded.current = true;
       setLoading(false);
+      setRefreshing(false);
+      refreshInFlight.current = false;
     }
   }, [user]);
 
@@ -89,7 +99,7 @@ export default function RecordingsPage() {
   };
 
   return <DashboardLayout title="My recordings">
-    <div className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between"><div><p className="text-sm text-slate-500">Your answered-call recordings in one place.</p><p className="mt-1 text-xs text-slate-400">Caller, route, talk time, and playback.</p></div><button onClick={() => void load()} className="mt-3 inline-flex w-fit items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-medium text-slate-600 transition hover:bg-slate-50 sm:mt-0"><RefreshCw size={15} className={loading ? "animate-spin" : ""} /> Refresh</button></div>
+    <div className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between"><div><p className="text-sm text-slate-500">Your answered-call recordings in one place.</p><p className="mt-1 text-xs text-slate-400">Caller, route, talk time, and playback.</p></div><button onClick={() => void load()} className="mt-3 inline-flex w-fit items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-medium text-slate-600 transition hover:bg-slate-50 sm:mt-0"><RefreshCw size={15} className={refreshing ? "animate-spin" : ""} /> Refresh</button></div>
     <div className="mt-5 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4"><div className="relative"><Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search caller, website number or source" className="w-full rounded-xl border border-slate-200 bg-slate-50/70 py-2.5 pl-9 pr-3 text-sm outline-none transition focus:border-cobalt focus:bg-white focus:ring-2 focus:ring-cobalt/10" /></div></div>
     {error && <div className="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}
     <div className="mt-5 flex items-center justify-between"><p className="text-sm font-medium text-slate-600">{filtered.length} {filtered.length === 1 ? "recording" : "recordings"}</p><p className="hidden text-xs text-slate-400 sm:block">Answered calls only</p></div>

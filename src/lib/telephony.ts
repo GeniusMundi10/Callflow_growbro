@@ -63,6 +63,20 @@ export interface LiveCall extends LiveCdrRecord {
   analysis?: TelephonyCallAnalysis | null;
 }
 
+/**
+ * Merge a fresh server snapshot into the rows already rendered on screen.
+ * New rows are added at the front, existing rows are updated in place, and
+ * rows missing from a bounded/transient snapshot are intentionally retained.
+ * This keeps historical cards and their audio elements mounted during refresh.
+ */
+export function mergeHistoricalRows<T extends { id: string }>(current: T[], incoming: T[]) {
+  const incomingById = new Map(incoming.map((row) => [row.id, row]));
+  const existingIds = new Set(current.map((row) => row.id));
+  const updatedCurrent = current.map((row) => incomingById.get(row.id) ?? row);
+  const newRows = incoming.filter((row) => !existingIds.has(row.id));
+  return [...newRows, ...updatedCurrent];
+}
+
 export interface TelephonyCallAnalysis {
   id: string;
   recording_id: string;

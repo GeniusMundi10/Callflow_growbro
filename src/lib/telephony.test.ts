@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolveOutboundAgentIdentity } from "./telephony";
+import { mergeHistoricalRows, resolveOutboundAgentIdentity } from "./telephony";
 
 const routes = [
   {
@@ -110,5 +110,22 @@ describe("resolveOutboundAgentIdentity", () => {
         web_username: "ETL_Corb_7",
       },
     ])).toMatchObject({ agent_name: "Abhishek Verma", agent_number: "9218182015" });
+  });
+});
+
+describe("mergeHistoricalRows", () => {
+  it("adds new rows while retaining historical rows missing from a bounded refresh", () => {
+    expect(mergeHistoricalRows([{ id: "old" }, { id: "older" }], [{ id: "new" }, { id: "old" }])).toEqual([
+      { id: "new" },
+      { id: "old" },
+      { id: "older" },
+    ]);
+  });
+
+  it("updates an existing row in place without changing its list position", () => {
+    expect(mergeHistoricalRows([{ id: "first", value: 1 }, { id: "second", value: 2 }], [{ id: "second", value: 3 }])).toEqual([
+      { id: "first", value: 1 },
+      { id: "second", value: 3 },
+    ]);
   });
 });

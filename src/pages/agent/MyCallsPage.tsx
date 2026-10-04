@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Check, ChevronDown, ChevronUp, Headphones, Loader2, RefreshCw, Search } from "lucide-react";
 import { useAuth } from "../../context/AuthContext";
 import { DashboardLayout } from "../../components/DashboardLayout";
-import { createSignedRecordingUrl, fetchRecordings, formatDuration, formatPhone, readWavDuration, type LiveRecording } from "../../lib/telephony";
+import { createSignedRecordingUrl, fetchRecordings, formatDuration, formatPhone, mergeHistoricalRows, readWavDuration, type LiveRecording } from "../../lib/telephony";
 
 export default function MyCallsPage() {
   const { user } = useAuth();
@@ -18,7 +18,10 @@ export default function MyCallsPage() {
   const load = useCallback(async () => {
     if (!user) return;
     setLoading(true); setError(null);
-    try { setRecords((await fetchRecordings()).filter((record) => record.agent_name === user.name)); }
+    try {
+      const nextRecords = (await fetchRecordings()).filter((record) => record.agent_name === user.name);
+      setRecords((current) => mergeHistoricalRows(current, nextRecords));
+    }
     catch (err) { setError(err instanceof Error ? err.message : "Unable to load your calls"); }
     finally { setLoading(false); }
   }, [user]);

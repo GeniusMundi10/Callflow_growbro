@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Activity, ArrowDownLeft, CheckCircle2, Clock3, Headphones, PhoneCall, PhoneMissed, Route } from "lucide-react";
 import { DashboardLayout } from "../../components/DashboardLayout";
-import { callerInitials, callerLabel, cleanCallerName, fetchCalls, fetchRoutes, formatDuration, formatPhone, type LiveCall, type LiveRoute } from "../../lib/telephony";
+import { callerInitials, callerLabel, cleanCallerName, fetchCalls, fetchRoutes, formatDuration, formatPhone, mergeHistoricalRows, type LiveCall, type LiveRoute } from "../../lib/telephony";
 
 function answered(call: LiveCall) {
   return (call.disposition ?? "").toUpperCase() === "ANSWERED";
@@ -29,7 +29,7 @@ export default function AdminDashboard() {
     setError(null);
     try {
       const [callRows, routeRows] = await Promise.all([fetchCalls(), fetchRoutes()]);
-      setCalls(callRows);
+      setCalls((current) => mergeHistoricalRows(current, callRows));
       setRoutes(routeRows);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to load the operations overview");

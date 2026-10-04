@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -27,6 +27,7 @@ import {
   fetchCalls,
   formatDuration,
   formatPhone,
+  mergeHistoricalRows,
   type LiveCall,
 } from "../../lib/telephony";
 
@@ -63,6 +64,7 @@ export default function CallLogsPage({ agentOnly = false }: { agentOnly?: boolea
   const [agent, setAgent] = useState("all");
   const [status, setStatus] = useState("all");
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [audioUrls, setAudioUrls] = useState<Record<string, string>>({});
@@ -70,17 +72,22 @@ export default function CallLogsPage({ agentOnly = false }: { agentOnly?: boolea
   const [analysisId, setAnalysisId] = useState<string | null>(null);
   const [zohoByKey, setZohoByKey] = useState<Record<string, ZohoCallSync>>({});
   const [zohoId, setZohoId] = useState<string | null>(null);
+  const refreshInFlight = useRef(false);
+  const hasLoaded = useRef(false);
 
   const load = useCallback(async () => {
-    setLoading(true);
+    if (refreshInFlight.current) return;
+    refreshInFlight.current = true;
+    setRefreshing(true);
+    if (!hasLoaded.current) setLoading(true);
     setError(null);
     try {
       const allCalls = await fetchCalls();
       const visible = agentOnly && user ? allCalls.filter((call) => call.agent_name === user.name) : allCalls;
-      setCalls(visible);
+      setCalls((current) => mergeHistoricalRows(current, visible));
       try {
         const syncs = await fetchZohoCallsByKeys(visible.map(zohoKey).filter((key): key is string => Boolean(key)));
-        setZohoByKey(Object.fromEntries(syncs.map((sync) => [sync.call_key, sync])));
+        setZohoByKey((current) => ({ ...current, ...Object.fromEntries(syncs.map((sync) => [sync.call_key, sync])) }));
       } catch {
         // The Zoho integration is optional; call logs still load without it.
         setZohoByKey({});
@@ -88,7 +95,10 @@ export default function CallLogsPage({ agentOnly = false }: { agentOnly?: boolea
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to load call history");
     } finally {
+      hasLoaded.current = true;
       setLoading(false);
+      setRefreshing(false);
+      refreshInFlight.current = false;
     }
   }, [agentOnly, user]);
 
@@ -147,7 +157,7 @@ export default function CallLogsPage({ agentOnly = false }: { agentOnly?: boolea
     <DashboardLayout title="Call logs">
       <div className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
         <div><p className="text-sm text-slate-500">A focused view of every customer call.</p><p className="mt-1 text-xs text-slate-400">Caller identity, route, outcome, and recording in one place.</p></div>
-        <button onClick={() => void load()} className="mt-3 inline-flex w-fit items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-medium text-slate-600 transition hover:bg-slate-50 sm:mt-0"><RefreshCw size={15} className={loading ? "animate-spin" : ""} /> Refresh</button>
+        <button onClick={() => void load()} className="mt-3 inline-flex w-fit items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-medium text-slate-600 transition hover:bg-slate-50 sm:mt-0"><RefreshCw size={15} className={refreshing ? "animate-spin" : ""} /> Refresh</button>
       </div>
 
       <div className="mt-5 grid grid-cols-2 gap-3 lg:grid-cols-5"><SummaryCard label="All calls" value={calls.length} icon={<PhoneCall size={17} />} /><SummaryCard label="Answered" value={answeredCount} icon={<CheckCircle2 size={17} />} tone="green" /><SummaryCard label="Missed" value={missedCount} icon={<PhoneMissed size={17} />} tone="red" /><SummaryCard label="Talk time" value={formatDuration(totalTalkTime)} icon={<Clock3 size={17} />} /><SummaryCard label="Analyzed" value={analyzedCount} icon={<Sparkles size={17} />} tone="violet" /></div>

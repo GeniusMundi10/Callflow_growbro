@@ -24,7 +24,143 @@ export type CallAnalysis = {
   competitorMentions: string[] | null;
   complianceOrRiskFlags: string[] | null;
   callQualityScore: number | null;
+  buyingUrgency: "within_15_days" | "within_1_month" | "after_1_month" | "unknown";
+  potentialRevenueBand: "above_2_5_lakhs" | "50k_to_2_5_lakhs" | "less_than_50k" | "unknown";
+  metricEvaluations: MetricEvaluation[];
+  coachingSummary: string | null;
+  improvementAreas: string[] | null;
+  recommendedActionables: Array<"quotation" | "send_information" | "demand_information" | "meeting" | "callback"> | null;
 };
+
+export type MetricStatus = "hit" | "missed" | "not_applicable" | "negative";
+
+export type MetricEvaluation = {
+  metricId: string;
+  triggerPresent: boolean | null;
+  status: MetricStatus;
+  evidence: string | null;
+  reasoning: string | null;
+  confidence: number;
+};
+
+type EfficacyMetricConfig = {
+  id: string;
+  label: string;
+  prefix: string;
+  type: "trigger" | "behavioral";
+  mandatory: boolean;
+};
+
+export const EFFICACY_METRICS: EfficacyMetricConfig[] = [
+  { id: "knowledge_impartation", label: "Knowledge impartation", prefix: "KI", type: "trigger", mandatory: true },
+  { id: "price_justification", label: "Price justification handling", prefix: "PJ", type: "trigger", mandatory: false },
+  { id: "negotiations", label: "Negotiations", prefix: "NEG", type: "trigger", mandatory: false },
+  { id: "existing_client_references", label: "Existing client references", prefix: "ECR", type: "trigger", mandatory: false },
+  { id: "similar_products_served", label: "Similar products served", prefix: "SPS", type: "trigger", mandatory: false },
+  { id: "similar_state_city_served", label: "Similar state/city served", prefix: "SSS", type: "trigger", mandatory: false },
+  { id: "similar_industry_served", label: "Similar industry served", prefix: "SIS", type: "trigger", mandatory: false },
+  { id: "upselling", label: "Relevant upselling", prefix: "UP", type: "trigger", mandatory: true },
+  { id: "case_studies", label: "Relevant achievements/case studies", prefix: "CS", type: "trigger", mandatory: false },
+  { id: "subtle_fear_expansion", label: "Subtle expansion of fear", prefix: "SEF", type: "trigger", mandatory: false },
+  { id: "legal_padded_benefits", label: "Legal padded benefits", prefix: "LPB", type: "trigger", mandatory: false },
+  { id: "language_matching", label: "Language matching", prefix: "LM", type: "behavioral", mandatory: false },
+  { id: "confidence_inducement", label: "Confidence inducement", prefix: "CI", type: "behavioral", mandatory: false },
+  { id: "dead_air_senior_help", label: "Dead air and senior help", prefix: "DASH", type: "behavioral", mandatory: false },
+  { id: "documentation_assurance", label: "Documentation assurance", prefix: "DA", type: "behavioral", mandatory: false },
+  { id: "impatient_tone", label: "Impatient or rude tone", prefix: "IT", type: "behavioral", mandatory: false },
+];
+
+export type ComputedEfficacy = {
+  evaluations: Array<MetricEvaluation & { label: string; prefix: string; mandatory: boolean; weight: number }>;
+  rawScore: number;
+  maxPossible: number;
+  compositeScore: number;
+  mandatorySubscore: number;
+  optionalSubscore: number;
+  penaltyApplied: number;
+  passedGate: boolean;
+  mandatoryAllHit: boolean;
+  optionalHitRate: number;
+  negativeFlagCount: number;
+  gateReasoning: string;
+  efficacyStatus: "excellent" | "strong" | "needs_coaching" | "critical";
+};
+
+export function computeLeadScore(buyingUrgency: CallAnalysis["buyingUrgency"], potentialRevenueBand: CallAnalysis["potentialRevenueBand"]) {
+  const matrix: Record<string, Record<string, { temperature: "hot" | "warm" | "cold"; score: number }>> = {
+    within_15_days: {
+      above_2_5_lakhs: { temperature: "hot", score: 100 },
+      "50k_to_2_5_lakhs": { temperature: "hot", score: 85 },
+      less_than_50k: { temperature: "hot", score: 70 },
+    },
+    within_1_month: {
+      above_2_5_lakhs: { temperature: "hot", score: 85 },
+      "50k_to_2_5_lakhs": { temperature: "warm", score: 65 },
+      less_than_50k: { temperature: "warm", score: 50 },
+    },
+    after_1_month: {
+      above_2_5_lakhs: { temperature: "warm", score: 65 },
+      "50k_to_2_5_lakhs": { temperature: "cold", score: 40 },
+      less_than_50k: { temperature: "cold", score: 25 },
+    },
+  };
+  const selected = matrix[buyingUrgency]?.[potentialRevenueBand];
+  if (!selected) return { temperature: "unknown" as const, score: 0, reason: "Buying urgency or potential revenue was not detected." };
+  return { ...selected, reason: `${buyingUrgency.replaceAll("_", " ")} and ${potentialRevenueBand.replaceAll("_", " ")}.` };
+}
+
+export function computeEfficacy(evaluations: MetricEvaluation[]): ComputedEfficacy {
+  const byId = new Map(evaluations.map((evaluation) => [evaluation.metricId, evaluation]));
+  const normalized = EFFICACY_METRICS.map((metric) => {
+    const evaluation = byId.get(metric.id) ?? { metricId: metric.id, triggerPresent: null, status: metric.type === "behavioral" ? "hit" : "not_applicable", evidence: null, reasoning: "No evidence was returned.", confidence: 0 };
+    return { ...evaluation, label: metric.label, prefix: metric.prefix, mandatory: metric.mandatory, weight: metric.mandatory ? 3 : 1 };
+  });
+  let rawScore = 0;
+  let maxPossible = 0;
+  let mandatoryHit = 0;
+  let mandatoryApplicable = 0;
+  let optionalHit = 0;
+  let optionalApplicable = 0;
+  let optionalHitOrMiss = 0;
+  let penaltyApplied = 0;
+  let negativeFlagCount = 0;
+  for (const metric of normalized) {
+    if (metric.status === "not_applicable") continue;
+    maxPossible += metric.weight;
+    if (metric.status === "hit") {
+      rawScore += metric.weight;
+      if (metric.mandatory) mandatoryHit += 1;
+      else {
+        optionalHit += 1;
+        optionalApplicable += 1;
+      }
+      if (!metric.mandatory) optionalHitOrMiss += 1;
+    } else if (metric.status === "negative") {
+      rawScore -= metric.weight * 2;
+      penaltyApplied += metric.weight * 2;
+      negativeFlagCount += 1;
+      if (metric.mandatory) mandatoryApplicable += 1;
+      else optionalApplicable += 1;
+    } else if (metric.status === "missed") {
+      if (metric.mandatory) mandatoryApplicable += 1;
+      else optionalApplicable += 1;
+      if (!metric.mandatory) optionalHitOrMiss += 1;
+    }
+    if (metric.mandatory && metric.status === "hit") mandatoryApplicable += 1;
+  }
+  const compositeScore = maxPossible ? Math.max(0, (rawScore / maxPossible) * 100) : 0;
+  const mandatorySubscore = mandatoryApplicable ? (mandatoryHit / mandatoryApplicable) * 100 : 100;
+  const optionalSubscore = optionalApplicable ? (optionalHit / optionalApplicable) * 100 : 100;
+  const optionalHitRate = optionalHitOrMiss ? optionalHit / optionalHitOrMiss : 1;
+  const mandatoryAllHit = normalized.filter((metric) => metric.mandatory).every((metric) => metric.status !== "missed");
+  const passedGate = mandatoryAllHit && negativeFlagCount === 0 && optionalHitRate >= 0.5;
+  const reasons: string[] = [];
+  if (!mandatoryAllHit) reasons.push("one or more mandatory metrics were missed");
+  if (negativeFlagCount) reasons.push(`${negativeFlagCount} negative behavior flag${negativeFlagCount === 1 ? "" : "s"}`);
+  if (optionalHitRate < 0.5) reasons.push("optional hit rate is below 50%");
+  const efficacyStatus = compositeScore >= 85 ? "excellent" : compositeScore >= 70 ? "strong" : compositeScore >= 50 ? "needs_coaching" : "critical";
+  return { evaluations: normalized, rawScore, maxPossible, compositeScore: Math.round(compositeScore * 10) / 10, mandatorySubscore: Math.round(mandatorySubscore * 10) / 10, optionalSubscore: Math.round(optionalSubscore * 10) / 10, penaltyApplied, passedGate, mandatoryAllHit, optionalHitRate: Math.round(optionalHitRate * 1000) / 1000, negativeFlagCount, gateReasoning: passedGate ? "Passed: mandatory metrics were handled, no negative flags were detected, and optional performance met the threshold." : `Failed gate: ${reasons.join("; ") || "insufficient applicable evidence"}.`, efficacyStatus };
+}
 
 function config() {
   const supabaseUrl = process.env.CALLINGFLOW_SUPABASE_URL || process.env.SUPABASE_URL;
@@ -114,6 +250,17 @@ async function claimAnalysis(recordingId: string, attempts: number) {
       locked_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
     }),
+  });
+  const rows = await response.json() as AnyRecord[];
+  return rows[0] || null;
+}
+
+async function claimScoringBackfill(recordingId: string, attempts: number) {
+  const { serviceKey } = config();
+  const response = await supabaseRequest(`/rest/v1/${ANALYSIS_TABLE}?recording_id=eq.${encodeURIComponent(recordingId)}&analysis_status=eq.completed&transcript_status=eq.completed&metric_evaluations=is.null&locked_at=is.null`, {
+    method: "PATCH",
+    headers: { ...supabaseHeaders(serviceKey, true), Prefer: "return=representation" },
+    body: JSON.stringify({ analysis_status: "processing", analysis_error: null, processing_attempts: attempts, locked_at: new Date().toISOString(), updated_at: new Date().toISOString() }),
   });
   const rows = await response.json() as AnyRecord[];
   return rows[0] || null;
@@ -345,8 +492,29 @@ const ANALYSIS_SCHEMA = {
         competitorMentions: { type: ["array", "null"], items: { type: "string" } },
         complianceOrRiskFlags: { type: ["array", "null"], items: { type: "string" } },
         callQualityScore: { type: ["integer", "null"], minimum: 0, maximum: 100 },
+        buyingUrgency: { type: "string", enum: ["within_15_days", "within_1_month", "after_1_month", "unknown"] },
+        potentialRevenueBand: { type: "string", enum: ["above_2_5_lakhs", "50k_to_2_5_lakhs", "less_than_50k", "unknown"] },
+        metricEvaluations: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              metricId: { type: "string", enum: EFFICACY_METRICS.map((metric) => metric.id) },
+              triggerPresent: { type: ["boolean", "null"] },
+              status: { type: "string", enum: ["hit", "missed", "not_applicable", "negative"] },
+              evidence: { type: ["string", "null"] },
+              reasoning: { type: ["string", "null"] },
+              confidence: { type: "number", minimum: 0, maximum: 1 },
+            },
+            required: ["metricId", "triggerPresent", "status", "evidence", "reasoning", "confidence"],
+            additionalProperties: false,
+          },
+        },
+        coachingSummary: { type: ["string", "null"] },
+        improvementAreas: { type: ["array", "null"], items: { type: "string" } },
+        recommendedActionables: { type: ["array", "null"], items: { type: "string", enum: ["quotation", "send_information", "demand_information", "meeting", "callback"] } },
       },
-      required: ["customerName", "companyName", "phoneNumber", "productRequirement", "budgetRange", "timelineForPurchase", "decisionMakerStatus", "keyObjections", "nextFollowUpDate", "nextActionRequired", "summary", "sentiment", "leadScore", "estimatedRevenue", "revenueCategory", "buyingSignals", "painPoints", "competitorMentions", "complianceOrRiskFlags", "callQualityScore"],
+      required: ["customerName", "companyName", "phoneNumber", "productRequirement", "budgetRange", "timelineForPurchase", "decisionMakerStatus", "keyObjections", "nextFollowUpDate", "nextActionRequired", "summary", "sentiment", "leadScore", "estimatedRevenue", "revenueCategory", "buyingSignals", "painPoints", "competitorMentions", "complianceOrRiskFlags", "callQualityScore", "buyingUrgency", "potentialRevenueBand", "metricEvaluations", "coachingSummary", "improvementAreas", "recommendedActionables"],
       additionalProperties: false,
     },
   },
@@ -363,7 +531,7 @@ async function analyzeTranscript(recording: AnyRecord, transcript: string): Prom
       temperature: 0,
       response_format: ANALYSIS_SCHEMA,
       messages: [
-        { role: "system", content: "You analyze Indian sales calls. Return only the requested JSON. Never invent facts. Use null when unknown. Write summary in English. leadScore must be 0 for silence, IVR-only, hold music, automated messages, or unusable conversations. Extract customer name, company, requirement, budget, timeline, objections, buying signals, next action and revenue potential from the transcript." },
+        { role: "system", content: `You analyze Indian sales calls. Return only the requested JSON. Never invent facts; use null, unknown, or not_applicable when evidence is absent. Write summary, reasoning, coaching, and evidence in English or Romanized Hinglish using Latin script only. leadScore must be 0 for silence, IVR-only, hold music, automated messages, or unusable conversations. Extract customer name, company, requirement, budget, timeline, objections, buying signals, next action and revenue potential from the transcript. For buyingUrgency use within_15_days, within_1_month, after_1_month, or unknown. For potentialRevenueBand use above_2_5_lakhs, 50k_to_2_5_lakhs, less_than_50k, or unknown. Evaluate every metric exactly once using these IDs: ${EFFICACY_METRICS.map((metric) => `${metric.id} (${metric.type})`).join(", ")}. Trigger metrics: if the client situation never arose, use not_applicable; if it arose and the rep handled it, use hit; if it arose and the rep did not handle it, use missed. Behavioral metrics are always applicable: use negative only for clear negative evidence, otherwise hit. Never mark a trigger metric negative. Evidence must be a short faithful quote or paraphrase grounded in the transcript; do not invent quotes. For ambiguous triggers prefer not_applicable with lower confidence. Recommended actionables may include only quotation, send_information, demand_information, meeting, callback.` },
         { role: "user", content: `Call metadata: caller=${recording.caller_number || "unknown"}; DID=${recording.called_did || "unknown"}; agent=${recording.agent_name || "unknown"}; source=${recording.source_name || "unknown"}.\n\nTranscript:\n${transcript}` },
       ],
     }),
@@ -379,20 +547,45 @@ export async function processRecording(recordingId: string) {
   validateRecordingId(recordingId);
   const recording = await getRecording(recordingId);
   const existing = await getExistingAnalysis(recordingId);
-  if (existing?.analysis_status === "completed" && existing?.transcript_status === "completed") return existing;
+  const scoringBackfill = existing?.analysis_status === "completed" && existing?.transcript_status === "completed" && !existing.metric_evaluations && typeof existing.transcript === "string" && existing.transcript.trim().length > 0;
+  if (existing?.analysis_status === "completed" && existing?.transcript_status === "completed" && !scoringBackfill) return existing;
   if (existing?.analysis_status === "processing") {
     const lockedAt = existing.locked_at ? new Date(existing.locked_at).getTime() : NaN;
     if (!Number.isNaN(lockedAt) && Date.now() - lockedAt < 15 * 60 * 1000) return existing;
   }
   const attempts = (existing?.processing_attempts || 0) + 1;
-  const claimed = await claimAnalysis(recordingId, attempts);
+  const claimed = scoringBackfill ? await claimScoringBackfill(recordingId, attempts) : await claimAnalysis(recordingId, attempts);
   if (!claimed) {
     const current = await getExistingAnalysis(recordingId);
     return current || existing;
   }
   try {
-    const tx = await transcribe(recording);
+    const tx = scoringBackfill ? { text: existing.transcript as string, language: existing.transcript_language || "en", duration: null } : await transcribe(recording);
     const analysis = await analyzeTranscript(recording, tx.text);
+    const lead = computeLeadScore(analysis.buyingUrgency, analysis.potentialRevenueBand);
+    const efficacy = computeEfficacy(analysis.metricEvaluations);
+    const scoringFields = {
+      lead_score: lead.score,
+      buying_urgency: analysis.buyingUrgency,
+      potential_revenue_band: analysis.potentialRevenueBand,
+      lead_temperature: lead.temperature,
+      lead_score_reason: lead.reason,
+      metric_evaluations: efficacy.evaluations,
+      efficacy_composite_score: efficacy.compositeScore,
+      mandatory_subscore: efficacy.mandatorySubscore,
+      optional_subscore: efficacy.optionalSubscore,
+      penalty_applied: efficacy.penaltyApplied,
+      passed_gate: efficacy.passedGate,
+      mandatory_all_hit: efficacy.mandatoryAllHit,
+      optional_hit_rate: efficacy.optionalHitRate,
+      negative_flag_count: efficacy.negativeFlagCount,
+      gate_reasoning: efficacy.gateReasoning,
+      efficacy_status: efficacy.efficacyStatus,
+      coaching_summary: analysis.coachingSummary,
+      improvement_areas: analysis.improvementAreas,
+      recommended_actionables: analysis.recommendedActionables,
+    };
+    if (scoringBackfill) return await upsertAnalysis({ recording_id: recordingId, ...scoringFields });
     return await upsertAnalysis({
       recording_id: recordingId,
       transcript: tx.text,
@@ -412,7 +605,7 @@ export async function processRecording(recordingId: string) {
       next_action_required: analysis.nextActionRequired,
       summary: analysis.summary,
       sentiment: analysis.sentiment,
-      lead_score: analysis.leadScore,
+      ...scoringFields,
       estimated_revenue: analysis.estimatedRevenue,
       revenue_category: analysis.revenueCategory,
       buying_signals: analysis.buyingSignals,
@@ -437,7 +630,7 @@ export async function enqueueRecording(recordingId: string) {
   validateRecordingId(recordingId);
   await getRecording(recordingId);
   const existing = await getExistingAnalysis(recordingId);
-  if (existing?.analysis_status === "completed" && existing?.transcript_status === "completed") return existing;
+  if (existing?.analysis_status === "completed" && existing?.transcript_status === "completed" && existing.metric_evaluations) return existing;
   return upsertAnalysis({
     recording_id: recordingId,
     transcript_status: existing?.transcript_status === "processing" ? "processing" : "pending",
@@ -459,6 +652,16 @@ export async function getPendingRecordingIds(limit = 3) {
   const cappedLimit = Math.min(Math.max(limit, 1), 10);
   const response = await supabaseRequest(`/rest/v1/${ANALYSIS_TABLE}?select=recording_id&analysis_status=in.(pending,failed)&or=(next_attempt_at.is.null,next_attempt_at.lte.${now})&order=created_at.asc&limit=${cappedLimit}`, { headers: { Accept: "application/json" } });
   const pending = await response.json() as Array<{ recording_id: string }>;
+  if (pending.length >= cappedLimit) return pending;
+
+  const backfillResponse = await supabaseRequest(`/rest/v1/${ANALYSIS_TABLE}?select=recording_id&analysis_status=eq.completed&transcript_status=eq.completed&metric_evaluations=is.null&transcript=not.is.null&order=updated_at.asc&limit=${cappedLimit - pending.length}`, { headers: { Accept: "application/json" } });
+  const backfills = await backfillResponse.json() as Array<{ recording_id: string }>;
+  const queuedBackfills = new Set(pending.map((job) => job.recording_id));
+  for (const backfill of backfills) {
+    if (pending.length >= cappedLimit || queuedBackfills.has(backfill.recording_id)) break;
+    pending.push(backfill);
+    queuedBackfills.add(backfill.recording_id);
+  }
   if (pending.length >= cappedLimit) return pending;
 
   const eligibleResponse = await supabaseRequest(`/rest/v1/call_recordings?select=id,answered_at,call_status,disposition,size_bytes&upload_status=eq.uploaded&size_bytes=gt.44&order=created_at.desc&limit=100`, { headers: { Accept: "application/json" } });

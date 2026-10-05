@@ -36,19 +36,22 @@ Optional:
 
 - `POST /api/analytics/analyze` with `{ "recording_id": "..." }`.
 - `POST /api/analytics/webhook` with a Supabase webhook row payload; this queues the recording and returns HTTP 202.
-- `GET/POST /api/analytics/process-pending` for the protected five-minute retry worker.
+- `GET/POST /api/analytics/process-pending` for the protected minute-level retry worker. It processes a bounded batch concurrently and skips recordings already locked by another worker.
 - `GET /api/analytics/status/:recording_id`.
 - `GET /api/analytics/health`.
+- `GET /api/operations/health` — Admin-only sanitized production pipeline health.
 
 All processing endpoints require `X-CallingFlow-Secret`.
 
+The Admin operations health endpoint uses the signed-in Supabase Auth access token and does not expose service credentials or recording content.
+
 ## Supabase webhook
 
-Create a database webhook on `public.call_recordings` for INSERT and UPDATE. Point it to:
+Create a database webhook on `public.call_recordings` for INSERT and UPDATE when the deployment supports it. Point it to:
 
 `https://grow-brow-calling-flow.vercel.app/api/analytics/webhook`
 
-Send the header `X-CallingFlow-Secret` with the same value configured in Vercel. Trigger the webhook when `upload_status` becomes `uploaded`; the server independently verifies that the call is answered and the storage path is private. Vercel Cron drains queued and retryable jobs every five minutes.
+Send the header `X-CallingFlow-Secret` with the same value configured in Vercel. Trigger the webhook when `upload_status` becomes `uploaded`; the server independently verifies that the call is answered and the storage path is private. Vercel Cron drains queued and retryable jobs every minute as a durable fallback, so processing does not depend on the webhook being enabled.
 
 ## Safety
 

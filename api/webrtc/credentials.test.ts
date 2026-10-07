@@ -48,6 +48,8 @@ describe("WebRTC credentials endpoint", () => {
     expect(res.statusCode).toBe(200);
     expect(res.body.password).toBe(process.env.WEBRTC_ENDPOINT_PASSWORD);
     expect(res.body.usernames).toEqual(["ETL_Corb_1"]);
+    expect(res.body.turn_username).toBe("callingflow");
+    expect(res.body.turn_password).toBe(process.env.WEBRTC_ENDPOINT_PASSWORD);
     expect(res.headers.get("Cache-Control")).toContain("no-store");
   });
 });

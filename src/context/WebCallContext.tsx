@@ -405,6 +405,8 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
       const payload = (await response.json().catch(() => ({}))) as {
         password?: string;
         error?: string;
+        turn_username?: string;
+        turn_password?: string;
       };
       if (!response.ok || !payload.password) {
         throw new Error(payload.error ?? "Browser calling credentials are not configured by the administrator.");
@@ -431,6 +433,8 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
             localMediaStreamsRef.current.set(endpointUsername, stream);
             return stream;
           };
+          const turnUsername = payload.turn_username || "callingflow";
+          const turnPassword = payload.turn_password || payload.password;
           userAgent = new UserAgent({
             uri,
             transportOptions: { server: WSS_SERVER },
@@ -438,7 +442,17 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
             sessionDescriptionHandlerFactoryOptions: {
               iceGatheringTimeout: 5000,
               peerConnectionConfiguration: {
-                iceServers: [{ urls: "stun:stun.l.google.com:19302" }],
+                // Office networks were intermittently advertising private host candidates
+                // that Asterisk rejected. Relay-only ICE makes every browser call use the
+                // authenticated coturn path instead of depending on the caller's NAT.
+                iceTransportPolicy: "relay",
+                iceServers: [
+                  {
+                    urls: ["turn:telephone.eltcorporate.com:3478?transport=udp", "turn:telephone.eltcorporate.com:3478?transport=tcp"],
+                    username: turnUsername,
+                    credential: turnPassword,
+                  },
+                ],
               },
             },
             authorizationUsername: endpointUsername,

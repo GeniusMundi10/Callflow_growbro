@@ -8,11 +8,6 @@ function getConfig() {
     password:
       process.env.WEBRTC_ENDPOINT_PASSWORD ||
       process.env.WEBRTC_SHARED_PASSWORD,
-    turnUsername: process.env.WEBRTC_TURN_USERNAME || "callingflow",
-    turnPassword:
-      process.env.WEBRTC_TURN_PASSWORD ||
-      process.env.WEBRTC_ENDPOINT_PASSWORD ||
-      process.env.WEBRTC_SHARED_PASSWORD,
   };
 }
 
@@ -27,7 +22,7 @@ export default async function handler(req: any, res: any) {
     return res.status(400).json({ error: "A valid sales-agent name is required." });
   }
 
-  const { supabaseUrl, serviceKey, password, turnUsername, turnPassword } = getConfig();
+  const { supabaseUrl, serviceKey, password } = getConfig();
   if (!password) {
     return res.status(503).json({ error: "WebRTC credentials are not configured by the administrator." });
   }
@@ -59,12 +54,7 @@ export default async function handler(req: any, res: any) {
     }
 
     res.setHeader("Cache-Control", "no-store, max-age=0");
-    return res.status(200).json({
-      password,
-      usernames,
-      turn_username: turnUsername,
-      turn_password: turnPassword,
-    });
+    return res.status(200).json({ password, usernames });
   } catch {
     return res.status(502).json({ error: "WebRTC credential verification is temporarily unavailable." });
   }

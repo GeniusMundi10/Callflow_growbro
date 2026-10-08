@@ -442,16 +442,17 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
             sessionDescriptionHandlerFactoryOptions: {
               iceGatheringTimeout: 5000,
               peerConnectionConfiguration: {
-                // Office networks were intermittently advertising private host candidates
-                // that Asterisk rejected. Relay-only ICE makes every browser call use the
-                // authenticated coturn path instead of depending on the caller's NAT.
-                iceTransportPolicy: "relay",
+                // Prefer the normal direct/srflx path for compatibility, while keeping
+                // authenticated coturn candidates available when an office NAT blocks it.
+                // Relay-only mode caused some sessions to drop during answer negotiation.
+                iceTransportPolicy: "all",
                 iceServers: [
                   {
                     urls: ["turn:telephone.eltcorporate.com:3478?transport=udp", "turn:telephone.eltcorporate.com:3478?transport=tcp"],
                     username: turnUsername,
                     credential: turnPassword,
                   },
+                  { urls: ["stun:stun.l.google.com:19302"] },
                 ],
               },
             },

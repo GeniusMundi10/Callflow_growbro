@@ -404,6 +404,9 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
       });
       const payload = (await response.json().catch(() => ({}))) as {
         password?: string;
+        usernames?: string[];
+        turn_username?: string;
+        turn_servers?: string[];
         error?: string;
       };
       if (!response.ok || !payload.password) {
@@ -438,7 +441,14 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
             sessionDescriptionHandlerFactoryOptions: {
               iceGatheringTimeout: 5000,
               peerConnectionConfiguration: {
-                iceServers: [{ urls: "stun:stun.l.google.com:19302" }],
+                // Keep the stable direct/STUN candidates first. TURN is a
+                // fallback for office NATs that rewrite the browser source.
+                iceServers: [
+                  { urls: "stun:stun.l.google.com:19302" },
+                  ...(payload.turn_servers?.length && payload.turn_username && payload.password
+                    ? [{ urls: payload.turn_servers, username: payload.turn_username, credential: payload.password }]
+                    : []),
+                ],
               },
             },
             authorizationUsername: endpointUsername,

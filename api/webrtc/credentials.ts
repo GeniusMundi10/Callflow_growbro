@@ -54,7 +54,17 @@ export default async function handler(req: any, res: any) {
     }
 
     res.setHeader("Cache-Control", "no-store, max-age=0");
-    return res.status(200).json({ password, usernames });
+    return res.status(200).json({
+      password,
+      usernames,
+      // The TURN service uses the same server-side credential, but the browser
+      // receives it only through this protected endpoint and never from source.
+      turn_username: "callingflow",
+      turn_servers: [
+        "turn:telephone.eltcorporate.com:3478?transport=udp",
+        "turn:telephone.eltcorporate.com:3478?transport=tcp",
+      ],
+    });
   } catch {
     return res.status(502).json({ error: "WebRTC credential verification is temporarily unavailable." });
   }

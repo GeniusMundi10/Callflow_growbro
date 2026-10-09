@@ -1,0 +1,25 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { normalizeWebsiteNumber, replacePrimaryAgent } from "./routing";
+import { createRoutingChangeRequest, updateRouteWebsiteNumber, type LiveRoute, type LiveAgent } from "./telephony";
+const targets = [{ agent_id: "old", ring_seconds: 20, enabled: true }, { agent_id: "new", ring_seconds: 15, enabled: true }, { agent_id: "third", ring_seconds: 30, enabled: true }];
+afterEach(() => vi.unstubAllGlobals());
+describe("routing reassignment", () => {
+  it("promotes an existing fallback without duplicating it", () => { expect(replacePrimaryAgent("new", targets)).toEqual([{ agent_id: "new", ring_seconds: 20, enabled: true }, targets[2]]); });
+  it("replaces only the previous primary and retains fallback order", () => { expect(replacePrimaryAgent("another", targets).map((x) => x.agent_id)).toEqual(["another", "new", "third"]); });
+  it("supports a single new primary", () => { expect(replacePrimaryAgent("new", [])).toEqual([{ agent_id: "new", ring_seconds: 15, enabled: true }]); });
+  it("uses validated priority RPC for changed primary, not stale DID browser identity", async () => {
+    const calls: Array<{ url: string; body: any }> = [];
+    vi.stubGlobal("fetch", vi.fn(async (url, options) => { calls.push({ url: String(url), body: options?.body ? JSON.parse(options.body) : null }); return new Response(JSON.stringify(String(url).includes("rpc/") ? { request_id: "request", target_count: 2 } : targets), { status: 200 }); }));
+    await createRoutingChangeRequest({ id: "route", agent_id: "old", web_username: "do-not-share", delivery_mode: "web" } as LiveRoute, { id: "new", active: true } as LiveAgent);
+    expect(calls[1].url).toContain("rpc/save_telephony_route_priority_targets"); expect(calls[1].body.p_targets.map((x: any) => x.agent_id)).toEqual(["new", "third"]); expect(JSON.stringify(calls[1].body)).not.toContain("do-not-share");
+  });
+});
+describe("website number display mapping", () => {
+  it.each(["9218182012", "+91 9218182012", "91-9218182012"])("normalizes %s", (value) => expect(normalizeWebsiteNumber(value)).toBe("+919218182012"));
+  it("supports landlines and blanks", () => { expect(normalizeWebsiteNumber("1144454640")).toBe("+911144454640"); expect(normalizeWebsiteNumber("")).toBeNull(); });
+  it("rejects malformed input", () => expect(() => normalizeWebsiteNumber("abcd9218182012")).toThrow());
+  it("patches only display metadata, never forwarding or agent ownership", async () => {
+    const fetcher = vi.fn<typeof fetch>(async () => new Response(null, { status: 204 }));vi.stubGlobal("fetch", fetcher);
+    await updateRouteWebsiteNumber("route", "7669066813");expect(JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body))).toEqual({ website_number: "+917669066813" });
+  });
+});

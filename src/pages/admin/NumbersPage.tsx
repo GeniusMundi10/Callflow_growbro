@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { CheckCircle2, ChevronDown, Edit3, ListOrdered, Plus, RefreshCw, Route, Search, ShieldCheck, Trash2, X } from "lucide-react";
 import { DashboardLayout } from "../../components/DashboardLayout";
-import { createRoutingChangeRequest, fetchAgents, fetchLatestRoutingRequest, fetchRoutePriorityTargets, fetchRoutes, formatPhone, saveRoutePriorityTargets, type LiveAgent, type LiveRoute, type RoutePriorityTarget } from "../../lib/telephony";
+import { createRoutingChangeRequest, fetchAgents, fetchLatestRoutingRequest, fetchRoutePriorityTargets, fetchRoutes, formatPhone, saveRoutePriorityTargets, updateRouteWebsiteNumber, type LiveAgent, type LiveRoute, type RoutePriorityTarget } from "../../lib/telephony";
 
 export default function NumbersPage() {
   const [routes, setRoutes] = useState<LiveRoute[]>([]);
@@ -11,6 +11,8 @@ export default function NumbersPage() {
   const [savingId, setSavingId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftAgentId, setDraftAgentId] = useState("");
+  const [websiteEditingId, setWebsiteEditingId] = useState<string | null>(null);
+  const [websiteDraft, setWebsiteDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
   const [requestStates, setRequestStates] = useState<Record<string, string>>({});
@@ -44,7 +46,7 @@ export default function NumbersPage() {
 
   const activeAgents = useMemo(() => agents.filter((agent) => agent.active), [agents]);
   const filtered = useMemo(
-    () => routes.filter((route) => [route.did_e164, route.source_name, route.agent_name, route.agent_mobile].join(" ").toLowerCase().includes(query.toLowerCase())),
+    () => routes.filter((route) => [route.did_e164, route.source_name, route.website_number, route.agent_name, route.agent_mobile].join(" ").toLowerCase().includes(query.toLowerCase())),
     [routes, query],
   );
 
@@ -73,6 +75,7 @@ export default function NumbersPage() {
       setRequestStates((current) => ({ ...current, [route.did_e164]: "pending" }));
       setEditingId(null);
       setSaved(route.id);
+      await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to save route");
     } finally {
@@ -132,6 +135,26 @@ export default function NumbersPage() {
     }
   };
 
+  const saveWebsiteNumber = async (route: LiveRoute) => {
+    setSavingId(route.id); setError(null);
+    try {
+      const number = await updateRouteWebsiteNumber(route.id, websiteDraft);
+      setRoutes((current) => current.map((row) => row.id === route.id ? { ...row, website_number: number } : row));
+      setWebsiteEditingId(null);
+    } catch (err) { setError(err instanceof Error ? err.message : "Unable to save website number"); }
+    finally { setSavingId(null); }
+  };
+
+  const websiteField = (route: LiveRoute) => websiteEditingId === route.id
+    ? <div className="mt-2 space-y-1"><input aria-label="Website number" type="tel" value={websiteDraft} onChange={(event) => setWebsiteDraft(event.target.value)} placeholder="Website phone number" className="w-full min-w-0 rounded-lg border border-line bg-panel px-2 py-1.5 text-xs" /><p className="max-w-[220px] text-[10px] text-muted">Display mapping only; does not change SIM forwarding.</p><div className="flex gap-2"><button disabled={savingId === route.id} onClick={() => void saveWebsiteNumber(route)} className="text-xs font-semibold text-brand">{savingId === route.id ? "Saving…" : "Save number"}</button><button onClick={() => setWebsiteEditingId(null)} className="text-xs text-muted">Cancel</button></div></div>
+    : <button aria-label={`Edit website number for ${route.did_e164}`} onClick={() => { setWebsiteEditingId(route.id); setWebsiteDraft(route.website_number ?? ""); }} className="mt-1 inline-flex items-center gap-1.5 text-xs text-secondary hover:text-brand"><span>{route.website_number ? formatPhone(route.website_number) : "Add website number"}</span><Edit3 size={11} /></button>;
+
+  useEffect(() => {
+    if (!Object.values(requestStates).some((status) => status === "pending" || status === "applying")) return;
+    const timer = window.setInterval(() => void load(), 10000);
+    return () => window.clearInterval(timer);
+  }, [requestStates, load]);
+
   const routeStatus = (route: LiveRoute) => requestStates[route.did_e164] || route.server_sync_status;
   const statusLabel = (status: string) => status === "pending" ? "Queued" : status === "applying" ? "Applying" : status === "failed" ? "Failed" : status === "applied" ? "Applied" : "Verified";
   const statusClass = (status: string) => status === "pending" || status === "applying" || status === "pending_server_sync" ? "bg-warning-soft text-warning" : status === "failed" ? "bg-danger-soft text-danger" : "bg-success-soft text-success";
@@ -149,7 +172,7 @@ export default function NumbersPage() {
       </div>
 
       <div className="mt-5 flex flex-col gap-3 sm:flex-row">
-        <div className="relative flex-1"><Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted" /><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search DID, source, agent or mobile" className="w-full rounded-lg border border-line bg-panel py-2 pl-9 pr-3 text-sm" /></div>
+        <div className="relative flex-1"><Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted" /><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search DID, website number, source or agent" className="w-full rounded-lg border border-line bg-panel py-2 pl-9 pr-3 text-sm" /></div>
         <button onClick={() => void load()} className="inline-flex items-center justify-center gap-2 rounded-lg border border-line bg-panel px-3 py-2 text-sm text-secondary hover:bg-subtle"><RefreshCw size={15} className={loading ? "animate-spin" : ""} /> Refresh</button>
       </div>
 
@@ -160,7 +183,7 @@ export default function NumbersPage() {
 
       <div className="mt-5 hidden overflow-hidden rounded-2xl border border-line bg-panel md:block">
         <table className="w-full text-left text-sm">
-          <thead className="border-b border-soft bg-subtle/60 text-xs uppercase tracking-wide text-muted"><tr><th className="px-5 py-3">DID / source</th><th className="px-5 py-3">Current agent</th><th className="px-5 py-3">Recipient mobile</th><th className="px-5 py-3">Recording</th><th className="px-5 py-3">Sync state</th><th className="px-5 py-3 text-right">Manage</th></tr></thead>
+          <thead className="border-b border-soft bg-subtle/60 text-xs uppercase tracking-wide text-muted"><tr><th className="px-5 py-3">DID / website number</th><th className="px-5 py-3">Current agent</th><th className="px-5 py-3">Recipient mobile</th><th className="px-5 py-3">Recording</th><th className="px-5 py-3">Sync state</th><th className="px-5 py-3 text-right">Manage</th></tr></thead>
           <tbody className="divide-y divide-soft">
             {filtered.map((route) => {
               const isEditing = editingId === route.id;
@@ -168,7 +191,7 @@ export default function NumbersPage() {
               const priorityTargets = prioritySummaries[route.id] ?? [];
               const status = routeStatus(route);
               return <tr key={route.id} className={isEditing ? "bg-cobalt/[0.03]" : "hover:bg-subtle"}>
-                <td className="px-5 py-4"><p className="font-semibold text-primary">{route.did_e164}</p><p className="text-xs text-muted">{route.source_name}</p></td>
+                <td className="px-5 py-4"><p className="font-semibold text-primary">{route.did_e164}</p><p className="text-xs text-muted">{route.source_name}</p>{websiteField(route)}</td>
                 <td className="px-5 py-4">{isEditing ? <AgentSelect agents={activeAgents} value={draftAgentId} onChange={setDraftAgentId} /> : <div><p className="font-medium text-primary">{currentAgent?.full_name ?? route.agent_name}</p>{priorityTargets.length > 0 && <p className="mt-1 max-w-[270px] text-[11px] leading-4 text-muted"><span className="font-semibold text-brand">Priority:</span> {priorityTargets.map((target, index) => `${index + 1}. ${target.agent_name}`).join("  →  ")}</p>}</div>}</td>
                 <td className="px-5 py-4 text-secondary">{formatPhone(isEditing ? activeAgents.find((agent) => agent.id === draftAgentId)?.mobile ?? route.agent_mobile : route.agent_mobile)}</td>
                 <td className="px-5 py-4"><RecordBadge enabled={route.record_call} /></td>
@@ -187,7 +210,7 @@ export default function NumbersPage() {
             const priorityTargets = prioritySummaries[route.id] ?? [];
             const status = routeStatus(route);
             return <article key={route.id} className="rounded-2xl border border-line bg-panel p-4 shadow-sm">
-            <div className="flex items-start justify-between gap-3"><div className="min-w-0"><p className="truncate text-base font-semibold text-primary">{route.did_e164}</p><p className="truncate text-xs text-muted">{route.source_name}</p></div><SyncBadge label={statusLabel(status)} className={statusClass(status)} /></div>
+            <div className="flex items-start justify-between gap-3"><div className="min-w-0"><p className="truncate text-base font-semibold text-primary">{route.did_e164}</p><p className="truncate text-xs text-muted">{route.source_name}</p>{websiteField(route)}</div><SyncBadge label={statusLabel(status)} className={statusClass(status)} /></div>
             <div className="mt-4 grid grid-cols-2 gap-3 border-t border-soft pt-3"><div><p className="text-[10px] font-semibold uppercase tracking-wide text-muted">Current agent</p>{isEditing ? <div className="mt-1"><AgentSelect agents={activeAgents} value={draftAgentId} onChange={setDraftAgentId} /></div> : <><p className="mt-1 font-medium text-primary">{currentAgent?.full_name ?? route.agent_name}</p>{priorityTargets.length > 0 && <p className="mt-1 text-[11px] leading-4 text-muted"><span className="font-semibold text-brand">Priority:</span> {priorityTargets.map((target, index) => `${index + 1}. ${target.agent_name}`).join(" → ")}</p>}</>}</div><div><p className="text-[10px] font-semibold uppercase tracking-wide text-muted">Recipient mobile</p><p className="mt-1 text-sm text-secondary">{formatPhone(isEditing ? activeAgents.find((agent) => agent.id === draftAgentId)?.mobile ?? route.agent_mobile : route.agent_mobile)}</p></div></div>
             <div className="mt-3 flex items-center justify-between border-t border-soft pt-3"><RecordBadge enabled={route.record_call} /><div className="flex gap-2"><button onClick={() => void openPriority(route)} className="inline-flex items-center gap-1 rounded-lg border border-brand/20 px-2.5 py-1.5 text-xs font-semibold text-brand"><ListOrdered size={13} /> Priority</button><ManageButtons isEditing={isEditing} saving={savingId === route.id} onSave={() => void saveRoute(route)} onCancel={cancelEdit} onEdit={() => startEdit(route)} /></div></div>
           </article>;

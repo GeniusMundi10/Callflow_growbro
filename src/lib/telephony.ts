@@ -1,4 +1,5 @@
 import type { SyntheticEvent } from "react";
+import { normalizeWebsiteNumber, replacePrimaryAgent } from "./routing";
 
 export interface LiveRecording {
   id: string;
@@ -155,6 +156,7 @@ export interface LiveRoute {
   id: string;
   did_e164: string;
   source_name: string;
+  website_number?: string | null;
   agent_id: string | null;
   agent_name: string;
   agent_mobile: string;
@@ -252,6 +254,11 @@ export async function supabaseFetch<T>(path: string, init?: RequestInit): Promis
   });
   if (!response.ok) {
     const detail = await response.text();
+    try {
+      const body = JSON.parse(detail) as { code?: string; message?: string };
+      if (body.code === "P0001" && body.message) throw new Error(body.message);
+      if (body.code === "23505") throw new Error("A routing update is already queued for this DID. Refresh and try again after it finishes.");
+    } catch (error) { if (!(error instanceof SyntaxError)) throw error; }
     throw new Error(`Supabase request failed (${response.status}): ${detail || response.statusText}`);
   }
   if (response.status === 204) return undefined as T;
@@ -562,6 +569,12 @@ export async function fetchRoutes(): Promise<LiveRoute[]> {
   return supabaseFetch<LiveRoute[]>("/rest/v1/telephony_routes?select=*&order=did_e164.asc&limit=100");
 }
 
+export async function updateRouteWebsiteNumber(routeId: string, number: string) {
+  const website_number = normalizeWebsiteNumber(number);
+  await supabaseFetch<void>(`/rest/v1/telephony_routes?id=eq.${encodeURIComponent(routeId)}`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ website_number }) });
+  return website_number;
+}
+
 export async function fetchRouteHistory(): Promise<RouteHistory[]> {
   return supabaseFetch<RouteHistory[]>("/rest/v1/telephony_route_history?select=route_id,did_e164,source_name,agent_id,agent_name,agent_mobile,effective_from,effective_to,web_username,delivery_mode&order=effective_from.asc&limit=1000");
 }
@@ -628,6 +641,10 @@ export async function updateAgent(id: string, input: Partial<Pick<LiveAgent, "fu
 }
 
 export async function createRoutingChangeRequest(route: LiveRoute, agent: LiveAgent, requestedMode: "mobile" | "web" = route.delivery_mode ?? "mobile") {
+  if (agent.id !== route.agent_id) {
+    const current = await fetchRoutePriorityTargets(route.id);
+    return saveRoutePriorityTargets(route.id, replacePrimaryAgent(agent.id, current));
+  }
   const rows = await supabaseFetch<RoutingChangeRequest[]>("/rest/v1/routing_change_requests", {
     method: "POST",
     headers: { Prefer: "return=representation" },

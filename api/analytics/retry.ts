@@ -1,4 +1,4 @@
-import { processRecording } from "./_lib/callAnalytics.js";
+import { enqueueRecording, processRecording } from "./_lib/callAnalytics.js";
 
 type Row = { id: string; agent_name?: string | null; upload_status?: string | null };
 
@@ -44,6 +44,7 @@ export default async function handler(req: any, res: any) {
       const agent = agents[0];
       if (!agent?.active || agent.full_name !== recording.agent_name) return res.status(403).json({ error: "You cannot retry this recording" });
     }
+    await enqueueRecording(recordingId);
     const result = await processRecording(recordingId);
     return res.status(200).json({ recording_id: recordingId, analysis_status: result.analysis_status, transcript_status: result.transcript_status });
   } catch (error) {

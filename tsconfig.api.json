@@ -1,8 +1,13 @@
 {
   "compilerOptions": {
     "target": "es2023",
-    "lib": ["ES2023", "DOM"],
-    "types": ["node"],
+    "lib": [
+      "ES2023",
+      "DOM"
+    ],
+    "types": [
+      "node"
+    ],
     "module": "nodenext",
     "moduleResolution": "nodenext",
     "strict": true,
@@ -11,5 +16,10 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true
   },
-  "include": ["api/zoho/**/*.ts", "api/mobile/**/*.ts", "api/operations/**/*.ts"]
+  "include": [
+    "api/zoho/**/*.ts",
+    "api/mobile/**/*.ts",
+    "api/operations/**/*.ts",
+    "api/webrtc/**/*.ts"
+  ]
 }

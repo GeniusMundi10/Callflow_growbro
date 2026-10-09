@@ -13,6 +13,7 @@ import AgentsPage from "./pages/admin/AgentsPage";
 import CallLogsPage from "./pages/admin/CallLogsPage";
 import ClientsPage from "./pages/admin/ClientsPage";
 import AgentDashboard from "./pages/agent/AgentDashboard";
+import ContactsPage from "./pages/agent/ContactsPage";
 import ZohoSyncPage from "./pages/admin/ZohoSyncPage";
 import { captureZohoDialFromUrl } from "./lib/zohoSync";
 
@@ -96,6 +97,7 @@ function AppRoutes() {
           </ProtectedRoute>
         }
       />
+      <Route path="/agent/contacts" element={<ProtectedRoute role="sales_agent"><ContactsPage /></ProtectedRoute>} />
       <Route
         path="/agent/recordings"
         element={

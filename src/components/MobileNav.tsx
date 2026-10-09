@@ -14,6 +14,7 @@ const adminLinks = [
 const agentLinks = [
   { to: "/agent", label: "Dashboard", icon: LayoutDashboard, end: true },
   { to: "/agent/calls", label: "Call logs", icon: History },
+  { to: "/agent/contacts", label: "Contacts", icon: UserRound },
 ];
 
 export function MobileNav() {
@@ -22,7 +23,7 @@ export function MobileNav() {
   const links = user.role === "admin" ? adminLinks : agentLinks;
 
   return (
-    <nav className={`mobile-bottom-nav fixed inset-x-0 bottom-0 z-40 grid border-t border-slate-200 bg-white/95 backdrop-blur md:hidden ${user.role === "admin" ? "grid-cols-6" : "grid-cols-2"}`}>
+    <nav className={`mobile-bottom-nav fixed inset-x-0 bottom-0 z-40 grid border-t border-slate-200 bg-white/95 backdrop-blur md:hidden ${user.role === "admin" ? "grid-cols-6" : "grid-cols-3"}`}>
       {links.map(({ to, label, icon: Icon, end }) => (
         <NavLink
           key={to}

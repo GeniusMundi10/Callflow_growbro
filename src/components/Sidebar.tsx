@@ -15,6 +15,7 @@ const adminLinks = [
 const agentLinks = [
   { to: "/agent", label: "Dashboard", icon: LayoutDashboard, end: true },
   { to: "/agent/calls", label: "Call logs", icon: History },
+  { to: "/agent/contacts", label: "Contacts", icon: UserRound },
 ];
 
 export function Sidebar() {

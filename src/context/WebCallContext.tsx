@@ -26,6 +26,8 @@ import {
   type Session,
 } from "sip.js";
 import { useAuth } from "./AuthContext";
+import { currentAccessToken, restoreSession } from "../lib/auth";
+import { mediaWarning, sipFailure, sipProgress, summarizeMediaStats, type CallPhase, type MediaSnapshot } from "../lib/callProgress";
 import {
   fetchAgentCallPreference,
   fetchRoutes,
@@ -36,6 +38,9 @@ type PhoneState =
   | "offline"
   | "connecting"
   | "registered"
+  | "dialing"
+  | "ringing"
+  | "progress"
   | "incoming"
   | "in-call"
   | "error";
@@ -44,6 +49,8 @@ interface WebCallContextValue {
   enabled: boolean;
   state: PhoneState;
   message: string;
+  callPhase: CallPhase;
+  mediaMessage: string | null;
   remoteName: string;
   incoming: boolean;
   registeredEndpoints: string[];
@@ -125,6 +132,13 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
   const [enabled, setEnabled] = useState(false);
   const [state, setState] = useState<PhoneState>("offline");
   const [message, setMessage] = useState("Browser calling is off.");
+  const [callPhase, setCallPhase] = useState<CallPhase>("idle");
+  const [mediaMessage, setMediaMessage] = useState<string | null>(null);
+  const mediaCleanupRef = useRef<(() => void) | null>(null);
+  const callEndingMessageRef = useRef<string | null>(null);
+  const cancelledRef = useRef(false);
+  const dialStartingRef = useRef(false);
+  const toneContextRef = useRef<AudioContext | null>(null);
   const [remoteName, setRemoteName] = useState("");
   const [incoming, setIncoming] = useState<Invitation | null>(null);
   const [registeredEndpoints, setRegisteredEndpoints] = useState<string[]>([]);
@@ -200,8 +214,11 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
   const clearConnections = useCallback(async (resetState = true, releaseLock = true) => {
     intentionalDisconnectRef.current = true;
     try {
-      if (sessionRef.current && sessionRef.current.state !== SessionState.Terminated) {
-        await sessionRef.current.bye();
+      const session = sessionRef.current;
+      if (session && session.state !== SessionState.Terminated) {
+        if (session.state === SessionState.Established) await session.bye();
+        else if (session instanceof Inviter) await session.cancel();
+        else if (session instanceof Invitation) await session.reject();
       }
     } catch {
       // The session may already have ended.
@@ -224,6 +241,10 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
         }
       }),
     );
+    mediaCleanupRef.current?.();
+    mediaCleanupRef.current = null;
+    setMediaMessage(null);
+    setCallPhase("idle");
     remoteAudioCleanupRef.current?.();
     remoteAudioCleanupRef.current = null;
     if (audioRef.current) audioRef.current.srcObject = null;
@@ -355,20 +376,74 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  const unlockAudio = useCallback(() => {
+    const Constructor = window.AudioContext ?? (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (Constructor && !toneContextRef.current) toneContextRef.current = new Constructor();
+    void toneContextRef.current?.resume();
+    if (audioRef.current?.srcObject) void audioRef.current.play().then(() => setMediaMessage(null)).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    document.addEventListener("pointerdown", unlockAudio);
+    document.addEventListener("keydown", unlockAudio);
+    return () => {
+      document.removeEventListener("pointerdown", unlockAudio);
+      document.removeEventListener("keydown", unlockAudio);
+      void toneContextRef.current?.close();
+      toneContextRef.current = null;
+    };
+  }, [unlockAudio]);
+
+  const monitorMedia = useCallback((session: Session) => {
+    mediaCleanupRef.current?.();
+    const pc = (session.sessionDescriptionHandler as { peerConnection?: RTCPeerConnection } | undefined)?.peerConnection;
+    if (!pc) return;
+    const start = Date.now();
+    let previous: MediaSnapshot | null = null;
+    let stopped = false;
+    let checking = false;
+    const check = async () => {
+      if (stopped || checking || sessionRef.current !== session || pc.signalingState === "closed") return;
+      checking = true;
+      try {
+        const snapshot = summarizeMediaStats(await pc.getStats());
+        if (stopped) return;
+        const warning = mediaWarning(snapshot, previous, Date.now() - start, pc.connectionState);
+        setMediaMessage(warning);
+        previous = snapshot;
+      } catch {
+        // Stats are diagnostic only: never renegotiate or interrupt a live call.
+      } finally { checking = false; }
+    };
+    const timer = window.setInterval(() => void check(), 4000);
+    void check();
+    mediaCleanupRef.current = () => { stopped = true; window.clearInterval(timer); };
+  }, []);
+
   const bindSession = useCallback(
     (session: Session, displayName: string, endpointUsername: string) => {
       sessionRef.current = session;
+      callEndingMessageRef.current = null;
+      cancelledRef.current = false;
+      setMediaMessage(null);
       setRemoteName(displayName);
       session.stateChange.addListener((nextState) => {
+        if (sessionRef.current !== session) return;
         if (nextState === SessionState.Established) {
+          setCallPhase("connected");
           setState("in-call");
           setMessage("Connected. Your microphone and speaker are active.");
           attachRemoteAudio(session);
+          monitorMedia(session);
           void bindLocalAudioToSession(session, endpointUsername).catch(() => {
             setMessage("The call connected, but the browser microphone could not be attached.");
           });
         }
         if (nextState === SessionState.Terminated) {
+          mediaCleanupRef.current?.();
+          mediaCleanupRef.current = null;
+          setMediaMessage(null);
+          setCallPhase((current) => ["busy", "unavailable", "declined", "no-answer", "cancelled", "failed"].includes(current) ? current : "ended");
           remoteAudioCleanupRef.current?.();
           remoteAudioCleanupRef.current = null;
           if (audioRef.current) audioRef.current.srcObject = null;
@@ -376,11 +451,11 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
           setIncoming(null);
           setRemoteName("");
           setState(userAgentsRef.current.size ? "registered" : enabled ? "error" : "offline");
-          setMessage(userAgentsRef.current.size ? "Call ended. Browser phone remains connected." : enabled ? "Call ended. Reconnecting browser phone automatically…" : "Call ended.");
+          setMessage(callEndingMessageRef.current ?? (userAgentsRef.current.size ? "Call ended. Ready for the next call." : enabled ? "Call ended. Reconnecting browser phone automatically…" : "Call ended."));
         }
       });
     },
-    [attachRemoteAudio, bindLocalAudioToSession, enabled],
+    [attachRemoteAudio, bindLocalAudioToSession, enabled, monitorMedia],
   );
 
   const connect = useCallback(async () => {
@@ -394,12 +469,16 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
     if (connectionAttemptRef.current || userAgentsRef.current.size > 0) return;
 
     connectionAttemptRef.current = true;
+    intentionalDisconnectRef.current = false;
     setState("connecting");
     setMessage("Connecting the protected browser phone…");
     try {
+      await restoreSession();
+      const token = currentAccessToken();
+      if (!token) throw new Error("Your session expired. Please sign in again.");
       const response = await fetch("/api/webrtc/credentials", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify({ agent_name: agentName }),
       });
       const payload = (await response.json().catch(() => ({}))) as {
@@ -461,6 +540,7 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
                 }
                 bindSession(invitation, invitation.remoteIdentity.uri.user ?? "Incoming caller", endpointUsername);
                 setIncoming(invitation);
+                setCallPhase("idle");
                 setState("incoming");
                 setMessage(`Incoming call on ${endpointUsername}. Choose Answer or Decline.`);
               },
@@ -517,6 +597,7 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
     } catch (error) {
       releaseWebRtcLock();
       setState("error");
+      intentionalDisconnectRef.current = false;
       setMessage(error instanceof Error ? error.message : "Browser calling could not connect.");
     } finally {
       connectionAttemptRef.current = false;
@@ -568,7 +649,9 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
     const AudioContextConstructor =
       window.AudioContext ??
       (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    const audioContext = AudioContextConstructor ? new AudioContextConstructor() : null;
+    const audioContext = toneContextRef.current ?? (AudioContextConstructor ? new AudioContextConstructor() : null);
+    if (audioContext) toneContextRef.current = audioContext;
+    const activeOscillators = new Set<OscillatorNode>();
     const ring = () => {
       navigator.vibrate?.([180, 100, 180]);
       if (!audioContext) return;
@@ -582,6 +665,8 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
         gain.gain.exponentialRampToValueAtTime(0.72, start + 0.02);
         gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.28);
         oscillator.connect(gain).connect(audioContext.destination);
+        activeOscillators.add(oscillator);
+        oscillator.onended = () => { activeOscillators.delete(oscillator); oscillator.disconnect(); gain.disconnect(); };
         oscillator.start(start);
         oscillator.stop(start + 0.3);
       });
@@ -590,10 +675,41 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
     const timer = window.setInterval(ring, 1800);
     return () => {
       window.clearInterval(timer);
-      void audioContext?.close();
+      activeOscillators.forEach((oscillator) => { try { oscillator.stop(); } catch { /* Already stopped. */ } });
+      navigator.vibrate?.(0);
       document.title = previousTitle;
     };
   }, [incoming]);
+
+  useEffect(() => {
+    if (state !== "ringing") return;
+    const ctx = toneContextRef.current;
+    if (!ctx) return;
+    const oscillators: OscillatorNode[] = [];
+    const ring = () => {
+      if (ctx.state === "closed") return;
+      const start = ctx.currentTime;
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, start);
+      gain.gain.exponentialRampToValueAtTime(0.16, start + 0.02);
+      gain.gain.setValueAtTime(0.16, start + 0.9);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + 1);
+      gain.connect(ctx.destination);
+      let remaining = 2;
+      [400, 450].forEach((frequency) => {
+        const oscillator = ctx.createOscillator();
+        oscillator.frequency.value = frequency;
+        oscillator.connect(gain);
+        oscillator.start(start);
+        oscillator.stop(start + 1.05);
+        oscillators.push(oscillator);
+        oscillator.onended = () => { oscillator.disconnect(); remaining -= 1; if (!remaining) gain.disconnect(); const index = oscillators.indexOf(oscillator); if (index >= 0) oscillators.splice(index, 1); };
+      });
+    };
+    ring();
+    const timer = window.setInterval(ring, 4000);
+    return () => { window.clearInterval(timer); oscillators.forEach((oscillator) => { try { oscillator.stop(); } catch { /* Already stopped. */ } }); };
+  }, [state]);
 
   const disconnect = useCallback(async () => {
     await clearConnections();
@@ -604,7 +720,11 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
     const session = sessionRef.current;
     if (!session || session.state === SessionState.Terminated) return;
     try {
-      await session.bye();
+      cancelledRef.current = true;
+      callEndingMessageRef.current = session.state === SessionState.Established ? "Call ended. Ready for the next call." : "Call cancelled.";
+      if (session.state === SessionState.Established) await session.bye();
+      else if (session instanceof Inviter) await session.cancel();
+      else if (session instanceof Invitation) await session.reject();
     } catch {
       // The remote party may have already ended the call; the session listener restores the phone state.
       sessionRef.current = null;
@@ -621,6 +741,7 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
 
   const answer = useCallback(async () => {
     if (!incoming) return;
+    unlockAudio();
     try {
       await incoming.accept({
         sessionDescriptionHandlerOptions: { constraints: { audio: true, video: false } },
@@ -630,7 +751,7 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
       setState("error");
       setMessage(error instanceof Error ? error.message : "The incoming call could not be answered.");
     }
-  }, [incoming]);
+  }, [incoming, unlockAudio]);
 
   const reject = useCallback(async () => {
     if (incoming) await incoming.reject();
@@ -640,6 +761,11 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
   }, [incoming]);
 
   const dial = useCallback(async (target?: string) => {
+    if (dialStartingRef.current || (sessionRef.current && sessionRef.current.state !== SessionState.Terminated)) {
+      setMessage("Finish the current call before dialing another number.");
+      return;
+    }
+    unlockAudio();
     const endpointEntry = userAgentsRef.current.entries().next().value as [string, UserAgent] | undefined;
     const endpointUsername = endpointEntry?.[0];
     const userAgent = endpointEntry?.[1];
@@ -647,6 +773,7 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
       setMessage("Browser phone is not registered yet. Reconnect and try again.");
       return;
     }
+    dialStartingRef.current = true;
     try {
       const dialTarget = normalizeDialTarget(typeof target === "string" ? target : destination);
       if (typeof target === "string") setDestination(target);
@@ -657,19 +784,42 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
         sessionDescriptionHandlerOptions: { constraints: { audio: true, video: false } },
       });
       bindSession(inviter, `+${dialTarget}`, endpointUsername ?? "");
-      setState("connecting");
-      setMessage(`Calling +${dialTarget}…`);
-      await inviter.invite();
+      setCallPhase("dialing");
+      setState("dialing");
+      setMessage(`Dialing +${dialTarget}…`);
+      await inviter.invite({ requestDelegate: {
+        onProgress: (response) => {
+          if (sessionRef.current !== inviter || inviter.state === SessionState.Established) return;
+          const progress = sipProgress(response.message.statusCode ?? 100);
+          setCallPhase(progress.phase);
+          setState(progress.phase);
+          setMessage(progress.message);
+        },
+        onReject: (response) => {
+          const failure = sipFailure(response.message.statusCode ?? 500, response.message.getHeader("Reason"), cancelledRef.current);
+          callEndingMessageRef.current = failure.message;
+          setCallPhase(failure.phase);
+          setMessage(failure.message);
+        },
+      } });
     } catch (error) {
-      setState("registered");
+      const failedSession = sessionRef.current;
+      if (failedSession instanceof Inviter && failedSession.state !== SessionState.Established && failedSession.state !== SessionState.Terminated) {
+        await failedSession.cancel().catch(() => {});
+      }
+      if (sessionRef.current === failedSession && failedSession?.state !== SessionState.Established) sessionRef.current = null;
+      setCallPhase("failed");
+      setState(userAgentsRef.current.size ? "registered" : "error");
       setMessage(error instanceof Error ? error.message : "The call could not be started.");
-    }
-  }, [bindSession, destination, ensureLocalAudioTrack]);
+    } finally { dialStartingRef.current = false; }
+  }, [bindSession, destination, ensureLocalAudioTrack, unlockAudio]);
 
   const value: WebCallContextValue = {
     enabled,
     state,
     message,
+    callPhase,
+    mediaMessage,
     remoteName,
     incoming: !!incoming,
     registeredEndpoints,

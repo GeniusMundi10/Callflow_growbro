@@ -4,6 +4,7 @@ export interface LiveRecording {
   id: string;
   call_identity_id: string | null;
   linked_id: string | null;
+  direction?: string | null;
   filename: string;
   caller_number: string | null;
   caller_name: string | null;
@@ -176,6 +177,7 @@ export interface RouteHistory {
   effective_from: string;
   effective_to: string | null;
   web_username: string | null;
+  delivery_mode?: "web" | "mobile";
 }
 
 export interface LiveAgent {
@@ -283,20 +285,15 @@ export function resolveOutboundAgentIdentity(
   if (!username) return { agent_name: null, agent_number: null, web_username: null };
 
   const callTime = input.started_at ? new Date(input.started_at).getTime() : Number.NaN;
-  const endpointMatches = Number.isNaN(callTime)
+  const allEndpointMatches = Number.isNaN(callTime)
     ? []
     : history.filter((route) => route.web_username?.toUpperCase() === username).filter((route) => {
         const starts = new Date(route.effective_from).getTime();
         const ends = route.effective_to ? new Date(route.effective_to).getTime() : Number.POSITIVE_INFINITY;
         return starts <= callTime && callTime < ends;
       });
-  const didMatch = Number.isNaN(callTime) || !input.did_e164
-    ? undefined
-    : history.find((route) => {
-        const starts = new Date(route.effective_from).getTime();
-        const ends = route.effective_to ? new Date(route.effective_to).getTime() : Number.POSITIVE_INFINITY;
-        return route.did_e164 === input.did_e164 && starts <= callTime && callTime < ends;
-      });
+  const webPeriods = allEndpointMatches.filter((route) => route.delivery_mode === "web");
+  const endpointMatches = webPeriods.length ? webPeriods : allEndpointMatches;
   const endpointAgents = new Set(endpointMatches.map((route) => route.agent_id ?? route.agent_name));
   // The browser endpoint is the strongest outbound identity. If a username
   // was accidentally assigned to two routes at the same time, the DID route
@@ -304,7 +301,7 @@ export function resolveOutboundAgentIdentity(
   // state.
   const historicalRoute = endpointMatches.length === 1 || endpointAgents.size === 1
     ? endpointMatches[0]
-    : didMatch ?? endpointMatches[0];
+    : endpointMatches.find((match) => match.did_e164 === input.did_e164);
   if (historicalRoute) {
     return {
       agent_name: historicalRoute.agent_name,
@@ -312,7 +309,10 @@ export function resolveOutboundAgentIdentity(
       web_username: username,
     };
   }
-  if (input.did_e164) {
+  if (!Number.isNaN(callTime) && history.some((route) => route.web_username?.toUpperCase() === username)) {
+    return { agent_name: null, agent_number: null, web_username: username };
+  }
+  if (input.did_e164 && !routes.some((route) => route.enabled && route.delivery_mode === "web" && route.web_username?.toUpperCase() === username)) {
     const didRoute = routes.find((route) => route.enabled && route.did_e164 === input.did_e164);
     if (didRoute) {
       return {
@@ -438,7 +438,7 @@ function choosePrimaryCdr(rows: LiveCdrRecord[]) {
 
 function recordingCall(recording: LiveRecording): LiveCall {
   const uniqueId = recording.call_identity_id ?? recording.linked_id ?? recording.filename.match(/_(\d+(?:\.\d+)?)\.wav$/i)?.[1] ?? recording.id;
-  const outbound = recording.filename.toLowerCase().startsWith("outbound_");
+  const outbound = recording.direction === "outbound" || recording.filename.toLowerCase().startsWith("outbound_");
   const answeredCall = recordingIsAnswered(recording);
   return {
     call_identity_id: recording.call_identity_id ?? null,
@@ -475,10 +475,12 @@ function recordingCall(recording: LiveRecording): LiveCall {
   };
 }
 
-export async function fetchCalls(): Promise<LiveCall[]> {
+export async function fetchCalls(agentName?: string, offset = 0): Promise<LiveCall[]> {
+  const scope = agentName ? `&or=(agent_name.eq.${encodeURIComponent(agentName)},agent_name.is.null)` : "";
+  const pageOffset = Math.max(0, Math.floor(offset));
   const [cdrRows, rawRecordings, clients, routes, history] = await Promise.all([
-    supabaseFetch<LiveCdrRecord[]>("/rest/v1/telephony_cdr_records?select=*&order=started_at.desc.nullslast&limit=1000"),
-    supabaseFetch<LiveRecording[]>("/rest/v1/call_recordings?select=*&order=started_at.desc.nullslast,created_at.desc&limit=500"),
+    supabaseFetch<LiveCdrRecord[]>(`/rest/v1/telephony_cdr_records?select=*&order=started_at.desc.nullslast,record_key.desc&limit=1000&offset=${pageOffset}${scope}`),
+    supabaseFetch<LiveRecording[]>(`/rest/v1/call_recordings?select=*&order=started_at.desc.nullslast,created_at.desc&limit=1000&offset=${pageOffset}${scope}`),
     fetchClients(),
     fetchRoutes(),
     fetchRouteHistory(),
@@ -540,7 +542,7 @@ export async function fetchCalls(): Promise<LiveCall[]> {
       calls.push(call);
     }
   }
-  return calls.sort((a, b) => new Date(b.started_at ?? b.created_at).getTime() - new Date(a.started_at ?? a.created_at).getTime());
+  return calls.filter((call) => !agentName || call.agent_name?.trim().toLowerCase() === agentName.trim().toLowerCase()).sort((a, b) => new Date(b.started_at ?? b.created_at).getTime() - new Date(a.started_at ?? a.created_at).getTime());
 }
 
 export async function fetchClients(): Promise<TelephonyClient[]> {
@@ -561,7 +563,7 @@ export async function fetchRoutes(): Promise<LiveRoute[]> {
 }
 
 export async function fetchRouteHistory(): Promise<RouteHistory[]> {
-  return supabaseFetch<RouteHistory[]>("/rest/v1/telephony_route_history?select=route_id,did_e164,source_name,agent_id,agent_name,agent_mobile,effective_from,effective_to,web_username&order=effective_from.asc&limit=1000");
+  return supabaseFetch<RouteHistory[]>("/rest/v1/telephony_route_history?select=route_id,did_e164,source_name,agent_id,agent_name,agent_mobile,effective_from,effective_to,web_username,delivery_mode&order=effective_from.asc&limit=1000");
 }
 
 export async function fetchAgents(): Promise<LiveAgent[]> {
@@ -740,6 +742,10 @@ export function readWavDuration(event: SyntheticEvent<HTMLAudioElement>) {
 
 export async function fetchCallAnalyses(recordingIds: string[]) {
   if (recordingIds.length === 0) return [] as TelephonyCallAnalysis[];
-  const encoded = recordingIds.map((id) => encodeURIComponent(id)).join(",");
-  return supabaseFetch<TelephonyCallAnalysis[]>(`/rest/v1/telephony_call_analyses?recording_id=in.(${encoded})&select=*&limit=1000`);
+  const results: TelephonyCallAnalysis[] = [];
+  for (let index = 0; index < recordingIds.length; index += 80) {
+    const encoded = recordingIds.slice(index, index + 80).map((id) => encodeURIComponent(id)).join(",");
+    results.push(...await supabaseFetch<TelephonyCallAnalysis[]>(`/rest/v1/telephony_call_analyses?recording_id=in.(${encoded})&select=*&limit=80`));
+  }
+  return results;
 }

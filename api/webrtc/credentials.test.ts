@@ -33,6 +33,7 @@ describe("WebRTC credentials endpoint", () => {
     const res = responseMock(); await handler({ method: "POST", headers: { authorization: "Bearer test-token" }, body: { agent_name: "Jatin" } }, res);
     expect(res.statusCode).toBe(200); expect(res.body.password).toBe("test-only-password"); expect(res.body.usernames).toEqual(["ETL_Corb_1"]);
     expect(res.body.turn_servers).toEqual(["turn:telephone.eltcorporate.com:3478?transport=udp", "turn:telephone.eltcorporate.com:3478?transport=tcp"]);
+    expect(res.body.office_turn_servers).toEqual(["turn:192.168.0.103:3479?transport=udp", "turn:192.168.0.103:3479?transport=tcp"]);
     expect(res.headers.get("Cache-Control")).toContain("no-store");
     expect(String(vi.mocked(fetch).mock.calls[2][0])).toContain("agent_id=eq.agent-1");
   });

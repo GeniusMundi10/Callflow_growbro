@@ -48,3 +48,11 @@ export function mediaWarning(snapshot: MediaSnapshot, previous: MediaSnapshot | 
   if (snapshot.received === previous.received) return "No incoming audio packets. Check your network or retry the call.";
   return null;
 }
+
+// Progress tones acknowledge the outbound attempt, not proof the handset is ringing.
+export function outboundTone(phase: string, carrierAudioActive = false) {
+  if (carrierAudioActive) return null;
+  if (phase === "dialing") return { duration: 0.18, interval: 1500, volume: 0.12 };
+  if (phase === "ringing" || phase === "progress") return { duration: 1, interval: 4000, volume: 0.24 };
+  return null;
+}

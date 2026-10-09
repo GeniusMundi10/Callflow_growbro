@@ -136,10 +136,14 @@ export default function CallLogsPage({ agentOnly = false }: { agentOnly?: boolea
   };
 
   useEffect(() => {
+    const callEnded = () => { void load(); };
+    const onFocus = () => { if (document.visibilityState === "visible") void load(); };
+    window.addEventListener("callingflow:call-ended", callEnded);
+    window.addEventListener("focus", onFocus);
     const timer = window.setInterval(() => {
       if (document.visibilityState === "visible") void load();
     }, 30000);
-    return () => window.clearInterval(timer);
+    return () => { window.clearInterval(timer); window.removeEventListener("callingflow:call-ended", callEnded); window.removeEventListener("focus", onFocus); };
   }, [load]);
 
   const agents = useMemo(() => Array.from(new Set(calls.map((call) => call.agent_name).filter(Boolean))) as string[], [calls]);

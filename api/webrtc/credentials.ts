@@ -35,6 +35,7 @@ export default async function handler(req: any, res: any) {
       password, usernames,
       turn_username: "callingflow",
       turn_servers: ["turn:telephone.eltcorporate.com:3478?transport=udp", "turn:telephone.eltcorporate.com:3478?transport=tcp"],
+      office_turn_servers: ["turn:192.168.0.103:3479?transport=udp", "turn:192.168.0.103:3479?transport=tcp"],
     });
   } catch (error) {
     const statusCode = (error as { statusCode?: number }).statusCode;

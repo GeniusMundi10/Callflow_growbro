@@ -27,7 +27,7 @@ import {
 } from "sip.js";
 import { useAuth } from "./AuthContext";
 import { currentAccessToken, restoreSession } from "../lib/auth";
-import { mediaWarning, sipFailure, sipProgress, summarizeMediaStats, type CallPhase, type MediaSnapshot } from "../lib/callProgress";
+import { mediaWarning, outboundTone, sipFailure, sipProgress, summarizeMediaStats, type CallPhase, type MediaSnapshot } from "../lib/callProgress";
 import {
   fetchAgentCallPreference,
   fetchRoutes,
@@ -451,6 +451,7 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
           setIncoming(null);
           setRemoteName("");
           setState(userAgentsRef.current.size ? "registered" : enabled ? "error" : "offline");
+          window.dispatchEvent(new Event("callingflow:call-ended"));
           setMessage(callEndingMessageRef.current ?? (userAgentsRef.current.size ? "Call ended. Ready for the next call." : enabled ? "Call ended. Reconnecting browser phone automatically…" : "Call ended."));
         }
       });
@@ -486,6 +487,7 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
         usernames?: string[];
         turn_username?: string;
         turn_servers?: string[];
+        office_turn_servers?: string[];
         error?: string;
       };
       if (!response.ok || !payload.password) {
@@ -525,7 +527,7 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
                 iceServers: [
                   { urls: "stun:stun.l.google.com:19302" },
                   ...(payload.turn_servers?.length && payload.turn_username && payload.password
-                    ? [{ urls: payload.turn_servers, username: payload.turn_username, credential: payload.password }]
+                    ? [{ urls: [...(payload.office_turn_servers ?? []), ...payload.turn_servers], username: payload.turn_username, credential: payload.password }]
                     : []),
                 ],
               },
@@ -682,18 +684,20 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
   }, [incoming]);
 
   useEffect(() => {
-    if (state !== "ringing") return;
+    const tone = outboundTone(state);
+    if (!tone) return;
     const ctx = toneContextRef.current;
     if (!ctx) return;
     const oscillators: OscillatorNode[] = [];
     const ring = () => {
       if (ctx.state === "closed") return;
+      void ctx.resume();
       const start = ctx.currentTime;
       const gain = ctx.createGain();
       gain.gain.setValueAtTime(0.0001, start);
-      gain.gain.exponentialRampToValueAtTime(0.16, start + 0.02);
-      gain.gain.setValueAtTime(0.16, start + 0.9);
-      gain.gain.exponentialRampToValueAtTime(0.0001, start + 1);
+      gain.gain.exponentialRampToValueAtTime(tone.volume, start + 0.02);
+      gain.gain.setValueAtTime(tone.volume, start + tone.duration - 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + tone.duration);
       gain.connect(ctx.destination);
       let remaining = 2;
       [400, 450].forEach((frequency) => {
@@ -701,13 +705,13 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
         oscillator.frequency.value = frequency;
         oscillator.connect(gain);
         oscillator.start(start);
-        oscillator.stop(start + 1.05);
+        oscillator.stop(start + tone.duration + 0.05);
         oscillators.push(oscillator);
         oscillator.onended = () => { oscillator.disconnect(); remaining -= 1; if (!remaining) gain.disconnect(); const index = oscillators.indexOf(oscillator); if (index >= 0) oscillators.splice(index, 1); };
       });
     };
     ring();
-    const timer = window.setInterval(ring, 4000);
+    const timer = window.setInterval(ring, tone.interval);
     return () => { window.clearInterval(timer); oscillators.forEach((oscillator) => { try { oscillator.stop(); } catch { /* Already stopped. */ } }); };
   }, [state]);
 

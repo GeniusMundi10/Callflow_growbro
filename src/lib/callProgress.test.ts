@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { mediaWarning, sipFailure, sipProgress, summarizeMediaStats } from "./callProgress";
+import { mediaWarning, outboundTone, sipFailure, sipProgress, summarizeMediaStats } from "./callProgress";
 
 describe("call feedback", () => {
+  it("plays local feedback for dialing and 183 progress, stopping on answer or termination", () => {
+    expect(outboundTone("dialing")?.duration).toBe(0.18);
+    expect(outboundTone("progress")?.duration).toBe(1);
+    expect(outboundTone("ringing")?.volume).toBe(0.24);
+    for (const phase of ["in-call", "incoming", "registered", "offline", "error"]) expect(outboundTone(phase)).toBeNull();
+    expect(outboundTone("progress", true)).toBeNull();
+  });
   it("distinguishes actual ringing from carrier progress", () => { expect(sipProgress(180).phase).toBe("ringing"); expect(sipProgress(183).phase).toBe("progress"); expect(sipProgress(100).phase).toBe("dialing"); });
   it("interprets SIP and Q850 outcomes without inventing switched-off status", () => { expect(sipFailure(486).phase).toBe("busy"); expect(sipFailure(503, "Q.850;cause=17").phase).toBe("busy"); expect(sipFailure(603).phase).toBe("declined"); expect(sipFailure(480).phase).toBe("unavailable"); expect(sipFailure(408).phase).toBe("no-answer"); expect(sipFailure(487, null, true).phase).toBe("cancelled"); });
   it("reports packets and candidate types, never candidate addresses", () => {

@@ -29,11 +29,11 @@ export function PresenceDot({ presence }: { presence: Presence }) {
   const map: Record<Presence, { color: string; label: string }> = {
     available: { color: "bg-accent", label: "Available" },
     on_call: { color: "bg-cobalt", label: "On call" },
-    offline: { color: "bg-slate-300", label: "Offline" },
+    offline: { color: "bg-faint", label: "Offline" },
   };
   const { color, label } = map[presence];
   return (
-    <span className="inline-flex items-center gap-1.5 text-xs text-slate-500">
+    <span className="inline-flex items-center gap-1.5 text-xs text-secondary">
       <span
         className={`h-2 w-2 rounded-full ${color} ${
           presence === "on_call" ? "live-dot" : ""
@@ -46,12 +46,12 @@ export function PresenceDot({ presence }: { presence: Presence }) {
 
 export function CallStatusBadge({ status }: { status: CallStatus }) {
   const map: Record<CallStatus, { bg: string; text: string; label: string }> = {
-    ringing: { bg: "bg-amber-100", text: "text-amber-700", label: "Ringing" },
-    ongoing: { bg: "bg-cobalt/10", text: "text-cobalt", label: "In progress" },
-    answered: { bg: "bg-accent/15", text: "text-accent-dark", label: "Answered" },
-    completed: { bg: "bg-accent/15", text: "text-accent-dark", label: "Completed" },
-    missed: { bg: "bg-red-100", text: "text-red-600", label: "Missed" },
-    failed: { bg: "bg-red-100", text: "text-red-600", label: "Failed" },
+    ringing: { bg: "bg-warning-soft", text: "text-warning", label: "Ringing" },
+    ongoing: { bg: "bg-cobalt/10", text: "text-brand", label: "In progress" },
+    answered: { bg: "bg-accent/15", text: "text-success", label: "Answered" },
+    completed: { bg: "bg-accent/15", text: "text-success", label: "Completed" },
+    missed: { bg: "bg-danger-soft", text: "text-danger", label: "Missed" },
+    failed: { bg: "bg-danger-soft", text: "text-danger", label: "Failed" },
   };
   const s = map[status];
   return (
@@ -78,15 +78,15 @@ export function StatCard({
   icon?: React.ReactNode;
 }) {
   return (
-    <div className="rounded-2xl border border-slate-200 bg-white p-5">
+    <div className="surface-card rounded-xl border border-line bg-panel p-5">
       <div className="flex items-center justify-between">
-        <p className="text-sm text-slate-500">{label}</p>
-        {icon && <span className="text-slate-400">{icon}</span>}
+        <p className="text-sm text-secondary">{label}</p>
+        {icon && <span className="text-muted">{icon}</span>}
       </div>
-      <p className="mt-2 text-3xl font-semibold tracking-tight text-ink">
+      <p className="metric-value mt-2 text-3xl font-semibold tracking-tight text-primary">
         {value}
       </p>
-      {sub && <p className="mt-1 text-xs text-slate-400">{sub}</p>}
+      {sub && <p className="mt-1 text-xs text-muted">{sub}</p>}
     </div>
   );
 }

@@ -80,14 +80,14 @@ export function CallingModal({
 
   return (
     <div className="fixed inset-0 z-[95] flex items-center justify-center bg-navy-950/60 p-4">
-      <div className="w-full max-w-sm rounded-3xl bg-white p-8 text-center shadow-2xl">
+      <div className="w-full max-w-sm rounded-3xl bg-panel p-8 text-center shadow-2xl">
         <div
           className={`mx-auto flex h-20 w-20 items-center justify-center rounded-full ${
             phase === "connected"
               ? "bg-accent/15 text-accent-dark"
               : phase === "no-answer"
-              ? "bg-red-100 text-red-500"
-              : "bg-cobalt/10 text-cobalt"
+              ? "bg-danger-soft text-danger"
+              : "bg-cobalt/10 text-brand"
           }`}
         >
           <Phone
@@ -100,8 +100,8 @@ export function CallingModal({
           />
         </div>
 
-        <p className="mt-5 text-lg font-semibold text-ink">{number}</p>
-        <p className="mt-1 text-sm text-slate-500">
+        <p className="mt-5 text-lg font-semibold text-primary">{number}</p>
+        <p className="mt-1 text-sm text-secondary">
           {phase === "dialing" && "Dialing…"}
           {phase === "ringing" && "Ringing…"}
           {phase === "connected" && `Connected · ${formatDuration(seconds)}`}
@@ -119,7 +119,7 @@ export function CallingModal({
         ) : phase === "no-answer" || phase === "ended" ? (
           <button
             onClick={onClose}
-            className="mt-8 inline-flex items-center gap-2 rounded-full bg-ink px-6 py-3 text-sm font-medium text-white hover:bg-navy-800"
+            className="mt-8 inline-flex items-center gap-2 rounded-full bg-action px-6 py-3 text-sm font-medium text-white hover:bg-navy-800"
           >
             Close
           </button>
@@ -132,7 +132,7 @@ export function CallingModal({
               }
               onClose();
             }}
-            className="mt-8 inline-flex items-center gap-2 rounded-full border border-slate-200 px-6 py-3 text-sm font-medium text-slate-600 hover:bg-slate-50"
+            className="mt-8 inline-flex items-center gap-2 rounded-full border border-line px-6 py-3 text-sm font-medium text-secondary hover:bg-subtle"
           >
             <PhoneOff size={16} /> Cancel
           </button>

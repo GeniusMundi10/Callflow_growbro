@@ -95,17 +95,17 @@ export function MobileCallSyncPanel({ onSynced }: { onSynced?: () => void }) {
   };
 
   return (
-    <section className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6">
+    <section className="rounded-2xl border border-line bg-panel p-5 sm:p-6">
       <div className="flex items-start justify-between gap-4">
         <div className="flex items-start gap-3">
-          <span className="rounded-xl bg-cobalt/10 p-2.5 text-cobalt"><Smartphone size={18} /></span>
+          <span className="rounded-xl bg-cobalt/10 p-2.5 text-brand"><Smartphone size={18} /></span>
           <div>
-            <p className="text-xs font-semibold uppercase tracking-[0.16em] text-slate-400">Mobile call sync</p>
-            <h2 className="mt-1.5 text-lg font-semibold text-ink">Automatic phone call sync</h2>
-            <p className="mt-1.5 max-w-2xl text-sm leading-6 text-slate-500">Give access once to your call log and recording folder. CallingFlow will automatically import calls, attach matching recordings, and send them for processing.</p>
+            <p className="text-xs font-semibold uppercase tracking-[0.16em] text-muted">Mobile call sync</p>
+            <h2 className="mt-1.5 text-lg font-semibold text-primary">Automatic phone call sync</h2>
+            <p className="mt-1.5 max-w-2xl text-sm leading-6 text-secondary">Give access once to your call log and recording folder. CallingFlow will automatically import calls, attach matching recordings, and send them for processing.</p>
           </div>
         </div>
-        <ShieldCheck className="shrink-0 text-emerald-600" size={20} />
+        <ShieldCheck className="shrink-0 text-success" size={20} />
       </div>
       <div className="mt-5 grid gap-3 sm:grid-cols-2">
         <StatusRow icon={<PhoneCall size={15} />} label="Phone call details" ready={permissionsReady} />
@@ -113,17 +113,17 @@ export function MobileCallSyncPanel({ onSynced }: { onSynced?: () => void }) {
       </div>
       <div className="mt-5 flex flex-wrap gap-2">
         {!permissionsReady && <button onClick={() => void requestAccess()} disabled={busy !== null} className="inline-flex items-center gap-2 rounded-xl bg-cobalt px-3.5 py-2.5 text-sm font-semibold text-white transition hover:bg-navy-800 disabled:opacity-50">{busy === "permissions" ? <Loader2 size={15} className="animate-spin" /> : <ShieldCheck size={15} />} Grant call access</button>}
-        {permissionsReady && <button onClick={() => void chooseFolder()} disabled={busy !== null} className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-600 transition hover:border-cobalt/30 hover:text-cobalt disabled:opacity-50">{busy === "folder" ? <Loader2 size={15} className="animate-spin" /> : <FolderOpen size={15} />} {folderReady ? "Change recording folder" : "Choose recording folder"}</button>}
+        {permissionsReady && <button onClick={() => void chooseFolder()} disabled={busy !== null} className="inline-flex items-center gap-2 rounded-xl border border-line bg-panel px-3.5 py-2.5 text-sm font-semibold text-secondary transition hover:border-brand/30 hover:text-brand disabled:opacity-50">{busy === "folder" ? <Loader2 size={15} className="animate-spin" /> : <FolderOpen size={15} />} {folderReady ? "Change recording folder" : "Choose recording folder"}</button>}
         {configured && <button onClick={() => void runAutomaticSync()} disabled={busy !== null} className="inline-flex items-center gap-2 rounded-xl bg-cobalt px-3.5 py-2.5 text-sm font-semibold text-white transition hover:bg-navy-800 disabled:opacity-50">{busy === "sync" ? <Loader2 size={15} className="animate-spin" /> : <PhoneCall size={15} />} {busy === "sync" ? "Syncing…" : "Sync now / retry failed"}</button>}
       </div>
-      {configured && <div className="mt-4 flex items-center gap-2 rounded-xl border border-emerald-100 bg-emerald-50/70 px-3.5 py-2.5 text-xs font-medium text-emerald-800"><CheckCircle2 size={15} /> {busy === "sync" ? "Syncing phone calls automatically…" : "Automatic sync is active"}</div>}
-      {message && <p className="mt-3 text-xs font-medium text-emerald-700">{message}</p>}
-      {error && <p className="mt-3 whitespace-pre-line rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs leading-5 text-amber-800">Some items could not upload yet. They remain queued and will retry automatically.{"\n"}{error}</p>}
-      <p className="mt-4 text-[11px] leading-5 text-slate-400">After setup, sync runs automatically when the app opens and every five minutes while it is open. New calls and matching recordings are deduplicated, linked to the same call log, and sent through the existing analytics process.</p>
+      {configured && <div className="mt-4 flex items-center gap-2 rounded-xl border border-success/20 bg-success-soft/70 px-3.5 py-2.5 text-xs font-medium text-success"><CheckCircle2 size={15} /> {busy === "sync" ? "Syncing phone calls automatically…" : "Automatic sync is active"}</div>}
+      {message && <p className="mt-3 text-xs font-medium text-success">{message}</p>}
+      {error && <p className="mt-3 whitespace-pre-line rounded-xl border border-warning/20 bg-warning-soft px-3.5 py-2.5 text-xs leading-5 text-warning">Some items could not upload yet. They remain queued and will retry automatically.{"\n"}{error}</p>}
+      <p className="mt-4 text-[11px] leading-5 text-muted">After setup, sync runs automatically when the app opens and every five minutes while it is open. New calls and matching recordings are deduplicated, linked to the same call log, and sent through the existing analytics process.</p>
     </section>
   );
 }
 
 function StatusRow({ icon, label, ready, detail }: { icon: React.ReactNode; label: string; ready: boolean; detail?: string }) {
-  return <div className={`flex items-center gap-3 rounded-xl border px-3.5 py-3 ${ready ? "border-emerald-100 bg-emerald-50/60" : "border-slate-200 bg-slate-50"}`}><span className={ready ? "text-emerald-600" : "text-slate-400"}>{ready ? <CheckCircle2 size={16} /> : icon}</span><div><p className="text-sm font-semibold text-ink">{label}</p><p className={`mt-0.5 text-xs ${ready ? "text-emerald-700" : "text-slate-400"}`}>{detail ?? (ready ? "Access granted" : "Access required")}</p></div></div>;
+  return <div className={`flex items-center gap-3 rounded-xl border px-3.5 py-3 ${ready ? "border-success/20 bg-success-soft/60" : "border-line bg-subtle"}`}><span className={ready ? "text-success" : "text-muted"}>{ready ? <CheckCircle2 size={16} /> : icon}</span><div><p className="text-sm font-semibold text-primary">{label}</p><p className={`mt-0.5 text-xs ${ready ? "text-success" : "text-muted"}`}>{detail ?? (ready ? "Access granted" : "Access required")}</p></div></div>;
 }

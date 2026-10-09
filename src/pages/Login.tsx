@@ -1,9 +1,10 @@
 import { useState, type FormEvent } from "react";
-import { ArrowRight, Eye, EyeOff, KeyRound, Loader2, Mail } from "lucide-react";
+import { ArrowRight, Eye, EyeOff, KeyRound, Loader2, Mail, UserRound, Phone, CheckCircle2 } from "lucide-react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import eltLogo from "../assets/elt-corporate-logo.png";
 import { useAuth } from "../context/AuthContext";
 import { AppearanceToggle } from "../components/AppearanceToggle";
+import { registerAccount } from "../lib/registerAccount";
 import { CorporateFooter } from "../components/CorporateFooter";
 
 export function Login() {
@@ -11,6 +12,11 @@ export function Login() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const roleFilter = searchParams.get("role");
+  const [creating, setCreating] = useState(searchParams.get("mode") === "signup");
+  const [fullName, setFullName] = useState("");
+  const [mobile, setMobile] = useState("");
+  const [confirmation, setConfirmation] = useState("");
+  const [registered, setRegistered] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -27,6 +33,13 @@ export function Login() {
     }
     setSubmitting(true);
     try {
+      if (creating) {
+        if (password !== confirmation) throw new Error("Passwords do not match.");
+        await registerAccount({ full_name: fullName, email, mobile, password });
+        setRegistered(true);
+        setPassword(""); setConfirmation("");
+        return;
+      }
       const signedInUser = await login(email, password);
       navigate(signedInUser.role === "admin" ? "/admin" : "/agent", { replace: true });
     } catch (err) {
@@ -57,35 +70,43 @@ export function Login() {
             <div className="max-w-md">
               <div className="mb-5 flex justify-end"><AppearanceToggle /></div>
               <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-brand">{roleFilter === "admin" ? "Admin access" : roleFilter === "sales_agent" ? "Sales access" : "Team access"}</p>
-              <h2 className="mt-3 text-3xl font-semibold tracking-tight text-primary">Welcome back</h2>
-              <p className="mt-2 text-sm leading-6 text-secondary">Sign in to continue to your workspace.</p>
+              <h2 className="mt-3 text-3xl font-semibold tracking-tight text-primary">{creating ? "Create your account" : "Welcome back"}</h2>
+              <p className="mt-2 text-sm leading-6 text-secondary">{creating ? "Join with your ELT Corporate work email. New accounts are sales agents." : "Sign in to continue to your workspace."}</p>
 
-              <form onSubmit={(event) => void handleSubmit(event)} className="mt-8 space-y-4">
+              {registered && <div role="status" className="mt-5 rounded-xl border border-success/20 bg-success-soft p-4 text-sm leading-6 text-success"><CheckCircle2 size={18} className="mb-2" /><strong>Verify your work email</strong><p>Check your ELT inbox for the confirmation link. Your name, email, and mobile number are saved in your sales-agent profile. Verify your email, then sign in.</p><button type="button" onClick={() => { setCreating(false); setRegistered(false); }} className="mt-3 font-semibold underline">Back to sign in</button></div>}
+              {!registered && <form onSubmit={(event) => void handleSubmit(event)} className="mt-6 space-y-4">
+                {creating && <>
+                  <label className="block text-sm font-medium text-secondary">Full name<span className="relative mt-1.5 block"><UserRound size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" /><input required autoComplete="name" maxLength={100} value={fullName} onChange={(event) => setFullName(event.target.value)} placeholder="Your full name" className="w-full rounded-xl border border-line bg-subtle/60 py-3 pl-10 pr-3 text-sm text-primary outline-none focus:border-brand" /></span></label>
+                  <label className="block text-sm font-medium text-secondary">Mobile number<span className="relative mt-1.5 block"><Phone size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" /><input required type="tel" autoComplete="tel" maxLength={20} value={mobile} onChange={(event) => setMobile(event.target.value)} placeholder="10-digit mobile number" className="w-full rounded-xl border border-line bg-subtle/60 py-3 pl-10 pr-3 text-sm text-primary outline-none focus:border-brand" /></span></label>
+                </>}
                 <label className="block text-sm font-medium text-secondary">
                   Email address
                   <span className="relative mt-1.5 block">
                     <Mail size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
-                    <input autoFocus type="email" autoComplete="username" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="name@eltcorporate.com" className="w-full rounded-xl border border-line bg-subtle/60 py-3.5 pl-10 pr-3 text-sm text-primary outline-none transition placeholder:text-muted focus:border-brand focus:bg-panel focus:ring-2 focus:ring-cobalt/10" />
+                    <input required autoFocus type="email" autoComplete="username" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="name@eltcorporate.com" className="w-full rounded-xl border border-line bg-subtle/60 py-3.5 pl-10 pr-3 text-sm text-primary outline-none transition placeholder:text-muted focus:border-brand focus:bg-panel focus:ring-2 focus:ring-cobalt/10" />
                   </span>
                 </label>
+                {creating && <p className="text-[11px] text-muted">Only @eltcorporate.com email addresses can register.</p>}
                 <label className="block text-sm font-medium text-secondary">
                   Password
                   <span className="relative mt-1.5 block">
                     <KeyRound size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
-                    <input type={showPassword ? "text" : "password"} autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Enter your password" className="w-full rounded-xl border border-line bg-subtle/60 py-3.5 pl-10 pr-11 text-sm text-primary outline-none transition placeholder:text-muted focus:border-brand focus:bg-panel focus:ring-2 focus:ring-cobalt/10" />
+                    <input required minLength={creating ? 8 : undefined} maxLength={128} type={showPassword ? "text" : "password"} autoComplete={creating ? "new-password" : "current-password"} value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Enter your password" className="w-full rounded-xl border border-line bg-subtle/60 py-3.5 pl-10 pr-11 text-sm text-primary outline-none transition placeholder:text-muted focus:border-brand focus:bg-panel focus:ring-2 focus:ring-cobalt/10" />
                     <button type="button" onClick={() => setShowPassword((visible) => !visible)} className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-muted hover:bg-raised hover:text-secondary" aria-label={showPassword ? "Hide password" : "Show password"}>{showPassword ? <EyeOff size={16} /> : <Eye size={16} />}</button>
                   </span>
                 </label>
+                {creating && <label className="block text-sm font-medium text-secondary">Confirm password<input required type="password" autoComplete="new-password" value={confirmation} onChange={(event) => setConfirmation(event.target.value)} placeholder="Enter password again" className="mt-1.5 w-full rounded-xl border border-line bg-subtle/60 px-3 py-3 text-sm text-primary outline-none focus:border-brand" /><span className="mt-1.5 block text-[11px] text-muted">Use at least 8 characters. Admin assigns calling numbers after registration.</span></label>}
                 {error && <div role="alert" className="rounded-xl border border-danger/20 bg-danger-soft px-3.5 py-3 text-sm leading-5 text-danger">{error}</div>}
                 <button type="submit" disabled={submitting || restoring} className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-cobalt px-4 py-3.5 text-sm font-semibold text-white transition hover:bg-navy-800 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-60">
                   {submitting ? <Loader2 size={16} className="animate-spin" /> : <ArrowRight size={16} />}
-                  {submitting ? "Signing in…" : "Sign in"}
+                  {submitting ? (creating ? "Creating account…" : "Signing in…") : creating ? "Create account" : "Sign in"}
                 </button>
-              </form>
+              </form>}
 
-              <div className="mt-7 border-t border-soft pt-5">
+              {!registered && <div className="mt-5 text-center text-xs text-secondary">{creating ? "Already have an account?" : "New to CallingFlow?"} <button type="button" disabled={submitting} onClick={() => { setCreating(!creating); setError(null); setPassword(""); setConfirmation(""); }} className="ml-1 font-semibold text-brand hover:underline">{creating ? "Sign in" : "Create account"}</button></div>}
+              <div className="mt-5 border-t border-soft pt-4">
                 <button type="button" onClick={() => setShowAccessHelp((open) => !open)} className="text-sm font-semibold text-brand hover:text-navy-800">Need an account or password help?</button>
-                {showAccessHelp && <div className="mt-3 rounded-xl bg-subtle p-3.5 text-xs leading-5 text-secondary"><p>Accounts are created for the ELT Corporate team by the administrator. You can change your password after signing in from the key icon in the top bar.</p><a className="mt-2 inline-flex font-semibold text-brand hover:underline" href="mailto:priya.nair@eltcorporate.com?subject=CallingFlow%20account%20request">Request account access</a></div>}
+                {showAccessHelp && <div className="mt-3 rounded-xl bg-subtle p-3.5 text-xs leading-5 text-secondary"><p>Register with your ELT Corporate email, or contact your administrator if your profile already exists. You can change your password after signing in from the key icon in the top bar.</p><a className="mt-2 inline-flex font-semibold text-brand hover:underline" href="mailto:priya.nair@eltcorporate.com?subject=CallingFlow%20account%20request">Request account access</a></div>}
               </div>
             </div>
             <CorporateFooter className="mt-10" />

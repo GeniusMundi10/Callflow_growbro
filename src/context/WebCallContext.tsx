@@ -1,3 +1,4 @@
+import { apiUrl } from "../lib/apiUrl";
 import {
   createContext,
   useCallback,
@@ -477,7 +478,7 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
       await restoreSession();
       const token = currentAccessToken();
       if (!token) throw new Error("Your session expired. Please sign in again.");
-      const response = await fetch("/api/webrtc/credentials", {
+      const response = await fetch(apiUrl("/api/webrtc/credentials"), {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify({ agent_name: agentName }),

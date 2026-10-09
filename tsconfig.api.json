@@ -20,6 +20,7 @@
     "api/zoho/**/*.ts",
     "api/mobile/**/*.ts",
     "api/operations/**/*.ts",
-    "api/webrtc/**/*.ts"
+    "api/webrtc/**/*.ts",
+    "api/auth/**/*.ts"
   ]
 }

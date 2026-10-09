@@ -1,3 +1,4 @@
+import { nativeCors } from "../_lib/nativeCors.js";
 type AnyRecord = Record<string, unknown>;
 
 function config() {
@@ -81,6 +82,7 @@ function retryIsDue(row: AnyRecord, now: number) {
 }
 
 export default async function handler(req: any, res: any) {
+  if (nativeCors(req, res, "GET")) return;
   res.setHeader("Cache-Control", "no-store");
   if (req.method !== "GET") return res.status(405).json({ error: "Method not allowed" });
   try {

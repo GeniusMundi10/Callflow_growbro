@@ -1,3 +1,4 @@
+import { nativeCors } from "../_lib/nativeCors.js";
 import { authenticatedAgent } from "../mobile/_lib.js";
 
 function getConfig() {
@@ -9,6 +10,7 @@ function getConfig() {
 }
 
 export default async function handler(req: any, res: any) {
+  if (nativeCors(req, res, "POST")) return;
   res.setHeader("Cache-Control", "no-store, max-age=0");
   if (req.method !== "POST") {
     res.setHeader("Allow", "POST");

@@ -1,3 +1,4 @@
+import { nativeCors } from "../_lib/nativeCors.js";
 import { enqueueRecording, processRecording } from "./_lib/callAnalytics.js";
 
 type Row = { id: string; agent_name?: string | null; upload_status?: string | null };
@@ -23,6 +24,7 @@ async function request(path: string, init: RequestInit = {}) {
 }
 
 export default async function handler(req: any, res: any) {
+  if (nativeCors(req, res, "POST")) return;
   res.setHeader("Cache-Control", "no-store");
   if (req.method !== "POST") return res.status(405).json({ error: "Method not allowed" });
   const accessToken = token(req);
@@ -32,7 +34,7 @@ export default async function handler(req: any, res: any) {
     const email = authUser.email?.trim().toLowerCase();
     if (!email) return res.status(403).json({ error: "CallingFlow account not found" });
     const adminEmail = (process.env.CALLINGFLOW_ADMIN_EMAIL || "priya.nair@eltcorporate.com").trim().toLowerCase();
-    const isAdmin = authUser.user_metadata?.role === "admin" || email === adminEmail || email === "priya@mukku.ai";
+    const isAdmin = email === adminEmail || email === "priya@mukku.ai";
     const recordingId = typeof req.body?.recording_id === "string" ? req.body.recording_id : "";
     if (!recordingId) return res.status(400).json({ error: "recording_id is required" });
     const recordings = await request(`/rest/v1/call_recordings?select=id,agent_name,upload_status&id=eq.${encodeURIComponent(recordingId)}&limit=1`) as Row[];

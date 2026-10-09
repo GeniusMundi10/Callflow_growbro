@@ -6,7 +6,7 @@ type AnyRecord = Record<string, any>;
 export const MAX_ANALYTICS_ATTEMPTS = 6;
 export function analysisRetryDue(row: AnyRecord, now = Date.now()) {
   if (row.analysis_status === "processing" || row.analysis_status === "completed") return false;
-  if (Number(row.processing_attempts || 0) >= MAX_ANALYTICS_ATTEMPTS) return false;
+  if (Number(row.consecutive_failures ?? row.processing_attempts ?? 0) >= MAX_ANALYTICS_ATTEMPTS) return false;
   return !row.next_attempt_at || new Date(row.next_attempt_at).getTime() <= now;
 }
 
@@ -447,7 +447,14 @@ export function createOpenAiWavChunks(bytes: Uint8Array) {
   return chunks;
 }
 
-async function transcribe(recording: AnyRecord) {
+interface TranscriptionResult {
+  text: string;
+  language: string | null;
+  duration: null;
+  checkpoint?: AnyRecord;
+}
+
+async function transcribe(recording: AnyRecord, checkpoint?: AnyRecord | null): Promise<TranscriptionResult> {
   const { openAiKey, wisprFlowKey } = config();
   const file = await downloadRecording(recording);
   const provider = process.env.CALLINGFLOW_TRANSCRIPTION_PROVIDER || (wisprFlowKey ? "wispr" : "openai");
@@ -456,9 +463,15 @@ async function transcribe(recording: AnyRecord) {
     const model = process.env.OPENAI_TRANSCRIPTION_MODEL || "gpt-4o-transcribe";
     const wav = file.filename.toLowerCase().endsWith(".wav");
     const chunks = wav ? createOpenAiWavChunks(file.bytes) : [file.bytes];
-    const texts: string[] = [];
-    let language: string | null = null;
-    for (const chunk of chunks) {
+    const signature = `${file.filename}:${file.bytes.length}:${model}:pcm16-300s-v1`;
+    const resumable = chunks.length > 1;
+    const saved = checkpoint?.signature === signature && Array.isArray(checkpoint.texts) ? checkpoint : null;
+    const texts: string[] = saved?.texts ?? [];
+    let language: string | null = saved?.language ?? null;
+    const first = saved?.next_index ?? 0;
+    const end = resumable ? Math.min(first + 1, chunks.length) : chunks.length;
+    for (let index = first; index < end; index += 1) {
+      const chunk = chunks[index];
       if (chunk.length > 25 * 1024 * 1024) throw new Error("Recording exceeds the transcription upload limit; upload a smaller audio file");
       const form = new FormData();
       form.append("file", new Blob([new Uint8Array(chunk).buffer], { type: wav ? "audio/wav" : file.contentType }), wav ? "call.wav" : file.filename);
@@ -475,10 +488,11 @@ async function transcribe(recording: AnyRecord) {
       if (typeof result.text !== "string" || !result.text.trim()) throw new Error("OpenAI transcription returned an empty transcript");
       const text = result.text.trim();
       if (/transcribe faithfully|do not invent words|do not use devanagari|preserve names, phone numbers/i.test(text)) throw new Error("Transcription returned instruction-like hallucinated text");
-      texts.push(text);
+      texts.push(resumable ? await romanizeTranscript(text) : text);
       language = result.language || language;
     }
-    return { text: await romanizeTranscript(texts.join("\n\n")), language: language || "en", duration: null };
+    if (resumable && first < chunks.length) return { text: "", language: language || "en", duration: null, checkpoint: { signature, next_index: end, total: chunks.length, texts, language } };
+    return { text: resumable ? texts.join("\n\n") : await romanizeTranscript(texts.join("\n\n")), language: language || "en", duration: null };
   }
   if (provider !== "wispr" || !wisprFlowKey) throw new Error(`Unsupported transcription provider: ${provider}`);
   const chunks = createWisprChunks(file.bytes);
@@ -608,7 +622,8 @@ export async function processRecording(recordingId: string) {
   }
   try {
     const reuseTranscript = existing?.transcript_status === "completed" && typeof existing.transcript === "string" && existing.transcript.trim().length > 0;
-    const tx = reuseTranscript ? { text: existing.transcript as string, language: existing.transcript_language || "en", duration: null } : await transcribe(recording);
+    const tx = reuseTranscript ? { text: existing.transcript as string, language: existing.transcript_language || "en", duration: null } : await transcribe(recording, existing?.transcription_checkpoint);
+    if ("checkpoint" in tx && tx.checkpoint) return await upsertAnalysis({ recording_id: recordingId, transcription_checkpoint: tx.checkpoint, transcript_status: "pending", analysis_status: "pending", analysis_error: null, locked_at: null, next_attempt_at: null, consecutive_failures: 0 });
     if (!reuseTranscript) await upsertAnalysis({ recording_id: recordingId, transcript: tx.text, transcript_language: tx.language, transcript_status: "completed", analysis_status: "processing" });
     const analysis = await analyzeTranscript(recording, tx.text);
     const lead = computeLeadScore(analysis.buyingUrgency, analysis.potentialRevenueBand);
@@ -634,7 +649,7 @@ export async function processRecording(recordingId: string) {
       improvement_areas: analysis.improvementAreas,
       recommended_actionables: analysis.recommendedActionables,
     };
-    if (scoringBackfill) return await upsertAnalysis({ recording_id: recordingId, ...scoringFields, analysis_status: "completed", transcript_status: "completed", analysis_error: null, locked_at: null, next_attempt_at: null, analyzed_at: new Date().toISOString() });
+    if (scoringBackfill) return await upsertAnalysis({ recording_id: recordingId, ...scoringFields, analysis_status: "completed", transcript_status: "completed", analysis_error: null, locked_at: null, next_attempt_at: null, analyzed_at: new Date().toISOString(), consecutive_failures: 0, transcription_checkpoint: null });
     return await upsertAnalysis({
       recording_id: recordingId,
       transcript: tx.text,
@@ -666,12 +681,15 @@ export async function processRecording(recordingId: string) {
       analyzed_at: new Date().toISOString(),
       next_attempt_at: null,
       locked_at: null,
+      consecutive_failures: 0,
+      transcription_checkpoint: null,
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Analytics processing failed";
-    const retryDelayMinutes = Math.min(60, Math.max(5, 2 ** Math.min(attempts, 6)));
+    const failures = Number(existing?.consecutive_failures || 0) + 1;
+    const retryDelayMinutes = Math.min(60, Math.max(5, 2 ** Math.min(failures, 6)));
     const current = await getExistingAnalysis(recordingId).catch(() => null);
-    await upsertAnalysis({ recording_id: recordingId, transcript_status: typeof current?.transcript === "string" && current.transcript.trim() ? "completed" : "failed", analysis_status: "failed", analysis_error: message, next_attempt_at: attempts >= MAX_ANALYTICS_ATTEMPTS ? null : new Date(Date.now() + retryDelayMinutes * 60 * 1000).toISOString(), locked_at: null }).catch(() => {});
+    await upsertAnalysis({ recording_id: recordingId, transcript_status: typeof current?.transcript === "string" && current.transcript.trim() ? "completed" : "failed", analysis_status: "failed", analysis_error: message, consecutive_failures: failures, next_attempt_at: failures >= MAX_ANALYTICS_ATTEMPTS ? null : new Date(Date.now() + retryDelayMinutes * 60 * 1000).toISOString(), locked_at: null }).catch(() => {});
     throw error;
   }
 }
@@ -695,7 +713,7 @@ export async function getPendingRecordingIds(limit = 3) {
     body: JSON.stringify({ analysis_status: "pending", transcript_status: "pending", locked_at: null, next_attempt_at: null, analysis_error: "Recovered stale analytics lock" }),
   });
   const cappedLimit = Math.min(Math.max(limit, 1), 10);
-  const response = await supabaseRequest(`/rest/v1/${ANALYSIS_TABLE}?select=recording_id&analysis_status=in.(pending,failed)&processing_attempts=lt.${MAX_ANALYTICS_ATTEMPTS}&or=(next_attempt_at.is.null,next_attempt_at.lte.${now})&order=created_at.asc&limit=${cappedLimit}`, { headers: { Accept: "application/json" } });
+  const response = await supabaseRequest(`/rest/v1/${ANALYSIS_TABLE}?select=recording_id&analysis_status=in.(pending,failed)&consecutive_failures=lt.${MAX_ANALYTICS_ATTEMPTS}&or=(next_attempt_at.is.null,next_attempt_at.lte.${now})&order=created_at.asc&limit=${cappedLimit}`, { headers: { Accept: "application/json" } });
   const pending = await response.json() as Array<{ recording_id: string }>;
   if (pending.length >= cappedLimit) return pending;
 

@@ -113,6 +113,16 @@ describe("resolveOutboundAgentIdentity", () => {
   });
 });
 
+describe("legacy mobile browser usernames", () => {
+  it("prefers the actual historical web owner even when the outbound DID points at a legacy mobile route", () => {
+    const periods = [
+      { route_id: "legacy", did_e164: "+911144454646", source_name: "Legacy", agent_id: "bhavya", agent_name: "Bhavya", agent_mobile: "9000000000", effective_from: "1970-01-01", effective_to: null, web_username: "ETL_Corb_7", delivery_mode: "mobile" as const },
+      { route_id: "current", did_e164: "+911144454643", source_name: "Current", agent_id: "deepak", agent_name: "Deepak Prasad", agent_mobile: "9000000001", effective_from: "2026-09-26", effective_to: null, web_username: "ETL_Corb_7", delivery_mode: "web" as const },
+    ];
+    expect(resolveOutboundAgentIdentity({ channel: "PJSIP/ETL_Corb_7-abc", destination_channel: null, caller_name: null, extension: "207", did_e164: "+911144454646", started_at: "2026-10-08" }, routes, periods).agent_name).toBe("Deepak Prasad");
+  });
+});
+
 describe("mergeHistoricalRows", () => {
   it("adds new rows while retaining historical rows missing from a bounded refresh", () => {
     expect(mergeHistoricalRows([{ id: "old" }, { id: "older" }], [{ id: "new" }, { id: "old" }])).toEqual([

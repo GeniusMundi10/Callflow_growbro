@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { enqueueRecording } from "../analytics/_lib/callAnalytics.js";
-import { authenticatedAgent, createSignedUploadUrl, mobileRecordKey, mobileStoragePath, parseJsonBody, recordingContentType, safeFilename, setCors, supabaseJson } from "./_lib.js";
+import { authenticatedAgent, createSignedUploadUrl, mobileRecordKey, mayStoreCall, workNumberTails, mobileStoragePath, parseJsonBody, recordingContentType, safeFilename, setCors, supabaseJson } from "./_lib.js";
 
 function isoFromMillis(value: unknown) {
   const millis = Number(value);
@@ -24,6 +24,36 @@ function answeredFor(call: any) {
   return call.call_type === "answered" && Number(call.duration_seconds) > 0;
 }
 
+const PBX_MATCH_WINDOW_MS = 120_000;
+const PBX_DURATION_TOLERANCE_S = 30;
+
+/**
+ * A call forwarded from a DID to the agent's mobile is recorded by the PBX AND by the phone. Skip the phone copy only
+ * when the PBX has an ANSWERED leg to this agent at the same time, with similar length, whose recording has audio.
+ * Failed/unanswered PBX legs never count: the phone's call is then the only real record.
+ */
+export async function pbxAlreadyHasCall(agent: { full_name: string; mobile: string }, startedAtIso: string, durationSeconds: number) {
+  const started = new Date(startedAtIso).getTime();
+  const from = new Date(started - PBX_MATCH_WINDOW_MS).toISOString();
+  const to = new Date(started + PBX_MATCH_WINDOW_MS).toISOString();
+  const rows = await supabaseJson<Array<{ record_key: string; duration_seconds: number | null; destination: string | null; called_number: string | null; agent_name: string | null; unique_id: string | null; call_identity_id: string | null }>>(
+    `/rest/v1/telephony_cdr_records?select=record_key,duration_seconds,destination,called_number,agent_name,unique_id,call_identity_id&disposition=eq.ANSWERED&billable_seconds=gt.0&record_key=not.like.mobile:*&started_at=gte.${encodeURIComponent(from)}&started_at=lte.${encodeURIComponent(to)}&limit=20`,
+  ).catch(() => []);
+  const mobileTail = String(agent.mobile ?? "").replace(/\D/g, "").slice(-10);
+  const candidates = rows.filter((row) => {
+    const toAgent = row.agent_name === agent.full_name || (mobileTail && [row.destination, row.called_number].some((value) => String(value ?? "").replace(/\D/g, "").slice(-10) === mobileTail));
+    return toAgent && Math.abs(Number(row.duration_seconds ?? 0) - durationSeconds) <= PBX_DURATION_TOLERANCE_S + durationSeconds * 0.25;
+  });
+  for (const row of candidates) {
+    const keys = [row.call_identity_id, row.unique_id].filter(Boolean) as string[];
+    if (!keys.length) continue;
+    const identity = row.call_identity_id ? `call_identity_id.eq.${row.call_identity_id}` : `linked_id.eq.${row.unique_id}`;
+    const recordings = await supabaseJson<Array<{ id: string }>>(`/rest/v1/call_recordings?select=id&upload_status=eq.uploaded&size_bytes=gt.44&or=(${identity},unique_id.eq.${row.unique_id ?? ""})&limit=1`).catch(() => []);
+    if (recordings.length) return true;
+  }
+  return false;
+}
+
 function uploadState(body: any) {
   return body.recording_status === "failed" ? "failed" : "uploaded";
 }
@@ -42,10 +72,14 @@ export default async function handler(req: any, res: any) {
   if (req.method === "OPTIONS") return res.status(204).end();
   if (req.method !== "POST") return res.status(405).json({ error: "Method not allowed" });
   try {
-    const agent = await authenticatedAgent(req);
+    const agent = await authenticatedAgent(req, { allowDeviceToken: true });
     const body = parseJsonBody(req);
     const externalId = String(body.external_id ?? "").trim();
     if (!externalId) throw new Error("external_id is required.");
+    // Privacy gate: only calls involving an ELT number (or any call, on an admin-marked company phone) may be stored. Older app versions upload everything; this stops it here.
+    if (!mayStoreCall(agent, body.remote_number, await workNumberTails())) {
+      return res.status(200).json({ ok: true, recording: "ignored_not_work" });
+    }
     const startedAt = isoFromMillis(body.started_at_ms);
     const durationSeconds = Math.max(0, Math.round(Number(body.duration_seconds) || 0));
     const direction = directionFor(body.direction);
@@ -55,6 +89,9 @@ export default async function handler(req: any, res: any) {
     const endedAt = new Date(new Date(startedAt).getTime() + durationSeconds * 1000).toISOString();
     const answered = answeredFor({ call_type: body.call_type, duration_seconds: durationSeconds });
     const disposition = answered ? "ANSWERED" : "NO ANSWER";
+    if (answered && body.finalize_recording !== true && await pbxAlreadyHasCall(agent, startedAt, durationSeconds)) {
+      return res.status(200).json({ ok: true, record_key: recordKey, recording: "skipped_pbx" });
+    }
     const existingRecordings = await supabaseJson<Array<{ id: string; upload_status?: string; filename?: string; storage_path?: string }>>(`/rest/v1/call_recordings?linked_id=eq.${encodeURIComponent(recordKey)}&select=id,upload_status,filename,storage_path&limit=1`);
     const existing = existingRecordings[0];
 

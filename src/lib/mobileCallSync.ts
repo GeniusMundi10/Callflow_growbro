@@ -18,7 +18,28 @@ export type MobileRecordingFile = {
   content_type: string;
 };
 
+export type SetupStatus = {
+  micGranted: boolean;
+  callLogGranted: boolean;
+  notificationsGranted: boolean;
+  recordingFolderSelected: boolean;
+  batteryExempt: boolean;
+  tokenSaved: boolean;
+  syncAll: boolean;
+  lastRunMs: number;
+  lastSummary: string;
+  lastError: string;
+};
+
+export type PermissionGroup = "microphone" | "callLog" | "notifications";
+
 type MobileCallSyncPlugin = {
+  getSetupStatus(): Promise<SetupStatus>;
+  requestGroup(options: { group: PermissionGroup }): Promise<SetupStatus>;
+  requestBatteryExemption(): Promise<SetupStatus>;
+  saveSyncConfig(options: { deviceToken: string; expiresAtMs: number; apiBase?: string }): Promise<SetupStatus>;
+  startBackgroundSync(): Promise<SetupStatus>;
+  syncNow(): Promise<SetupStatus>;
   getStatus(): Promise<{ callLogGranted: boolean; recordingFolderSelected: boolean; recordingFolderUri?: string; platform: string }>;
   requestPermissions(): Promise<{ callLogGranted: boolean; recordingFolderSelected: boolean }>;
   pickRecordingFolder(): Promise<{ recordingFolderSelected: boolean; recordingFolderUri: string }>;

@@ -39,6 +39,14 @@ import java.util.Set;
         @Permission(
             alias = "callLog",
             strings = { Manifest.permission.READ_CALL_LOG, Manifest.permission.READ_PHONE_STATE }
+        ),
+        @Permission(
+            alias = "microphone",
+            strings = { Manifest.permission.RECORD_AUDIO, Manifest.permission.MODIFY_AUDIO_SETTINGS }
+        ),
+        @Permission(
+            alias = "notifications",
+            strings = { Manifest.permission.POST_NOTIFICATIONS }
         )
     }
 )
@@ -77,6 +85,106 @@ public class MobileCallSyncPlugin extends Plugin {
         result.put("callLogGranted", hasCallLogPermission());
         result.put("recordingFolderSelected", prefs().getString(FOLDER_URI, null) != null);
         call.resolve(result);
+    }
+
+    // ---- first-launch setup + background sync control -------------------------------------------------
+
+    private boolean granted(String permission) {
+        return ContextCompat.checkSelfPermission(getContext(), permission) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private JSObject setupStatus() {
+        Context context = getContext();
+        SharedPreferences p = prefs();
+        android.os.PowerManager power = (android.os.PowerManager) context.getSystemService(Context.POWER_SERVICE);
+        JSObject result = new JSObject();
+        result.put("micGranted", granted(Manifest.permission.RECORD_AUDIO));
+        result.put("callLogGranted", hasCallLogPermission() && granted(Manifest.permission.READ_PHONE_STATE));
+        result.put("notificationsGranted", android.os.Build.VERSION.SDK_INT < 33 || granted(Manifest.permission.POST_NOTIFICATIONS));
+        result.put("recordingFolderSelected", p.getString(FOLDER_URI, null) != null);
+        result.put("batteryExempt", power != null && power.isIgnoringBatteryOptimizations(context.getPackageName()));
+        result.put("tokenSaved", SyncStore.tokenValid(context));
+        result.put("syncAll", SyncStore.syncAll(context));
+        result.put("lastRunMs", p.getLong("last_run_ms", 0));
+        result.put("lastSummary", p.getString("last_summary", ""));
+        result.put("lastError", p.getString("last_error", ""));
+        return result;
+    }
+
+    @PluginMethod
+    public void getSetupStatus(PluginCall call) {
+        call.resolve(setupStatus());
+    }
+
+    /** group: "microphone" | "callLog" | "notifications". One system prompt per call, driven by the first-launch screen. */
+    @PluginMethod
+    public void requestGroup(PluginCall call) {
+        String group = call.getString("group", "");
+        if ("notifications".equals(group) && android.os.Build.VERSION.SDK_INT < 33) {
+            call.resolve(setupStatus());
+            return;
+        }
+        if (!"microphone".equals(group) && !"callLog".equals(group) && !"notifications".equals(group)) {
+            call.reject("Unknown permission group.");
+            return;
+        }
+        requestPermissionForAlias(group, call, "groupCallback");
+    }
+
+    @com.getcapacitor.annotation.PermissionCallback
+    public void groupCallback(PluginCall call) {
+        call.resolve(setupStatus());
+    }
+
+    @PluginMethod
+    public void requestBatteryExemption(PluginCall call) {
+        Context context = getContext();
+        android.os.PowerManager power = (android.os.PowerManager) context.getSystemService(Context.POWER_SERVICE);
+        if (power != null && power.isIgnoringBatteryOptimizations(context.getPackageName())) {
+            call.resolve(setupStatus());
+            return;
+        }
+        try {
+            Intent intent = new Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + context.getPackageName()));
+            startActivityForResult(call, intent, "batteryResult");
+        } catch (Exception error) {
+            try {
+                startActivityForResult(call, new Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS), "batteryResult");
+            } catch (Exception inner) {
+                call.resolve(setupStatus()); // some phones hide this screen; the sync still works, just less reliably
+            }
+        }
+    }
+
+    @ActivityCallback
+    public void batteryResult(PluginCall call, ActivityResult result) {
+        call.resolve(setupStatus());
+    }
+
+    /** The app hands over a long-lived device token so the worker can upload while the app is closed. */
+    @PluginMethod
+    public void saveSyncConfig(PluginCall call) {
+        String token = call.getString("deviceToken", "");
+        long expiresAt = call.getLong("expiresAtMs", 0L);
+        if (token == null || token.isEmpty() || expiresAt <= System.currentTimeMillis()) {
+            call.reject("A valid device token is required.");
+            return;
+        }
+        SyncStore.saveConfig(getContext(), token, expiresAt, call.getString("apiBase", SyncStore.DEFAULT_API_BASE));
+        call.resolve(setupStatus());
+    }
+
+    @PluginMethod
+    public void startBackgroundSync(PluginCall call) {
+        SyncScheduler.ensurePeriodic(getContext());
+        if (SyncStore.isConfigured(getContext())) SyncScheduler.now(getContext());
+        call.resolve(setupStatus());
+    }
+
+    @PluginMethod
+    public void syncNow(PluginCall call) {
+        SyncScheduler.now(getContext());
+        call.resolve(setupStatus());
     }
 
     private boolean hasCallLogPermission() {

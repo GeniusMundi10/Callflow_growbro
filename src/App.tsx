@@ -1,4 +1,9 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { clearLiveCache, queryClient } from "./lib/liveData";
+import { startRealtime } from "./lib/realtime";
+import { SetupGate } from "./components/SetupGate";
+import { ensureBackgroundSync } from "./lib/mobileBackground";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { ToastProvider } from "./context/ToastContext";
@@ -112,21 +117,46 @@ function AppRoutes() {
   );
 }
 
+function LiveData() {
+  const { user, loading } = useAuth();
+  useEffect(() => {
+    if (user) return startRealtime();
+    // Wipe only after session restore finished with no user; wiping earlier would erase the instant-open cache on every start.
+    if (!loading) clearLiveCache();
+  }, [user, loading]);
+  return null;
+}
+
+/** Keeps the Android background worker authorised whenever an agent opens the app. */
+function BackgroundSync() {
+  const { user } = useAuth();
+  useEffect(() => {
+    if (user?.role === "sales_agent") void ensureBackgroundSync().catch(() => undefined);
+  }, [user]);
+  return null;
+}
+
 function App() {
   // Capture a "Call via CallFlow" link from Zoho CRM before any login redirect drops the query string.
   useState(() => captureZohoDialFromUrl(window.location.search));
   return (
-    <BrowserRouter>
-      <ToastProvider>
-        <DataProvider>
-          <AuthProvider>
-            <WebCallProvider>
-              <AppRoutes />
-            </WebCallProvider>
-          </AuthProvider>
-        </DataProvider>
-      </ToastProvider>
-    </BrowserRouter>
+    <QueryClientProvider client={queryClient}>
+      <BrowserRouter>
+        <ToastProvider>
+          <DataProvider>
+            <AuthProvider>
+              <LiveData />
+              <BackgroundSync />
+              <SetupGate>
+                <WebCallProvider>
+                  <AppRoutes />
+                </WebCallProvider>
+              </SetupGate>
+            </AuthProvider>
+          </DataProvider>
+        </ToastProvider>
+      </BrowserRouter>
+    </QueryClientProvider>
   );
 }
 

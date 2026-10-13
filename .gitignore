@@ -10,3 +10,6 @@ __pycache__/
 CLAUDE.md
 CLAUDE.local.md
 docs/fixes/
+
+# Built Android packages
+*.apk

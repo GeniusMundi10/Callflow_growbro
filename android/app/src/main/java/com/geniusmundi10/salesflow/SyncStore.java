@@ -19,12 +19,43 @@ final class SyncStore {
         return context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
 
-    static void saveConfig(Context context, String deviceToken, long expiresAtMs, String apiBase) {
-        prefs(context).edit()
+    /**
+     * True when the incoming login is not the agent this phone was syncing for. An upgrade from a build that did not
+     * record the owner (token present, owner unknown) counts as switched, because the token may belong to someone else.
+     */
+    static boolean agentSwitched(String previousAgentId, String incomingAgentId, boolean hadToken) {
+        if (previousAgentId == null || previousAgentId.isEmpty()) return hadToken;
+        return !previousAgentId.equals(incomingAgentId);
+    }
+
+    /**
+     * Binds the phone's background sync to the signed-in agent. Switching to a different agent starts clean: only calls
+     * from now on are synced (earlier ones belong to the previous agent), and the previous agent's cached rules and
+     * "done" list are dropped so nothing of theirs is applied to the new agent.
+     */
+    static void saveConfig(Context context, String deviceToken, long expiresAtMs, String apiBase, String agentId) {
+        SharedPreferences p = prefs(context);
+        boolean switched = agentSwitched(p.getString("agent_id", ""), agentId, !p.getString("device_token", "").isEmpty());
+        SharedPreferences.Editor editor = p.edit()
             .putString("device_token", deviceToken)
             .putLong("device_token_expires_ms", expiresAtMs)
             .putString("api_base", apiBase == null || apiBase.isEmpty() ? DEFAULT_API_BASE : apiBase)
-            .apply();
+            .putString("agent_id", agentId);
+        if (switched) {
+            editor.putLong("last_sync_ms", System.currentTimeMillis())
+                .putString("done_ids", "[]")
+                .remove("work_numbers").remove("work_numbers_at").putBoolean("sync_all", false);
+        }
+        editor.apply();
+    }
+
+    /** Logout: stop uploading immediately. The agent id and sync window are kept so the same agent resumes where they left off. */
+    static void clearToken(Context context) {
+        prefs(context).edit().remove("device_token").remove("device_token_expires_ms").apply();
+    }
+
+    static String agentId(Context context) {
+        return prefs(context).getString("agent_id", "");
     }
 
     static String token(Context context) {

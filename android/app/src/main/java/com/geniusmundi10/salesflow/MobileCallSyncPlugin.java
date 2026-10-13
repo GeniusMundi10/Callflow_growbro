@@ -105,6 +105,7 @@ public class MobileCallSyncPlugin extends Plugin {
         result.put("batteryExempt", power != null && power.isIgnoringBatteryOptimizations(context.getPackageName()));
         result.put("tokenSaved", SyncStore.tokenValid(context));
         result.put("syncAll", SyncStore.syncAll(context));
+        result.put("agentId", SyncStore.agentId(context));
         result.put("lastRunMs", p.getLong("last_run_ms", 0));
         result.put("lastSummary", p.getString("last_summary", ""));
         result.put("lastError", p.getString("last_error", ""));
@@ -170,7 +171,19 @@ public class MobileCallSyncPlugin extends Plugin {
             call.reject("A valid device token is required.");
             return;
         }
-        SyncStore.saveConfig(getContext(), token, expiresAt, call.getString("apiBase", SyncStore.DEFAULT_API_BASE));
+        String agentId = call.getString("agentId", "");
+        if (agentId == null || agentId.isEmpty()) {
+            call.reject("The agent id is required.");
+            return;
+        }
+        SyncStore.saveConfig(getContext(), token, expiresAt, call.getString("apiBase", SyncStore.DEFAULT_API_BASE), agentId);
+        call.resolve(setupStatus());
+    }
+
+    /** Called on logout (and for admin logins): the phone stops uploading until an agent signs in again. */
+    @PluginMethod
+    public void clearSyncConfig(PluginCall call) {
+        SyncStore.clearToken(getContext());
         call.resolve(setupStatus());
     }
 

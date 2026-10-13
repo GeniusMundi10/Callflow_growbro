@@ -11,7 +11,9 @@ import {
   restoreSession,
   signInWithPassword,
   signOut,
+  startSessionKeeper,
 } from "../lib/auth";
+import { stopBackgroundSync } from "../lib/mobileBackground";
 
 interface AuthContextValue {
   user: User | null;
@@ -47,8 +49,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return result.user;
   };
 
+  // Keep the login fresh while the app is open or resumed, so a session is never lost just because it sat idle.
+  useEffect(() => (user ? startSessionKeeper() : undefined), [user]);
+
   const logout = async () => {
     setUser(null);
+    await stopBackgroundSync().catch(() => undefined); // this phone must stop uploading as the previous agent
     await signOut();
   };
 

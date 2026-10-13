@@ -3,7 +3,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { clearLiveCache, queryClient } from "./lib/liveData";
 import { startRealtime } from "./lib/realtime";
 import { SetupGate } from "./components/SetupGate";
-import { ensureBackgroundSync } from "./lib/mobileBackground";
+import { agentIdOf, ensureBackgroundSync, stopBackgroundSync } from "./lib/mobileBackground";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { ToastProvider } from "./context/ToastContext";
@@ -131,7 +131,11 @@ function LiveData() {
 function BackgroundSync() {
   const { user } = useAuth();
   useEffect(() => {
-    if (user?.role === "sales_agent") void ensureBackgroundSync().catch(() => undefined);
+    if (!user) return;
+    const agentId = agentIdOf(user);
+    // Only an agent's own phone syncs. Anyone else signing in here (e.g. the super admin) turns the upload off.
+    if (agentId) void ensureBackgroundSync(agentId).catch(() => undefined);
+    else void stopBackgroundSync().catch(() => undefined);
   }, [user]);
   return null;
 }

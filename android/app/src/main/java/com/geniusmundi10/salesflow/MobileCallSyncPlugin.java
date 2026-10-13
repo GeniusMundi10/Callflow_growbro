@@ -189,8 +189,8 @@ public class MobileCallSyncPlugin extends Plugin {
 
     @PluginMethod
     public void startBackgroundSync(PluginCall call) {
-        SyncScheduler.ensurePeriodic(getContext());
-        if (SyncStore.isConfigured(getContext())) SyncScheduler.now(getContext());
+        SyncScheduler.watchCallLog(getContext());
+        if (SyncStore.isConfigured(getContext())) SyncScheduler.now(getContext()); // catch up on anything from while the app was closed
         call.resolve(setupStatus());
     }
 

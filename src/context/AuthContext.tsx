@@ -8,6 +8,7 @@ import {
 import type { User } from "../types";
 import {
   changePassword as changeSupabasePassword,
+  peekStoredUser,
   restoreSession,
   signInWithPassword,
   signOut,
@@ -26,14 +27,16 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<User | null>(null);
-  const [loading, setLoading] = useState(true);
+  // Open straight into the app as the saved user; the server check below runs in the background.
+  const [user, setUser] = useState<User | null>(() => peekStoredUser());
+  const [loading, setLoading] = useState(() => peekStoredUser() === null);
 
   useEffect(() => {
     let cancelled = false;
     void restoreSession()
       .then((result) => {
-        if (!cancelled) setUser(result?.user ?? null);
+        // Keep the same object when nothing changed, so nothing re-renders or re-runs for no reason.
+        if (!cancelled) setUser((current) => (current && result?.user && current.id === result.user.id && current.role === result.user.role && current.email === result.user.email ? current : result?.user ?? null));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);

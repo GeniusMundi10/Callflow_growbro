@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ensureFreshSession, isTransientStatus, restoreSession } from "./auth";
+import { ensureFreshSession, isTransientStatus, peekStoredUser, restoreSession } from "./auth";
 import { queryClient } from "./liveData";
 
 const store = new Map<string, string>();
@@ -87,5 +87,20 @@ describe("staying signed in", () => {
     calls = [];
     await ensureFreshSession(); // now ~1h left
     expect(calls).toHaveLength(0);
+  });
+});
+
+describe("opening the app instantly", () => {
+  it("returns the saved user at once, with no network", () => {
+    seed(3600);
+    mockFetch(() => { throw new Error("no network call allowed"); });
+    expect(peekStoredUser()?.email).toBe("agent@example.test");
+    expect(calls).toHaveLength(0);
+  });
+
+  it("returns nothing when there is no saved login, or the user copy is missing", () => {
+    expect(peekStoredUser()).toBeNull();
+    store.set("calldesk.auth.v1", JSON.stringify({ access_token: "a", refresh_token: "r", expires_at: 1, user: authUser }));
+    expect(peekStoredUser()).toBeNull(); // session without a saved user: wait for the server
   });
 });

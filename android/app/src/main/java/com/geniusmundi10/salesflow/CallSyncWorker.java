@@ -102,8 +102,10 @@ public class CallSyncWorker extends Worker {
     @NonNull
     @Override
     public Result doWork() {
-        if (!LOCK.tryLock()) return Result.success(); // another run is already syncing everything
         Context context = getApplicationContext();
+        // The call-log watch is single-use: queue the next one first, so even a crash below cannot end the watching.
+        if (getTags().contains(SyncScheduler.TAG_WATCH)) SyncScheduler.rearmCallLogWatch(context);
+        if (!LOCK.tryLock()) return Result.success(); // another run is already syncing everything
         try {
             return run(context);
         } catch (AuthException error) {

@@ -220,6 +220,14 @@ async function restoreOnce(): Promise<SessionResult | null> {
   }
 }
 
+/**
+ * The account saved on this device, available instantly (no network). Used to open straight into the app on start;
+ * restoreSession() then confirms it with the server in the background.
+ */
+export function peekStoredUser(): User | null {
+  return readStoredSession() ? readStoredUser() : null;
+}
+
 export async function signOut() {
   const stored = readStoredSession();
   clearStoredSession();

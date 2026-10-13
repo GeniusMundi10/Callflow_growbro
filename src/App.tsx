@@ -23,7 +23,9 @@ import ZohoSyncPage from "./pages/admin/ZohoSyncPage";
 import { captureZohoDialFromUrl } from "./lib/zohoSync";
 
 function RootRedirect() {
-  const { user } = useAuth();
+  const { user, loading } = useAuth();
+  // While the saved login is being checked we do not know yet: showing the public page here is what caused the flash.
+  if (loading) return <div className="flex min-h-screen items-center justify-center bg-slate-50 text-sm text-slate-500">Loading your CallingFlow workspace…</div>;
   if (!user) return <HomePage />;
   return <Navigate to={user.role === "admin" ? "/admin" : "/agent"} replace />;
 }

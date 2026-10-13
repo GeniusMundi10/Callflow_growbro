@@ -44,6 +44,7 @@ public class CallSyncWorker extends Worker {
     private static final long GIVE_UP_WAIT_MS = 10L * 60 * 1000; // after this, import the call without a recording
     private static final long MAX_UPLOAD_BYTES = 40L * 1024 * 1024;
     private static final int MAX_CALLS_PER_RUN = 200;
+    private static final long MIN_CALL_SECONDS = 10; // shorter calls (and missed/rejected ones, which last 0 s) are ignored
     private static final String CHANNEL_ID = "salesflow_sync";
     private static final int NOTIFICATION_ID = 4711;
 
@@ -141,7 +142,7 @@ public class CallSyncWorker extends Worker {
         Set<String> done = SyncStore.doneIds(context);
         List<Call> pending = new ArrayList<>();
         for (Call call : readCallLog(context, since)) {
-            if (done.contains(call.id)) continue;
+            if (done.contains(call.id) || call.durationSeconds < MIN_CALL_SECONDS) continue;
             // Not a company phone and not an ELT number: stays on the phone. Not marked done, so it is uploaded
             // later if an admin turns "company phone" on for this agent.
             if (syncAll || workNumbers.contains(RecordingMatcher.digits(call.number))) pending.add(call);

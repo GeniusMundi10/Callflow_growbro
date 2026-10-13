@@ -24,6 +24,15 @@ class IngestionTests(unittest.TestCase):
         self.assertEqual(sync.deduplicate([answered, hangup], 'record_key'), [answered])
         self.assertEqual(sync.deduplicate([hangup, answered], 'record_key'), [answered])
 
+    def test_unchanged_rows_are_not_resent(self):
+        sync.LAST_SENT.clear()
+        row = dict(record_key='call', disposition='ANSWERED')
+        self.assertEqual(sync.unchanged_filtered([row], 'record_key'), [row])
+        sync.remember_sent([row], 'record_key')
+        self.assertEqual(sync.unchanged_filtered([row], 'record_key'), [])
+        changed = dict(row, disposition='NO ANSWER')
+        self.assertEqual(sync.unchanged_filtered([changed], 'record_key'), [changed])
+
     def test_duplicate_cel_key_is_sent_once(self):
         self.assertEqual(len(sync.deduplicate([dict(event_key='event'), dict(event_key='event')], 'event_key')), 1)
 

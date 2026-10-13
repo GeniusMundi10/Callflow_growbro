@@ -1,0 +1,402 @@
+package com.geniusmundi10.salesflow;
+
+import android.Manifest;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.content.ContentResolver;
+import android.content.Context;
+import android.content.pm.PackageManager;
+import android.database.Cursor;
+import android.net.Uri;
+import android.os.Build;
+import android.provider.CallLog;
+import androidx.annotation.NonNull;
+import androidx.core.app.NotificationCompat;
+import androidx.core.content.ContextCompat;
+import androidx.documentfile.provider.DocumentFile;
+import androidx.work.Worker;
+import androidx.work.WorkerParameters;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.locks.ReentrantLock;
+import org.json.JSONObject;
+
+/**
+ * Background twin of src/lib/mobileCallImport.ts: reads the phone call log, pairs answered calls with the recorder's
+ * files, and sends them to /api/mobile/import (which stores them and queues AI analysis). Runs without the WebView.
+ * A notification is shown only while something is actually being uploaded.
+ */
+public class CallSyncWorker extends Worker {
+    private static final ReentrantLock LOCK = new ReentrantLock();
+    private static final long FIRST_RUN_LOOKBACK_MS = 3L * 24 * 60 * 60 * 1000;
+    private static final long OVERLAP_MS = 20L * 60 * 1000;
+    private static final long SETTLE_MS = 60_000;            // a call this fresh may still be writing its log/recording
+    private static final long GIVE_UP_WAIT_MS = 10L * 60 * 1000; // after this, import the call without a recording
+    private static final long MAX_UPLOAD_BYTES = 40L * 1024 * 1024;
+    private static final int MAX_CALLS_PER_RUN = 200;
+    private static final String CHANNEL_ID = "salesflow_sync";
+    private static final int NOTIFICATION_ID = 4711;
+
+    /** Refreshes the sync rules (ELT numbers + company-phone flag) from the server at most every 15 minutes. */
+    private void loadPolicy(Context context) throws Exception {
+        boolean haveCache = !SyncStore.workNumbers(context).isEmpty() || SyncStore.syncAll(context);
+        if (haveCache && SyncStore.workNumbersAgeMs(context) < 15L * 60 * 1000) return;
+        try {
+            JSONObject response = getJson(SyncStore.apiBase(context) + "/api/mobile/work-numbers", SyncStore.token(context));
+            org.json.JSONArray array = response.optJSONArray("numbers");
+            Set<String> fresh = new HashSet<>();
+            if (array != null) for (int i = 0; i < array.length(); i++) fresh.add(array.optString(i));
+            fresh.remove("");
+            SyncStore.savePolicy(context, fresh, response.optBoolean("sync_all", false));
+        } catch (AuthException auth) {
+            throw auth;
+        } catch (Exception ignored) {
+            // Offline or server error: keep the cached rules (nothing is uploaded if there are none).
+        }
+    }
+
+    private JSONObject getJson(String url, String token) throws Exception {
+        HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
+        try {
+            connection.setRequestMethod("GET");
+            connection.setConnectTimeout(20_000);
+            connection.setReadTimeout(30_000);
+            connection.setRequestProperty("Authorization", "Bearer " + token);
+            int code = connection.getResponseCode();
+            String text = readAll(code >= 400 ? connection.getErrorStream() : connection.getInputStream());
+            if (code == 401) throw new AuthException("Sign-in expired");
+            if (code >= 400) throw new IOException("Server " + code);
+            return new JSONObject(text.isEmpty() ? "{}" : text);
+        } finally {
+            connection.disconnect();
+        }
+    }
+
+    private enum Outcome { UPLOADED, SKIPPED_PBX, SAVED }
+
+    private static final class AuthException extends IOException {
+        AuthException(String message) { super(message); }
+    }
+
+    private static final class Call {
+        String id; String number; String name; long startedMs; long durationSeconds; String direction; String type;
+        long endMs() { return startedMs + durationSeconds * 1000; }
+        boolean hasConversation() { return "answered".equals(type) && durationSeconds > 0; }
+    }
+
+    public CallSyncWorker(@NonNull Context context, @NonNull WorkerParameters params) {
+        super(context, params);
+    }
+
+    @NonNull
+    @Override
+    public Result doWork() {
+        if (!LOCK.tryLock()) return Result.success(); // another run is already syncing everything
+        Context context = getApplicationContext();
+        try {
+            return run(context);
+        } catch (AuthException error) {
+            SyncStore.recordRun(context, "", "Open Salesflow once to refresh sign-in for background sync.");
+            return Result.success();
+        } catch (Exception error) {
+            SyncStore.recordRun(context, "", "Sync failed: " + (error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage()));
+            return getRunAttemptCount() < 4 ? Result.retry() : Result.success();
+        } finally {
+            cancelNotification(context);
+            LOCK.unlock();
+        }
+    }
+
+    private Result run(Context context) throws Exception {
+        if (!SyncStore.tokenValid(context)) {
+            SyncStore.recordRun(context, "", "Open Salesflow and sign in to enable background sync.");
+            return Result.success();
+        }
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALL_LOG) != PackageManager.PERMISSION_GRANTED) {
+            SyncStore.recordRun(context, "", "Call-log permission is missing.");
+            return Result.success();
+        }
+        loadPolicy(context);
+        Set<String> workNumbers = SyncStore.workNumbers(context);
+        boolean syncAll = SyncStore.syncAll(context);
+        if (!syncAll && workNumbers.isEmpty()) {
+            // Fail closed: if we cannot tell which calls may be uploaded, nothing leaves the phone.
+            SyncStore.recordRun(context, "", "Could not load the sync rules yet; nothing was uploaded.");
+            return getRunAttemptCount() < 4 ? Result.retry() : Result.success();
+        }
+        long runStart = System.currentTimeMillis();
+        long last = SyncStore.lastSyncMs(context);
+        long since = last <= 0 ? runStart - FIRST_RUN_LOOKBACK_MS : Math.max(last - OVERLAP_MS, runStart - FIRST_RUN_LOOKBACK_MS);
+
+        Set<String> done = SyncStore.doneIds(context);
+        List<Call> pending = new ArrayList<>();
+        for (Call call : readCallLog(context, since)) {
+            if (done.contains(call.id)) continue;
+            // Not a company phone and not an ELT number: stays on the phone. Not marked done, so it is uploaded
+            // later if an admin turns "company phone" on for this agent.
+            if (syncAll || workNumbers.contains(RecordingMatcher.digits(call.number))) pending.add(call);
+        }
+
+        List<RecordingMatcher.RecordingFile> files = new ArrayList<>();
+        String folder = SyncStore.folderUri(context);
+        if (folder != null && !pending.isEmpty()) files = listRecordings(context, Uri.parse(folder), since - 30L * 60 * 1000);
+
+        Set<String> usedFiles = new HashSet<>();
+        Set<String> newlyDone = new HashSet<>();
+        long earliestUnfinished = Long.MAX_VALUE;
+        int uploaded = 0, saved = 0, skipped = 0, failed = 0, waiting = 0;
+        String lastError = "";
+        boolean notified = false;
+
+        for (Call call : pending) {
+            if (isStopped()) break;
+            long age = runStart - call.endMs();
+            if (age < SETTLE_MS) { waiting++; earliestUnfinished = Math.min(earliestUnfinished, call.startedMs); continue; }
+            if (call.hasConversation() && folder == null) {
+                // A recording is expected but no folder is chosen yet: wait instead of saving the call without audio.
+                waiting++; earliestUnfinished = Math.min(earliestUnfinished, call.startedMs); lastError = "Choose the phone's call-recording folder to sync recordings."; continue;
+            }
+            RecordingMatcher.RecordingFile file = call.hasConversation() ? RecordingMatcher.choose(call.startedMs, call.number, files, usedFiles) : null;
+            if (call.hasConversation() && file == null && folder != null && age < GIVE_UP_WAIT_MS) {
+                waiting++; earliestUnfinished = Math.min(earliestUnfinished, call.startedMs); continue; // recorder may still be saving
+            }
+            if (!notified) { showNotification(context); notified = true; }
+            try {
+                if (file != null && file.size > MAX_UPLOAD_BYTES) file = null; // too large for the mobile limit: keep the call record only
+                Outcome outcome = importCall(context, call, file);
+                newlyDone.add(call.id);
+                if (file != null) usedFiles.add(file.uri);
+                if (outcome == Outcome.UPLOADED) uploaded++; else if (outcome == Outcome.SKIPPED_PBX) skipped++; else saved++;
+            } catch (AuthException auth) {
+                throw auth;
+            } catch (Exception error) {
+                failed++;
+                earliestUnfinished = Math.min(earliestUnfinished, call.startedMs);
+                lastError = error.getMessage() == null ? "Upload failed" : error.getMessage();
+            }
+        }
+
+        if (!newlyDone.isEmpty()) SyncStore.addDone(context, newlyDone);
+        // Never move the window past a call that still needs work, so it is retried on the next run.
+        SyncStore.setLastSyncMs(context, earliestUnfinished == Long.MAX_VALUE ? runStart : Math.min(runStart, earliestUnfinished));
+        SyncStore.recordRun(context,
+            String.format(Locale.US, "%d recording%s uploaded, %d call%s saved, %d already on PBX%s%s",
+                uploaded, uploaded == 1 ? "" : "s", saved, saved == 1 ? "" : "s", skipped,
+                waiting > 0 ? ", " + waiting + " waiting for the recording" : "",
+                failed > 0 ? ", " + failed + " will retry" : ""),
+            lastError);
+        if (waiting > 0) SyncScheduler.retryLater(context, 180);
+        return failed > 0 && getRunAttemptCount() < 4 ? Result.retry() : Result.success();
+    }
+
+    // ---- phone data ----------------------------------------------------------------------------------
+
+    private List<Call> readCallLog(Context context, long sinceMs) {
+        List<Call> calls = new ArrayList<>();
+        String[] projection = { CallLog.Calls._ID, CallLog.Calls.NUMBER, CallLog.Calls.DATE, CallLog.Calls.DURATION, CallLog.Calls.TYPE, CallLog.Calls.CACHED_NAME };
+        try (Cursor cursor = context.getContentResolver().query(CallLog.Calls.CONTENT_URI, projection, CallLog.Calls.DATE + " >= ?", new String[] { String.valueOf(sinceMs) }, CallLog.Calls.DATE + " ASC")) {
+            if (cursor == null) return calls;
+            while (cursor.moveToNext() && calls.size() < MAX_CALLS_PER_RUN) {
+                int type = cursor.getInt(cursor.getColumnIndexOrThrow(CallLog.Calls.TYPE));
+                Call call = new Call();
+                call.id = cursor.getString(cursor.getColumnIndexOrThrow(CallLog.Calls._ID));
+                call.number = cursor.getString(cursor.getColumnIndexOrThrow(CallLog.Calls.NUMBER));
+                call.name = cursor.getString(cursor.getColumnIndexOrThrow(CallLog.Calls.CACHED_NAME));
+                call.startedMs = cursor.getLong(cursor.getColumnIndexOrThrow(CallLog.Calls.DATE));
+                call.durationSeconds = cursor.getLong(cursor.getColumnIndexOrThrow(CallLog.Calls.DURATION));
+                call.direction = type == CallLog.Calls.OUTGOING_TYPE ? "outgoing" : "incoming";
+                call.type = type == CallLog.Calls.MISSED_TYPE ? "missed" : type == CallLog.Calls.REJECTED_TYPE ? "rejected" : "answered";
+                calls.add(call);
+            }
+        }
+        return calls;
+    }
+
+    private List<RecordingMatcher.RecordingFile> listRecordings(Context context, Uri tree, long modifiedAfterMs) {
+        List<RecordingMatcher.RecordingFile> files = new ArrayList<>();
+        DocumentFile root = DocumentFile.fromTreeUri(context, tree);
+        if (root != null && root.canRead()) collect(root, files, 0, modifiedAfterMs);
+        return files;
+    }
+
+    private void collect(DocumentFile directory, List<RecordingMatcher.RecordingFile> files, int depth, long modifiedAfterMs) {
+        if (depth > 6 || files.size() >= 600) return;
+        for (DocumentFile child : directory.listFiles()) {
+            if (files.size() >= 600) return;
+            if (child.isDirectory()) {
+                collect(child, files, depth + 1, modifiedAfterMs);
+            } else if (child.isFile() && isAudio(child.getName()) && child.lastModified() >= modifiedAfterMs && child.length() > 0) {
+                files.add(new RecordingMatcher.RecordingFile(child.getUri().toString(), child.getName(), child.length(), child.lastModified(), child.getType()));
+            }
+        }
+    }
+
+    private static boolean isAudio(String name) {
+        if (name == null) return false;
+        int dot = name.lastIndexOf('.');
+        if (dot < 0) return false;
+        String extension = name.substring(dot + 1).toLowerCase(Locale.US);
+        return extension.equals("wav") || extension.equals("mp3") || extension.equals("m4a") || extension.equals("aac") || extension.equals("amr")
+            || extension.equals("3gp") || extension.equals("ogg") || extension.equals("opus") || extension.equals("mka");
+    }
+
+    // ---- server calls --------------------------------------------------------------------------------
+
+    private Outcome importCall(Context context, Call call, RecordingMatcher.RecordingFile file) throws Exception {
+        String base = SyncStore.apiBase(context);
+        String token = SyncStore.token(context);
+        JSONObject body = new JSONObject()
+            .put("external_id", call.id)
+            .put("remote_number", call.number == null ? JSONObject.NULL : call.number)
+            .put("remote_name", call.name == null ? JSONObject.NULL : call.name)
+            .put("started_at_ms", call.startedMs)
+            .put("duration_seconds", call.durationSeconds)
+            .put("direction", call.direction)
+            .put("call_type", call.type);
+        JSONObject meta = null;
+        if (file != null) {
+            meta = new JSONObject().put("filename", file.name).put("content_type", file.type).put("size_bytes", file.size);
+            body.put("recording", meta);
+        }
+        JSONObject prepared = postJson(base + "/api/mobile/import", token, body);
+        String state = prepared.optString("recording", "");
+        if ("skipped_pbx".equals(state)) return Outcome.SKIPPED_PBX;
+        if ("uploaded".equals(state)) return Outcome.UPLOADED;
+        if (file == null || !"ready".equals(state)) return Outcome.SAVED;
+
+        JSONObject upload = prepared.optJSONObject("upload");
+        if (upload == null || upload.optString("signed_url").isEmpty()) throw new IOException("The server did not prepare a recording upload.");
+        String contentType = prepared.optString("content_type", file.type);
+        try {
+            putFile(context, upload.getString("signed_url"), Uri.parse(file.uri), file.size, contentType);
+        } catch (IOException uploadError) {
+            try {
+                postJson(base + "/api/mobile/import", token, new JSONObject(body.toString()).put("finalize_recording", true).put("recording_status", "failed").put("upload_error", String.valueOf(uploadError.getMessage())));
+            } catch (Exception ignored) {
+                // Best effort: the next run retries the whole call anyway.
+            }
+            throw uploadError;
+        }
+        postJson(base + "/api/mobile/import", token, new JSONObject(body.toString()).put("finalize_recording", true).put("recording_status", "uploaded"));
+        return Outcome.UPLOADED;
+    }
+
+    private JSONObject postJson(String url, String token, JSONObject body) throws Exception {
+        HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
+        try {
+            byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
+            connection.setRequestMethod("POST");
+            connection.setConnectTimeout(20_000);
+            connection.setReadTimeout(60_000);
+            connection.setDoOutput(true);
+            connection.setFixedLengthStreamingMode(bytes.length);
+            connection.setRequestProperty("Authorization", "Bearer " + token);
+            connection.setRequestProperty("Content-Type", "application/json");
+            try (OutputStream out = connection.getOutputStream()) { out.write(bytes); }
+            int code = connection.getResponseCode();
+            String text = readAll(code >= 400 ? connection.getErrorStream() : connection.getInputStream());
+            if (code == 401) throw new AuthException("Sign-in expired");
+            if (code >= 400) {
+                String message = text;
+                try { message = new JSONObject(text).optString("error", text); } catch (Exception ignored) { /* not JSON */ }
+                throw new IOException("Server " + code + ": " + message);
+            }
+            return new JSONObject(text.isEmpty() ? "{}" : text);
+        } finally {
+            connection.disconnect();
+        }
+    }
+
+    private void putFile(Context context, String signedUrl, Uri source, long size, String contentType) throws IOException {
+        IOException last = new IOException("Recording upload failed.");
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            HttpURLConnection connection = null;
+            try {
+                connection = (HttpURLConnection) new URL(signedUrl).openConnection();
+                connection.setRequestMethod("PUT");
+                connection.setConnectTimeout(20_000);
+                connection.setReadTimeout(120_000);
+                connection.setDoOutput(true);
+                connection.setFixedLengthStreamingMode(size);
+                connection.setRequestProperty("Content-Type", contentType);
+                connection.setRequestProperty("x-upsert", "true");
+                connection.setRequestProperty("cache-control", "3600");
+                ContentResolver resolver = context.getContentResolver();
+                try (InputStream in = resolver.openInputStream(source); OutputStream out = connection.getOutputStream()) {
+                    if (in == null) throw new IOException("Unable to open the recording file.");
+                    byte[] buffer = new byte[16 * 1024];
+                    long sent = 0;
+                    int read;
+                    while ((read = in.read(buffer)) != -1) {
+                        sent += read;
+                        if (sent > size) throw new IOException("The recording changed while uploading.");
+                        out.write(buffer, 0, read);
+                    }
+                    if (sent != size) throw new IOException("The recording changed while uploading.");
+                }
+                int code = connection.getResponseCode();
+                if (code >= 200 && code < 300) return;
+                last = new IOException("Recording upload failed (" + code + ").");
+                if (code >= 400 && code < 500 && code != 408 && code != 409 && code != 425 && code != 429) break;
+            } catch (IOException error) {
+                last = error;
+            } finally {
+                if (connection != null) connection.disconnect();
+            }
+            try { Thread.sleep(attempt * 1000L); } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); break; }
+        }
+        throw last;
+    }
+
+    private static String readAll(InputStream stream) throws IOException {
+        if (stream == null) return "";
+        try (InputStream in = stream; ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] buffer = new byte[4096];
+            int read;
+            while ((read = in.read(buffer)) != -1) out.write(buffer, 0, read);
+            return out.toString("UTF-8");
+        }
+    }
+
+    // ---- notification (visible only while uploading) ---------------------------------------------------
+
+    private void showNotification(Context context) {
+        try {
+            if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return;
+            NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager == null) return;
+            if (Build.VERSION.SDK_INT >= 26) {
+                manager.createNotificationChannel(new NotificationChannel(CHANNEL_ID, "Call sync", NotificationManager.IMPORTANCE_LOW));
+            }
+            manager.notify(NOTIFICATION_ID, new NotificationCompat.Builder(context, CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_notify_sync)
+                .setContentTitle("Salesflow")
+                .setContentText("Syncing call recordings…")
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setProgress(0, 0, true)
+                .build());
+        } catch (Exception ignored) {
+            // Notifications are cosmetic; never let them stop a sync.
+        }
+    }
+
+    private void cancelNotification(Context context) {
+        try {
+            NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager != null) manager.cancel(NOTIFICATION_ID);
+        } catch (Exception ignored) {
+            // Nothing to clean up.
+        }
+    }
+}

@@ -1,10 +1,12 @@
 import type { SyntheticEvent } from "react";
 import { normalizeWebsiteNumber, replacePrimaryAgent } from "./routing";
+import { cached, invalidateAllCached, invalidateTable, type CallChangeKeys } from "./liveData";
 
 export interface LiveRecording {
   id: string;
   call_identity_id: string | null;
   linked_id: string | null;
+  unique_id?: string | null;
   direction?: string | null;
   filename: string;
   caller_number: string | null;
@@ -188,6 +190,8 @@ export interface LiveAgent {
   mobile: string;
   email: string | null;
   active: boolean;
+  /** Company-owned phone: the Android app uploads all of this agent's calls, not only ELT-number calls. */
+  sync_all_calls?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -254,12 +258,17 @@ export async function supabaseFetch<T>(path: string, init?: RequestInit): Promis
   });
   if (!response.ok) {
     const detail = await response.text();
+    if (response.status === 402) throw new Error("The data service is temporarily unavailable (project usage limit reached). Please contact your administrator.");
     try {
       const body = JSON.parse(detail) as { code?: string; message?: string };
       if (body.code === "P0001" && body.message) throw new Error(body.message);
       if (body.code === "23505") throw new Error("A routing update is already queued for this DID. Refresh and try again after it finishes.");
     } catch (error) { if (!(error instanceof SyntaxError)) throw error; }
     throw new Error(`Supabase request failed (${response.status}): ${detail || response.statusText}`);
+  }
+  if (init?.method && init.method !== "GET") {
+    const table = path.match(/^\/rest\/v1\/([a-z_]+)/)?.[1];
+    if (table) invalidateTable(table); else if (path.startsWith("/rest/v1/rpc/")) invalidateAllCached();
   }
   if (response.status === 204) return undefined as T;
   return response.json() as Promise<T>;
@@ -482,16 +491,69 @@ function recordingCall(recording: LiveRecording): LiveCall {
   };
 }
 
+/** Calls per page. Every list load downloads this many CDR + recording rows, so it is the main lever on egress. */
+export const CALLS_PAGE_SIZE = 300;
+
 export async function fetchCalls(agentName?: string, offset = 0): Promise<LiveCall[]> {
   const scope = agentName ? `&or=(agent_name.eq.${encodeURIComponent(agentName)},agent_name.is.null)` : "";
   const pageOffset = Math.max(0, Math.floor(offset));
-  const [cdrRows, rawRecordings, clients, routes, history] = await Promise.all([
-    supabaseFetch<LiveCdrRecord[]>(`/rest/v1/telephony_cdr_records?select=*&order=started_at.desc.nullslast,record_key.desc&limit=1000&offset=${pageOffset}${scope}`),
-    supabaseFetch<LiveRecording[]>(`/rest/v1/call_recordings?select=*&order=started_at.desc.nullslast,created_at.desc&limit=1000&offset=${pageOffset}${scope}`),
+  const [cdrRows, rawRecordings] = await Promise.all([
+    supabaseFetch<LiveCdrRecord[]>(`/rest/v1/telephony_cdr_records?select=*&order=started_at.desc.nullslast,record_key.desc&limit=${CALLS_PAGE_SIZE}&offset=${pageOffset}${scope}`),
+    supabaseFetch<LiveRecording[]>(`/rest/v1/call_recordings?select=*&order=started_at.desc.nullslast,created_at.desc&limit=${CALLS_PAGE_SIZE}&offset=${pageOffset}${scope}`),
     fetchClients(),
     fetchRoutes(),
     fetchRouteHistory(),
   ]);
+  return assembleCalls(cdrRows, rawRecordings, agentName);
+}
+
+const inList = (values: string[]) => values.map((value) => encodeURIComponent(value)).join(",");
+
+function keyFilter(keys: CallChangeKeys, withRecordingIds: boolean) {
+  const parts: string[] = [];
+  if (keys.identityIds.length) parts.push(`call_identity_id.in.(${inList(keys.identityIds)})`);
+  if (keys.uniqueIds.length) parts.push(`unique_id.in.(${inList(keys.uniqueIds)})`);
+  if (keys.linkedIds.length) parts.push(`linked_id.in.(${inList(keys.linkedIds)})`);
+  if (withRecordingIds && keys.recordingIds.length) parts.push(`id.in.(${inList(keys.recordingIds)})`);
+  return parts.length ? `&or=(${parts.join(",")})` : "";
+}
+
+/**
+ * Refetch just the calls touched by a change batch (all CDR legs + recording of each call) and run them
+ * through the same assembly as the full list, so the result can replace those rows in place.
+ */
+export async function fetchCallsForChanges(keys: CallChangeKeys, agentName?: string): Promise<LiveCall[]> {
+  const known: CallChangeKeys = { ...keys, identityIds: [...keys.identityIds], uniqueIds: [...keys.uniqueIds], linkedIds: [...keys.linkedIds] };
+  let recordings: LiveRecording[] = [];
+  if (keys.recordingIds.length) {
+    // A changed recording/analysis only names its own id; learn the call keys it belongs to.
+    recordings = await supabaseFetch<LiveRecording[]>(`/rest/v1/call_recordings?select=*&id=in.(${inList(keys.recordingIds)})`);
+    for (const row of recordings) {
+      if (row.call_identity_id) known.identityIds.push(row.call_identity_id);
+      if (row.unique_id) known.uniqueIds.push(row.unique_id);
+      if (row.linked_id) known.linkedIds.push(row.linked_id);
+    }
+  }
+  const filter = keyFilter(known, false);
+  if (!filter) return recordings.length ? assembleCalls([], recordings, agentName) : [];
+  const [cdrRows, siblingRecordings] = await Promise.all([
+    supabaseFetch<LiveCdrRecord[]>(`/rest/v1/telephony_cdr_records?select=*${filter}&limit=200`),
+    supabaseFetch<LiveRecording[]>(`/rest/v1/call_recordings?select=*${filter}&limit=200`),
+  ]);
+  const byId = new Map([...recordings, ...siblingRecordings].map((row) => [row.id, row]));
+  return assembleCalls(cdrRows, [...byId.values()], agentName);
+}
+
+/** Replace changed calls in place; drop a stale recording-only row once its CDR-backed call arrives. */
+export function applyCallChanges(current: LiveCall[], changed: LiveCall[]): LiveCall[] {
+  const changedIds = new Set(changed.map((call) => call.id));
+  const changedRecordings = new Set(changed.map((call) => call.recording?.id).filter(Boolean));
+  const kept = current.filter((call) => changedIds.has(call.id) || !call.recording || !changedRecordings.has(call.recording.id));
+  return mergeHistoricalRows(kept, changed).sort((a, b) => new Date(b.started_at ?? b.created_at).getTime() - new Date(a.started_at ?? a.created_at).getTime());
+}
+
+async function assembleCalls(cdrRows: LiveCdrRecord[], rawRecordings: LiveRecording[], agentName?: string): Promise<LiveCall[]> {
+  const [clients, routes, history] = await Promise.all([fetchClients(), fetchRoutes(), fetchRouteHistory()]);
   const recordingRows = rawRecordings.map((row) => enrichClient(enrichFilenameMetadata(row, routes, history), clients));
   const analyses = await fetchCallAnalyses(recordingRows.map((recording) => recording.id));
   const analysisByRecording = new Map(analyses.map((analysis) => [analysis.recording_id, analysis]));
@@ -552,8 +614,8 @@ export async function fetchCalls(agentName?: string, offset = 0): Promise<LiveCa
   return calls.filter((call) => !agentName || call.agent_name?.trim().toLowerCase() === agentName.trim().toLowerCase()).sort((a, b) => new Date(b.started_at ?? b.created_at).getTime() - new Date(a.started_at ?? a.created_at).getTime());
 }
 
-export async function fetchClients(): Promise<TelephonyClient[]> {
-  return supabaseFetch<TelephonyClient[]>("/rest/v1/telephony_clients?select=*&order=updated_at.desc&limit=1000");
+export function fetchClients(): Promise<TelephonyClient[]> {
+  return cached("clients", () => supabaseFetch<TelephonyClient[]>("/rest/v1/telephony_clients?select=*&order=updated_at.desc&limit=1000"));
 }
 
 export async function upsertTelephonyClient(input: { phone_number: string; display_name: string | null; notes?: string | null }) {
@@ -565,8 +627,8 @@ export async function upsertTelephonyClient(input: { phone_number: string; displ
   return rows[0];
 }
 
-export async function fetchRoutes(): Promise<LiveRoute[]> {
-  return supabaseFetch<LiveRoute[]>("/rest/v1/telephony_routes?select=*&order=did_e164.asc&limit=100");
+export function fetchRoutes(): Promise<LiveRoute[]> {
+  return cached("routes", () => supabaseFetch<LiveRoute[]>("/rest/v1/telephony_routes?select=*&order=did_e164.asc&limit=100"));
 }
 
 export async function updateRouteWebsiteNumber(routeId: string, number: string) {
@@ -575,12 +637,12 @@ export async function updateRouteWebsiteNumber(routeId: string, number: string) 
   return website_number;
 }
 
-export async function fetchRouteHistory(): Promise<RouteHistory[]> {
-  return supabaseFetch<RouteHistory[]>("/rest/v1/telephony_route_history?select=route_id,did_e164,source_name,agent_id,agent_name,agent_mobile,effective_from,effective_to,web_username,delivery_mode&order=effective_from.asc&limit=1000");
+export function fetchRouteHistory(): Promise<RouteHistory[]> {
+  return cached("route-history", () => supabaseFetch<RouteHistory[]>("/rest/v1/telephony_route_history?select=route_id,did_e164,source_name,agent_id,agent_name,agent_mobile,effective_from,effective_to,web_username,delivery_mode&order=effective_from.asc&limit=1000"));
 }
 
-export async function fetchAgents(): Promise<LiveAgent[]> {
-  return supabaseFetch<LiveAgent[]>("/rest/v1/sales_agents?select=*&order=full_name.asc&limit=100");
+export function fetchAgents(): Promise<LiveAgent[]> {
+  return cached("agents", () => supabaseFetch<LiveAgent[]>("/rest/v1/sales_agents?select=*&order=full_name.asc&limit=100"));
 }
 
 export async function fetchAgentCallPreference(agentName: string) {
@@ -632,7 +694,7 @@ export async function createAgent(input: { full_name: string; mobile: string; em
   return rows[0];
 }
 
-export async function updateAgent(id: string, input: Partial<Pick<LiveAgent, "full_name" | "mobile" | "email" | "active">>) {
+export async function updateAgent(id: string, input: Partial<Pick<LiveAgent, "full_name" | "mobile" | "email" | "active" | "sync_all_calls">>) {
   await supabaseFetch<void>(`/rest/v1/sales_agents?id=eq.${encodeURIComponent(id)}`, {
     method: "PATCH",
     headers: { Prefer: "return=minimal" },
@@ -757,12 +819,20 @@ export function readWavDuration(event: SyntheticEvent<HTMLAudioElement>) {
   return Number.isFinite(duration) ? Math.round(duration) : null;
 }
 
+/** The heavy analysis fields (full transcript, per-metric evidence) are loaded only when a call's insight panel is opened. */
+export interface AnalysisDetail { transcript: string | null; metric_evaluations: TelephonyCallAnalysis["metric_evaluations"] }
+
+export async function fetchAnalysisDetail(recordingId: string): Promise<AnalysisDetail> {
+  const rows = await supabaseFetch<AnalysisDetail[]>(`/rest/v1/telephony_call_analyses?recording_id=eq.${encodeURIComponent(recordingId)}&select=transcript,metric_evaluations&limit=1`);
+  return rows[0] ?? { transcript: null, metric_evaluations: null };
+}
+
 export async function fetchCallAnalyses(recordingIds: string[]) {
   if (recordingIds.length === 0) return [] as TelephonyCallAnalysis[];
-  const results: TelephonyCallAnalysis[] = [];
+  const chunks: Promise<TelephonyCallAnalysis[]>[] = [];
   for (let index = 0; index < recordingIds.length; index += 80) {
     const encoded = recordingIds.slice(index, index + 80).map((id) => encodeURIComponent(id)).join(",");
-    results.push(...await supabaseFetch<TelephonyCallAnalysis[]>(`/rest/v1/telephony_call_analyses?recording_id=in.(${encoded})&select=*&limit=80`));
+    chunks.push(supabaseFetch<TelephonyCallAnalysis[]>(`/rest/v1/telephony_call_analyses?recording_id=in.(${encoded})&select=id,recording_id,call_identity_id,transcript_language,transcript_status,analysis_status,analysis_error,customer_name,company_name,phone_number,product_requirement,budget_range,timeline_for_purchase,decision_maker_status,key_objections,next_follow_up_date,next_action_required,summary,sentiment,lead_score,estimated_revenue,revenue_category,buying_signals,pain_points,competitor_mentions,compliance_or_risk_flags,call_quality_score,analyzed_by,analyzed_at,processing_attempts,next_attempt_at,created_at,updated_at,buying_urgency,potential_revenue_band,lead_temperature,lead_score_reason,efficacy_composite_score,mandatory_subscore,optional_subscore,penalty_applied,passed_gate,mandatory_all_hit,optional_hit_rate,negative_flag_count,gate_reasoning,efficacy_status,coaching_summary,improvement_areas,recommended_actionables&limit=80`));
   }
-  return results;
+  return (await Promise.all(chunks)).flat();
 }

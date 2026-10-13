@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Activity, AlertTriangle, ArrowDownLeft, CheckCircle2, Clock3, Headphones, PhoneCall, PhoneMissed, RefreshCw, Route, XCircle } from "lucide-react";
 import { DashboardLayout } from "../../components/DashboardLayout";
-import { applyCallChanges, callerInitials, callerLabel, cleanCallerName, fetchCalls, fetchCallsForChanges, fetchRoutes, formatDuration, formatPhone, mergeHistoricalRows, type LiveCall, type LiveRoute } from "../../lib/telephony";
+import { callerInitials, callerLabel, cleanCallerName, fetchCalls, fetchRoutes, formatDuration, formatPhone, mergeHistoricalRows, type LiveCall, type LiveRoute } from "../../lib/telephony";
 import { fetchOperationsHealth, type OperationsHealth } from "../../lib/operations";
-import { peekCalls, rememberCalls, useLiveCalls, useLiveReload, type CallChangeKeys } from "../../lib/liveData";
 
 function answered(call: LiveCall) {
   return (call.disposition ?? "").toUpperCase() === "ANSWERED";
@@ -25,20 +24,20 @@ function avatarTone(value: string | null | undefined) {
 }
 
 export default function AdminDashboard() {
-  const [calls, setCalls] = useState<LiveCall[]>(() => peekCalls<LiveCall>());
+  const [calls, setCalls] = useState<LiveCall[]>([]);
   const [routes, setRoutes] = useState<LiveRoute[]>([]);
   const [health, setHealth] = useState<OperationsHealth | null>(null);
   const [healthLoading, setHealthLoading] = useState(true);
   const [healthError, setHealthError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(() => peekCalls<LiveCall>().length === 0);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
+    setLoading(true);
     setError(null);
     try {
       const [callRows, routeRows] = await Promise.all([fetchCalls(), fetchRoutes()]);
       setCalls((current) => mergeHistoricalRows(current, callRows));
-      rememberCalls(undefined, callRows);
       setRoutes(routeRows);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to load the operations overview");
@@ -62,17 +61,11 @@ export default function AdminDashboard() {
 
   useEffect(() => {
     void loadHealth();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void loadHealth();
+    }, 60000);
+    return () => window.clearInterval(timer);
   }, [loadHealth]);
-  const applyChanges = useCallback(async (keys: CallChangeKeys) => {
-    try {
-      const changed = await fetchCallsForChanges(keys);
-      if (changed.length) setCalls((current) => applyCallChanges(current, changed));
-    } catch {
-      void load();
-    }
-  }, [load]);
-  useLiveCalls(applyChanges, () => { void load(); void loadHealth(); });
-  useLiveReload(() => void load(), ["routes"]);
 
   const answeredCalls = calls.filter(answered);
   const failedCalls = calls.filter(failed);

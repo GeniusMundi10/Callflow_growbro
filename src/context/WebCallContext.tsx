@@ -27,7 +27,6 @@ import {
   type Session,
 } from "sip.js";
 import { useAuth } from "./AuthContext";
-import { useLiveReload } from "../lib/liveData";
 import { currentAccessToken, restoreSession } from "../lib/auth";
 import { mediaWarning, outboundTone, sipFailure, sipProgress, summarizeMediaStats, type CallPhase, type MediaSnapshot } from "../lib/callProgress";
 import {
@@ -283,8 +282,11 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
     }
   }, [agentName]);
 
-  useEffect(() => { void refresh(); }, [refresh]);
-  useLiveReload(() => void refresh(), ["routes", "prefs"]);
+  useEffect(() => {
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 15000);
+    return () => window.clearInterval(timer);
+  }, [refresh]);
 
   const ensureLocalAudioTrack = useCallback(async (endpointUsername: string) => {
     let stream = localMediaStreamsRef.current.get(endpointUsername);

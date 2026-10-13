@@ -4,12 +4,3 @@ dist
 npm-debug.log*
 __pycache__/
 *.pyc
-
-# Claude Code files and plans (local only)
-.claude/
-CLAUDE.md
-CLAUDE.local.md
-docs/fixes/
-
-# Built Android packages
-*.apk

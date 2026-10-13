@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { CheckCircle2, ChevronDown, Edit3, ListOrdered, Plus, RefreshCw, Route, Search, ShieldCheck, Trash2, X } from "lucide-react";
 import { DashboardLayout } from "../../components/DashboardLayout";
-import { useLiveReload } from "../../lib/liveData";
 import { createRoutingChangeRequest, fetchAgents, fetchLatestRoutingRequest, fetchRoutePriorityTargets, fetchRoutes, formatPhone, saveRoutePriorityTargets, updateRouteWebsiteNumber, type LiveAgent, type LiveRoute, type RoutePriorityTarget } from "../../lib/telephony";
 
 export default function NumbersPage() {
@@ -26,6 +25,7 @@ export default function NumbersPage() {
   const [prioritySummaries, setPrioritySummaries] = useState<Record<string, RoutePriorityTarget[]>>({});
 
   const load = useCallback(async () => {
+    setLoading(true);
     setError(null);
     try {
       const [routeRows, agentRows] = await Promise.all([fetchRoutes(), fetchAgents()]);
@@ -149,7 +149,11 @@ export default function NumbersPage() {
     ? <div className="mt-2 space-y-1"><input aria-label="Website number" type="tel" value={websiteDraft} onChange={(event) => setWebsiteDraft(event.target.value)} placeholder="Website phone number" className="w-full min-w-0 rounded-lg border border-line bg-panel px-2 py-1.5 text-xs" /><p className="max-w-[220px] text-[10px] text-muted">Display mapping only; does not change SIM forwarding.</p><div className="flex gap-2"><button disabled={savingId === route.id} onClick={() => void saveWebsiteNumber(route)} className="text-xs font-semibold text-brand">{savingId === route.id ? "Saving…" : "Save number"}</button><button onClick={() => setWebsiteEditingId(null)} className="text-xs text-muted">Cancel</button></div></div>
     : <button aria-label={`Edit website number for ${route.did_e164}`} onClick={() => { setWebsiteEditingId(route.id); setWebsiteDraft(route.website_number ?? ""); }} className="mt-1 inline-flex items-center gap-1.5 text-xs text-secondary hover:text-brand"><span>{route.website_number ? formatPhone(route.website_number) : "Add website number"}</span><Edit3 size={11} /></button>;
 
-  useLiveReload(() => void load(), ["routes", "routing"]);
+  useEffect(() => {
+    if (!Object.values(requestStates).some((status) => status === "pending" || status === "applying")) return;
+    const timer = window.setInterval(() => void load(), 10000);
+    return () => window.clearInterval(timer);
+  }, [requestStates, load]);
 
   const routeStatus = (route: LiveRoute) => requestStates[route.did_e164] || route.server_sync_status;
   const statusLabel = (status: string) => status === "pending" ? "Queued" : status === "applying" ? "Applying" : status === "failed" ? "Failed" : status === "applied" ? "Applied" : "Verified";

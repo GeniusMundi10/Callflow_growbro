@@ -211,12 +211,10 @@ def run_management(request, route, targets):
         "--mobiles", normalized_mobile(primary["agent_mobile"]),
         "--record-calls", "yes" if route.get("record_call", True) else "no",
         "--delivery-mode", primary["delivery_mode"],
+        "--web-username", primary.get("web_username") or "",
         "--priority-json", json.dumps(management_targets, separators=(",", ":")),
         "--enabled", "yes" if route.get("enabled", True) else "no",
     ]
-    # manage-asterisk.sh rejects an empty --web-username (E_ARGUMENT_COUNT_MISMATCH); omitting it leaves the stored endpoint unchanged.
-    if primary.get("web_username"):
-        command += ["--web-username", primary["web_username"]]
     completed = subprocess.run(command, capture_output=True, text=True, timeout=90, check=False)
     output = (completed.stdout or "").strip()
     if completed.returncode != 0:

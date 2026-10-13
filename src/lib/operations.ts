@@ -23,8 +23,6 @@ export async function fetchOperationsHealth() {
   });
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(typeof payload?.error === "string" ? payload.error : "Unable to load system health");
-  // Vite dev has no /api: the SPA fallback answers 200 with HTML, which parses to {} here.
-  if (!payload?.analytics) throw new Error("System health is unavailable (API not reachable in this environment).");
   return payload as OperationsHealth;
 }
 

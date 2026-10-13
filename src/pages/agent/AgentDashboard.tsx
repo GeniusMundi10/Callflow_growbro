@@ -8,7 +8,6 @@ import { Modal } from "../../components/Modal";
 import { DashboardPhone } from "../../components/DashboardPhone";
 import { MobileCallSyncPanel } from "../../components/MobileCallSyncPanel";
 import { ZohoDialBanner } from "../../components/ZohoDialBanner";
-import { useLiveReload } from "../../lib/liveData";
 import { createAgentDeliveryRefreshRequests, fetchAgentCallPreference, fetchRoutes, formatPhone, setAgentCallPreference, type AgentCallPreference, type LiveRoute } from "../../lib/telephony";
 
 export default function AgentDashboard() {
@@ -44,16 +43,27 @@ export default function AgentDashboard() {
     void load();
   }, [load]);
 
-  useLiveReload(() => {
+  useEffect(() => {
     if (!user) return;
-    void Promise.all([fetchRoutes(), fetchAgentCallPreference(user.name)]).then(([allRoutes, callPreference]) => {
-      const agentRoutes = allRoutes.filter((route) => route.agent_name === user.name);
-      setRoutes(agentRoutes);
-      setPreference(callPreference);
-      const desiredMode = callPreference.web_only ? "web" : "mobile";
-      if (agentRoutes.length > 0 && agentRoutes.every((route) => route.delivery_mode === desiredMode)) setPendingMode(null);
-    }).catch(() => undefined); // The main load path surfaces errors; background refresh stays quiet.
-  }, ["routes", "prefs"]);
+    const timer = window.setInterval(async () => {
+      try {
+        const [allRoutes, callPreference] = await Promise.all([
+          fetchRoutes(),
+          fetchAgentCallPreference(user.name),
+        ]);
+        const agentRoutes = allRoutes.filter((route) => route.agent_name === user.name);
+        setRoutes(agentRoutes);
+        setPreference(callPreference);
+        const desiredMode = callPreference.web_only ? "web" : "mobile";
+        if (agentRoutes.length > 0 && agentRoutes.every((route) => route.delivery_mode === desiredMode)) {
+          setPendingMode(null);
+        }
+      } catch {
+        // The main load path surfaces errors; background status refresh stays quiet.
+      }
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [user]);
 
   const deliveryMismatch =
     !!preference && routes.some((route) => route.delivery_mode !== (preference.web_only ? "web" : "mobile"));

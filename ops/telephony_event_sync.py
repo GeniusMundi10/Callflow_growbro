@@ -117,35 +117,15 @@ def deduplicate(rows, key):
     return list(result.values())
 
 
-LAST_SENT = {}
-
-
-def fingerprint(row):
-    return json.dumps(row, sort_keys=True, default=str)
-
-
-def unchanged_filtered(rows, key):
-    # The CSV files are re-read in full every poll; re-upserting identical rows (millions of no-op
-    # UPDATEs) wakes every DB trigger and realtime subscriber. Send only new or changed rows.
-    return [row for row in rows if LAST_SENT.get(row[key]) != fingerprint(row)]
-
-
-def remember_sent(rows, key):
-    for row in rows:
-        LAST_SENT[row[key]] = fingerprint(row)
-
-
 def sync_once():
-    cdr_rows = unchanged_filtered(deduplicate(parse_cdr(), "record_key"), "record_key")
-    cel_rows = unchanged_filtered(deduplicate(parse_cel(), "event_key"), "event_key")
+    cdr_rows = deduplicate(parse_cdr(), "record_key")
+    cel_rows = deduplicate(parse_cel(), "event_key")
     if cdr_rows:
         for offset in range(0, len(cdr_rows), 100):
             request_json("POST", "telephony_cdr_records", cdr_rows[offset:offset + 100], "record_key")
-            remember_sent(cdr_rows[offset:offset + 100], "record_key")
     if cel_rows:
         for offset in range(0, len(cel_rows), 100):
             request_json("POST", "telephony_call_events", cel_rows[offset:offset + 100], "event_key")
-            remember_sent(cel_rows[offset:offset + 100], "event_key")
     log.info("synced CDR=%d CEL=%d", len(cdr_rows), len(cel_rows))
 
 

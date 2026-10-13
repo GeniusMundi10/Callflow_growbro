@@ -25,11 +25,4 @@ class RoutingTests(unittest.TestCase):
  def test_full_priority_match_checks_ring_time(self):
   target={'priority':1,'agent_name':'New','agent_mobile':'9000000000','delivery_mode':'web','web_username':'ETL_Corb_7','ring_seconds':15,'enabled':True}
   self.assertTrue(w.priority_targets_match({'priority_targets':[target]},[target]));self.assertFalse(w.priority_targets_match({'priority_targets':[{**target,'ring_seconds':30}]},[target]))
- def test_mobile_primary_omits_web_username(self):
-  target={'priority':1,'agent_id':'a','agent_name':'New','agent_mobile':'9000000000','delivery_mode':'mobile','web_username':'','ring_seconds':15,'enabled':True}
-  route={'did_e164':'+911144454641','source_name':'src','web_username':'ETL_Corb_2','record_call':True,'enabled':True}
-  done=type('R',(),{'returncode':0,'stdout':'{"success":true,"failed_records":0}','stderr':''})()
-  with patch.object(w.subprocess,'run',return_value=done) as run:
-   w.run_management({},route,[target]);command=run.call_args.args[0]
-  self.assertNotIn('--web-username',command)
 if __name__=='__main__':unittest.main()

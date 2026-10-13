@@ -11,18 +11,11 @@
     "typecheck:api": "tsc -p tsconfig.api.json",
     "preview": "vite preview",
     "cap:sync": "npm run build && npx cap sync android",
-    "android:debug": "npm run cap:sync && cd android && ./gradlew assembleDebug --no-daemon",
-    "map:check": "node scripts/check-codemap.mjs"
+    "android:debug": "npm run cap:sync && cd android && ./gradlew assembleDebug --no-daemon"
   },
   "dependencies": {
     "@capacitor/android": "^8.5.2",
-    "@capacitor/app": "^8.1.2",
     "@capacitor/core": "^8.5.2",
-    "@capacitor/network": "^8.0.1",
-    "@supabase/supabase-js": "^2.117.3",
-    "@tanstack/query-sync-storage-persister": "^5.104.2",
-    "@tanstack/react-query": "^5.104.2",
-    "@tanstack/react-query-persist-client": "^5.104.2",
     "date-fns": "^4.4.0",
     "lucide-react": "^1.39.0",
     "react": "^19.2.8",

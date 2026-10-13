@@ -3,7 +3,6 @@ import { ArrowDownLeft, ArrowUpRight, CheckCircle2, ChevronDown, ChevronUp, Copy
 import { DashboardLayout } from "../../components/DashboardLayout";
 import { ZohoCallPanel, ZohoStatusBadge } from "../../components/ZohoCallPanel";
 import { formatDuration, formatPhone } from "../../lib/telephony";
-import { useLiveReload } from "../../lib/liveData";
 import {
   backfillZohoCalls,
   fetchZohoCalls,
@@ -78,7 +77,10 @@ export default function ZohoSyncPage() {
   }, []);
 
   useEffect(() => { void load(); }, [load]);
-  useLiveReload(() => { void fetchZohoCalls().then(setCalls).catch(() => undefined); }, ["zoho"]);
+  useEffect(() => {
+    const timer = window.setInterval(() => { void fetchZohoCalls().then(setCalls).catch(() => undefined); }, 20000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const counts = useMemo(() => {
     const by = (value: string) => calls.filter((call) => call.sync_status === value).length;

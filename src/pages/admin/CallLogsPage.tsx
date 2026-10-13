@@ -31,19 +31,13 @@ import {
   callerLabel,
   cleanCallerName,
   createSignedRecordingUrl,
-  applyCallChanges,
   fetchCalls,
-  fetchCallsForChanges,
-  fetchAnalysisDetail,
-  CALLS_PAGE_SIZE,
-  type AnalysisDetail,
   formatDuration,
   formatPhone,
   mergeHistoricalRows,
   type LiveCall,
 } from "../../lib/telephony";
 import { retryCallAnalysis } from "../../lib/operations";
-import { peekCalls, rememberCalls, useLiveCalls, type CallChangeKeys } from "../../lib/liveData";
 
 function dateLabel(value: string | null) {
   if (!value) return "Unknown time";
@@ -85,8 +79,7 @@ export default function CallLogsPage({ agentOnly = false }: { agentOnly?: boolea
   const [searchParams] = useSearchParams();
   const [query, setQuery] = useState(searchParams.get("contact") ?? "");
   const [olderLoading, setOlderLoading] = useState(false);
-  const [olderOffset, setOlderOffset] = useState(CALLS_PAGE_SIZE);
-  const [analysisDetail, setAnalysisDetail] = useState<Record<string, AnalysisDetail>>({});
+  const [olderOffset, setOlderOffset] = useState(1000);
   const [historyComplete, setHistoryComplete] = useState(false);
   const [agent, setAgent] = useState("all");
   const [status, setStatus] = useState("all");
@@ -101,11 +94,10 @@ export default function CallLogsPage({ agentOnly = false }: { agentOnly?: boolea
   const [zohoId, setZohoId] = useState<string | null>(null);
   const [retryingAnalysisId, setRetryingAnalysisId] = useState<string | null>(null);
   const refreshInFlight = useRef(false);
-  const rerunRequested = useRef(false);
   const hasLoaded = useRef(false);
 
   const load = useCallback(async () => {
-    if (refreshInFlight.current) { rerunRequested.current = true; return; }
+    if (refreshInFlight.current) return;
     refreshInFlight.current = true;
     setRefreshing(true);
     if (!hasLoaded.current) setLoading(true);
@@ -113,7 +105,6 @@ export default function CallLogsPage({ agentOnly = false }: { agentOnly?: boolea
     try {
       const visible = await fetchCalls(agentOnly ? user?.name : undefined);
       setCalls((current) => mergeHistoricalRows(current, visible));
-      rememberCalls(agentOnly ? user?.name : undefined, visible);
       try {
         const syncs = await fetchZohoCallsByKeys(visible.map(zohoKey).filter((key): key is string => Boolean(key)));
         setZohoByKey((current) => ({ ...current, ...Object.fromEntries(syncs.map((sync) => [sync.call_key, sync])) }));
@@ -128,61 +119,32 @@ export default function CallLogsPage({ agentOnly = false }: { agentOnly?: boolea
       setLoading(false);
       setRefreshing(false);
       refreshInFlight.current = false;
-      if (rerunRequested.current) { rerunRequested.current = false; void load(); }
     }
   }, [agentOnly, user]);
 
-  useEffect(() => {
-    // Show the last-known list instantly; load() then refreshes it in the background.
-    const snapshot = peekCalls<LiveCall>(agentOnly ? user?.name : undefined);
-    setCalls(snapshot);
-    hasLoaded.current = snapshot.length > 0;
-    if (snapshot.length) setLoading(false);
-    setOlderOffset(CALLS_PAGE_SIZE); setHistoryComplete(false); void load();
-  }, [load, agentOnly, user]);
+  useEffect(() => { setCalls([]); hasLoaded.current = false; setOlderOffset(1000); setHistoryComplete(false); void load(); }, [load]);
 
   const loadOlder = async () => {
     setOlderLoading(true);
     try {
       const older = await fetchCalls(agentOnly ? user?.name : undefined, olderOffset);
       setCalls((current) => mergeHistoricalRows(current, older).sort((left, right) => (right.started_at ?? right.created_at).localeCompare(left.started_at ?? left.created_at)));
-      setOlderOffset((offset) => offset + CALLS_PAGE_SIZE);
+      setOlderOffset((offset) => offset + 1000);
       if (!older.length) setHistoryComplete(true);
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Unable to load older calls."); }
     finally { setOlderLoading(false); }
   };
 
-  // Realtime says which calls changed: refetch and replace only those rows, leave the rest untouched.
-  const applyChanges = useCallback(async (keys: CallChangeKeys) => {
-    try {
-      const changed = await fetchCallsForChanges(keys, agentOnly ? user?.name : undefined);
-      if (!changed.length) return;
-      setCalls((current) => applyCallChanges(current, changed));
-      try {
-        const syncs = await fetchZohoCallsByKeys(changed.map(zohoKey).filter((key): key is string => Boolean(key)));
-        setZohoByKey((current) => ({ ...current, ...Object.fromEntries(syncs.map((sync) => [sync.call_key, sync])) }));
-      } catch { /* Zoho is optional */ }
-    } catch {
-      void load(); // targeted fetch failed: fall back to a full refresh
-    }
-  }, [agentOnly, user, load]);
-  useLiveCalls(applyChanges, () => void load());
-
-  // Transcript and per-metric evidence are not in the list payload (egress); fetch them when a panel opens.
-  const withDetail = (call: LiveCall): LiveCall => {
-    const detail = call.recording ? analysisDetail[call.recording.id] : undefined;
-    return call.analysis && detail ? { ...call, analysis: { ...call.analysis, ...detail } } : call;
-  };
-  const openAnalysis = (call: LiveCall) => {
-    const opening = analysisId !== call.id;
-    setAnalysisId(opening ? call.id : null);
-    const recordingId = call.recording?.id;
-    if (opening && recordingId && call.analysis && !analysisDetail[recordingId]) {
-      void fetchAnalysisDetail(recordingId)
-        .then((detail) => setAnalysisDetail((current) => ({ ...current, [recordingId]: detail })))
-        .catch(() => undefined);
-    }
-  };
+  useEffect(() => {
+    const callEnded = () => { void load(); };
+    const onFocus = () => { if (document.visibilityState === "visible") void load(); };
+    window.addEventListener("callingflow:call-ended", callEnded);
+    window.addEventListener("focus", onFocus);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void load();
+    }, 30000);
+    return () => { window.clearInterval(timer); window.removeEventListener("callingflow:call-ended", callEnded); window.removeEventListener("focus", onFocus); };
+  }, [load]);
 
   const agents = useMemo(() => Array.from(new Set(calls.map((call) => call.agent_name).filter(Boolean))) as string[], [calls]);
   const filtered = useMemo(() => calls.filter((call) => {
@@ -257,7 +219,7 @@ export default function CallLogsPage({ agentOnly = false }: { agentOnly?: boolea
       {loading && <div className="mt-3 rounded-2xl border border-line bg-panel py-16 text-center text-sm text-muted">Loading call history…</div>}
       {!loading && filtered.length === 0 && <div className="mt-3 rounded-2xl border border-dashed border-line bg-panel py-16 text-center"><PhoneCall size={25} className="mx-auto text-faint" /><p className="mt-3 text-sm font-semibold text-secondary">No calls found</p><p className="mt-1 text-xs text-muted">Try a different search or filter.</p></div>}
 
-      {!loading && grouped.map(([group, groupCalls]) => <section key={group} className="mt-6"><div className="mb-2 flex items-center gap-3"><span className="text-xs font-bold uppercase tracking-[0.14em] text-muted">{group}</span><div className="h-px flex-1 bg-line" /></div><div className="overflow-hidden rounded-2xl border border-line bg-panel shadow-sm">{groupCalls.map((call, index) => <Fragment key={call.id}><CallCard call={withDetail(call)} expanded={expandedId === call.id} analysisExpanded={analysisId === call.id} audioUrl={audioUrls[call.id]} audioLoading={audioLoading === call.id} onToggle={() => void togglePlayer(call)} onAnalysis={() => openAnalysis(call)} onRetryAnalysis={(recordingId) => void retryAnalysis(recordingId)} retryingAnalysis={retryingAnalysisId === call.recording?.id} first={index === 0} zoho={zohoByKey[zohoKey(call) ?? ""] ?? null} zohoExpanded={zohoId === call.id} onZoho={() => setZohoId(zohoId === call.id ? null : call.id)} onZohoChanged={() => void load()} /></Fragment>)}</div></section>)}
+      {!loading && grouped.map(([group, groupCalls]) => <section key={group} className="mt-6"><div className="mb-2 flex items-center gap-3"><span className="text-xs font-bold uppercase tracking-[0.14em] text-muted">{group}</span><div className="h-px flex-1 bg-line" /></div><div className="overflow-hidden rounded-2xl border border-line bg-panel shadow-sm">{groupCalls.map((call, index) => <Fragment key={call.id}><CallCard call={call} expanded={expandedId === call.id} analysisExpanded={analysisId === call.id} audioUrl={audioUrls[call.id]} audioLoading={audioLoading === call.id} onToggle={() => void togglePlayer(call)} onAnalysis={() => setAnalysisId(analysisId === call.id ? null : call.id)} onRetryAnalysis={(recordingId) => void retryAnalysis(recordingId)} retryingAnalysis={retryingAnalysisId === call.recording?.id} first={index === 0} zoho={zohoByKey[zohoKey(call) ?? ""] ?? null} zohoExpanded={zohoId === call.id} onZoho={() => setZohoId(zohoId === call.id ? null : call.id)} onZohoChanged={() => void load()} /></Fragment>)}</div></section>)}
       {!loading && !historyComplete && <button disabled={olderLoading} onClick={() => void loadOlder()} className="mt-5 w-full rounded-xl border border-line bg-panel py-3 text-xs font-semibold text-secondary disabled:opacity-50">{olderLoading ? "Loading older calls…" : "Load older calls"}</button>}
     </DashboardLayout>
   );

@@ -18,6 +18,7 @@ export async function ensureBackgroundSync(force = false): Promise<SetupStatus |
     const accessToken = currentAccessToken();
     if (!accessToken) return status;
     const response = await fetch(`${API_BASE}/api/mobile/device-token`, { method: "POST", headers: { Authorization: `Bearer ${accessToken}` } });
+    if (response.status === 404 || response.status === 405) throw new Error("Background sync will switch on automatically once the latest server update is live.");
     const payload = (await response.json().catch(() => ({}))) as { token?: string; expires_at?: number; error?: string };
     if (!response.ok || !payload.token || !payload.expires_at) throw new Error(payload.error ?? `Could not enable background sync (${response.status}).`);
     await mobileCallSync.saveSyncConfig({ deviceToken: payload.token, expiresAtMs: payload.expires_at, apiBase: API_BASE });

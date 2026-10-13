@@ -1,0 +1,2 @@
+#!/bin/sh
+node scripts/check-codemap.mjs && echo ">> If anything above is new, update docs/CODEMAP.md"

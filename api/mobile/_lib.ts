@@ -176,6 +176,9 @@ export function numberTail(value: unknown) {
  * Privacy rule for handset uploads: a call may be stored when it involves an ELT number, or when the agent's phone is
  * marked as a company phone by an admin (sales_agents.sync_all_calls).
  */
+/** Calls shorter than this (incl. missed/rejected, which last 0 s) are never stored from a handset. */
+export const MIN_CALL_SECONDS = 10;
+
 export function mayStoreCall(agent: { sync_all_calls?: boolean }, remoteNumber: unknown, workTails: string[]) {
   return agent.sync_all_calls === true || workTails.includes(numberTail(remoteNumber));
 }

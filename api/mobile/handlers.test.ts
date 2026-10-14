@@ -77,6 +77,30 @@ describe("mobile API handlers (mocked Supabase)", () => {
 
   const call = (number: string) => ({ method: "POST", headers: { authorization: "Bearer user-jwt" }, body: { external_id: "42", remote_number: number, started_at_ms: Date.now() - 600_000, duration_seconds: 30, direction: "incoming", call_type: "answered" } });
 
+  it("import ignores calls shorter than 10 seconds, even on an ELT number", async () => {
+    const short = call("+911144454647");
+    short.body.duration_seconds = 9;
+    const { r, out } = res();
+    await importCall(short, r);
+    expect(out.body.recording).toBe("ignored_short");
+    expect(writes).toHaveLength(0);
+    const missed = call("+911144454647");
+    missed.body.duration_seconds = 0;
+    missed.body.call_type = "missed";
+    const second = res();
+    await importCall(missed, second.r);
+    expect(second.out.body.recording).toBe("ignored_short");
+    expect(writes).toHaveLength(0);
+  });
+
+  it("import keeps a call of exactly 10 seconds", async () => {
+    const edge = call("+911144454647");
+    edge.body.duration_seconds = 10;
+    const { r, out } = res();
+    await importCall(edge, r);
+    expect(out.body.recording).toBe("not_provided");
+  });
+
   it("import ignores a personal call and stores nothing", async () => {
     const { r, out } = res();
     await importCall(call("+918888888888"), r);

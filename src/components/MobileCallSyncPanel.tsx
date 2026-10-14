@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { BatteryCharging, CheckCircle2, FolderOpen, Loader2, PhoneCall, RefreshCw, ShieldCheck, Smartphone } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
-import { ensureBackgroundSync } from "../lib/mobileBackground";
+import { agentIdOf, ensureBackgroundSync } from "../lib/mobileBackground";
 import { isMobileCallSyncAvailable, mobileCallSync, type SetupStatus } from "../lib/mobileCallSync";
 
 export function MobileCallSyncPanel({ onSynced }: { onSynced?: () => void }) {
@@ -27,7 +27,7 @@ export function MobileCallSyncPanel({ onSynced }: { onSynced?: () => void }) {
 
   useEffect(() => {
     if (!user || user.role !== "sales_agent" || !isMobileCallSyncAvailable()) return;
-    void ensureBackgroundSync().then((next) => { if (next) setStatus(next); }).catch((err) => setError(err instanceof Error ? err.message : "Unable to enable background sync."));
+    void ensureBackgroundSync(agentIdOf(user)).then((next) => { if (next) setStatus(next); }).catch((err) => setError(err instanceof Error ? err.message : "Unable to enable background sync."));
     void refresh();
     // Reads local phone state only (no network): shows when the background job last ran.
     const timer = window.setInterval(() => { if (document.visibilityState === "visible") void refresh(); }, 15000);

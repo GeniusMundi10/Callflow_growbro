@@ -20,6 +20,7 @@ export function SetupGate({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<SetupStatus | null>(null);
   const [busy, setBusy] = useState<StepKey | "all" | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [attempted, setAttempted] = useState(false); // never trap someone who tapped "Don't allow": they can continue and fix it in Settings
 
   const refresh = useCallback(async () => {
     try { setStatus(await mobileCallSync.getSetupStatus()); } catch (err) { setError(err instanceof Error ? err.message : "Unable to read permission status."); }
@@ -29,6 +30,7 @@ export function SetupGate({ children }: { children: ReactNode }) {
   if (done) return <>{children}</>;
 
   const run = async (key: StepKey) => {
+    setAttempted(true);
     setBusy(key);
     setError(null);
     try {
@@ -52,6 +54,7 @@ export function SetupGate({ children }: { children: ReactNode }) {
   const requiredReady = steps.filter((step) => step.required).every((step) => step.ok);
 
   const allowEverything = async () => {
+    setAttempted(true);
     setBusy("all");
     setError(null);
     try {
@@ -91,9 +94,9 @@ export function SetupGate({ children }: { children: ReactNode }) {
         {error && <p className="mt-3 rounded-xl border border-warning/20 bg-warning-soft px-3.5 py-2.5 text-xs text-warning">{error}</p>}
         <div className="mt-6 flex flex-col gap-2 sm:flex-row">
           <button onClick={() => void allowEverything()} disabled={busy !== null} className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-cobalt px-4 py-3 text-sm font-semibold text-white disabled:opacity-50">{busy === "all" && <Loader2 size={15} className="animate-spin" />} Allow everything</button>
-          <button onClick={finish} disabled={!requiredReady || busy !== null} className="flex-1 rounded-xl border border-line bg-panel px-4 py-3 text-sm font-semibold text-primary disabled:opacity-40">Continue</button>
+          <button onClick={finish} disabled={(!requiredReady && !attempted) || busy !== null} className="flex-1 rounded-xl border border-line bg-panel px-4 py-3 text-sm font-semibold text-primary disabled:opacity-40">{requiredReady ? "Continue" : "Continue anyway"}</button>
         </div>
-        {!requiredReady && <p className="mt-2 text-center text-[11px] text-muted">Microphone, phone and notifications are needed to continue.</p>}
+        {!requiredReady && <p className="mt-2 text-center text-[11px] text-muted">{attempted ? "Some permissions are still off. Calls and sync need them: turn them on later in Settings > Apps > Salesflow > Permissions." : "Microphone, phone and notifications are needed for calls and sync."}</p>}
       </div>
     </div>
   );

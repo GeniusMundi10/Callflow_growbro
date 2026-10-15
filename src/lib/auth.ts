@@ -35,6 +35,10 @@ function authHeaders(accessToken?: string) {
   };
 }
 
+export function isTransientStatus(status: number) {
+  return status >= 500 || status === 402 || status === 408 || status === 429;
+}
+
 async function authRequest<T>(path: string, init: RequestInit = {}, accessToken?: string): Promise<T> {
   let response: Response;
   try {
@@ -48,7 +52,8 @@ async function authRequest<T>(path: string, init: RequestInit = {}, accessToken?
   const body = await response.json().catch(() => ({}));
   if (!response.ok) {
     const message = typeof body?.msg === "string" ? body.msg : typeof body?.message === "string" ? body.message : "Unable to complete authentication.";
-    throw Object.assign(new Error(message), { status: response.status });
+    // Server trouble (5xx), throttling and billing limits are not "your login is wrong": never sign anyone out for them.
+    throw Object.assign(new Error(message), { status: response.status, transient: isTransientStatus(response.status) });
   }
   return body as T;
 }
@@ -142,23 +147,56 @@ export async function signInWithPassword(email: string, password: string) {
   return { session: saveSession(session), user };
 }
 
-async function refreshSession(stored: StoredSession) {
-  const session = await authRequest<SupabaseSession>("/token?grant_type=refresh_token", {
-    method: "POST",
-    body: JSON.stringify({ refresh_token: stored.refresh_token }),
-  });
-  const user = await resolveCallingFlowUser(session.user);
-  saveUser(user);
-  return { session: saveSession(session), user };
+type SessionResult = { session: StoredSession; user: User };
+let refreshInFlight: Promise<SessionResult> | null = null;
+
+// Supabase refresh tokens rotate (single use). Two refreshes at once would burn the token and log the person out, so
+// every caller shares one in-flight refresh.
+function refreshSession(stored: StoredSession): Promise<SessionResult> {
+  if (!refreshInFlight) {
+    refreshInFlight = (async () => {
+      const session = await authRequest<SupabaseSession>("/token?grant_type=refresh_token", {
+        method: "POST",
+        body: JSON.stringify({ refresh_token: stored.refresh_token }),
+      });
+      // Save the NEW tokens before anything else can fail: the old refresh token is already used up.
+      const saved = saveSession(session);
+      const user = await resolveCallingFlowUser(session.user);
+      saveUser(user);
+      return { session: saved, user };
+    })().finally(() => { refreshInFlight = null; });
+  }
+  return refreshInFlight;
 }
 
-/** First-paint user: the cached profile while the stored token is still valid. restoreSession() confirms it in the background. */
-export function peekSession(): User | null {
+let restoreInFlight: Promise<SessionResult | null> | null = null;
+
+export function restoreSession(): Promise<SessionResult | null> {
+  if (!restoreInFlight) restoreInFlight = restoreOnce().finally(() => { restoreInFlight = null; });
+  return restoreInFlight;
+}
+
+const REFRESH_WHEN_SECONDS_LEFT = 10 * 60;
+const KEEPER_INTERVAL_MS = 4 * 60 * 1000;
+
+/** Refresh the login in the background when it is within 10 minutes of expiring. Failures are left for the next try. */
+export async function ensureFreshSession() {
   const stored = readStoredSession();
-  return stored && stored.expires_at > Math.floor(Date.now() / 1000) + 30 ? readStoredUser() : null;
+  if (!stored || stored.expires_at - Math.floor(Date.now() / 1000) > REFRESH_WHEN_SECONDS_LEFT) return;
+  await refreshSession(stored).catch(() => undefined);
 }
 
-export async function restoreSession() {
+/** While signed in: keep the access token fresh on a timer and whenever the app comes back to the foreground. */
+export function startSessionKeeper() {
+  const tick = () => void ensureFreshSession();
+  const onVisible = () => { if (document.visibilityState === "visible") tick(); };
+  const timer = window.setInterval(tick, KEEPER_INTERVAL_MS);
+  document.addEventListener("visibilitychange", onVisible);
+  tick();
+  return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", onVisible); };
+}
+
+async function restoreOnce(): Promise<SessionResult | null> {
   const stored = readStoredSession();
   if (!stored) return null;
   const cachedUser = readStoredUser();
@@ -172,13 +210,22 @@ export async function restoreSession() {
   } catch (error) {
     if ((error as AuthFailure).transient && cachedUser) return { session: stored, user: cachedUser };
     try {
-      return await refreshSession(stored);
+      // Another refresh may already have rotated the tokens: never retry with a spent refresh token.
+      return await refreshSession(readStoredSession() ?? stored);
     } catch (refreshError) {
       if ((refreshError as AuthFailure).transient && cachedUser) return { session: stored, user: cachedUser };
       clearStoredSession();
       return null;
     }
   }
+}
+
+/**
+ * The account saved on this device, available instantly (no network). Used to open straight into the app on start;
+ * restoreSession() then confirms it with the server in the background.
+ */
+export function peekStoredUser(): User | null {
+  return readStoredSession() ? readStoredUser() : null;
 }
 
 export async function signOut() {

@@ -26,6 +26,7 @@ export type SetupStatus = {
   batteryExempt: boolean;
   tokenSaved: boolean;
   syncAll: boolean;
+  agentId: string;
   lastRunMs: number;
   lastSummary: string;
   lastError: string;
@@ -37,7 +38,8 @@ type MobileCallSyncPlugin = {
   getSetupStatus(): Promise<SetupStatus>;
   requestGroup(options: { group: PermissionGroup }): Promise<SetupStatus>;
   requestBatteryExemption(): Promise<SetupStatus>;
-  saveSyncConfig(options: { deviceToken: string; expiresAtMs: number; apiBase?: string }): Promise<SetupStatus>;
+  saveSyncConfig(options: { deviceToken: string; expiresAtMs: number; apiBase?: string; agentId: string }): Promise<SetupStatus>;
+  clearSyncConfig(): Promise<SetupStatus>;
   startBackgroundSync(): Promise<SetupStatus>;
   syncNow(): Promise<SetupStatus>;
   getStatus(): Promise<{ callLogGranted: boolean; recordingFolderSelected: boolean; recordingFolderUri?: string; platform: string }>;

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { enqueueRecording } from "../analytics/_lib/callAnalytics.js";
-import { authenticatedAgent, createSignedUploadUrl, mobileRecordKey, mayStoreCall, workNumberTails, mobileStoragePath, parseJsonBody, recordingContentType, safeFilename, setCors, supabaseJson } from "./_lib.js";
+import { authenticatedAgent, createSignedUploadUrl, mobileRecordKey, MIN_CALL_SECONDS, mayStoreCall, workNumberTails, mobileStoragePath, parseJsonBody, recordingContentType, safeFilename, setCors, supabaseJson } from "./_lib.js";
 
 function isoFromMillis(value: unknown) {
   const millis = Number(value);
@@ -77,6 +77,9 @@ export default async function handler(req: any, res: any) {
     const externalId = String(body.external_id ?? "").trim();
     if (!externalId) throw new Error("external_id is required.");
     // Privacy gate: only calls involving an ELT number (or any call, on an admin-marked company phone) may be stored. Older app versions upload everything; this stops it here.
+    if (Math.round(Number(body.duration_seconds) || 0) < MIN_CALL_SECONDS) {
+      return res.status(200).json({ ok: true, recording: "ignored_short" });
+    }
     if (!mayStoreCall(agent, body.remote_number, await workNumberTails())) {
       return res.status(200).json({ ok: true, recording: "ignored_not_work" });
     }

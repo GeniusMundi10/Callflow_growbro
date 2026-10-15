@@ -208,6 +208,8 @@ Front-end uses only the **publishable key** (hardcoded fallback in `lib/auth.ts`
 Env: `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `RECORDING_ROOT`, `CDR_FILE`, `CEL_FILE`, `POLL_SECONDS`. Server TZ fixed IST (+5:30).
 ### `android/` (Capacitor shell, appId `com.geniusmundi10.salesflow`)
 `MainActivity.java` (registers plugin) · `MobileCallSyncPlugin.java` (permissions, setup status, call log, recording folder via SAF) · `PhoneStateReceiver`, `SyncScheduler`, `CallSyncWorker`, `SyncStore`, `RecordingMatcher` (+ JVM unit test) = the background sync · Gradle config. Web assets come from `dist/` via `npm run cap:sync`.
+### Releasing on Google Play
+`docs/play-store-release.md` (keystore, bundle build, Play Console steps, Permissions Declaration + Data safety answers) · `public/privacy.html` (privacy policy served at `/privacy.html`) · release signing reads git-ignored `android/keystore.properties`. `SetupGate` shows a prominent disclosure before any permission prompt (Play User Data policy).
 ### `supabase/migrations/` (newest schema changes; add new ones here)
 `20261009043000_durable_browser_ownership` · `20261009044000_prefer_web_ownership` · `20261009050500_resumable_transcription` · `20261009072000_elt_self_registration` · `20261009105000_routing_queue_and_website_number` · `20261009105100_website_number_landline_format` · `20261012090000_realtime_invalidation` · `20261012100000_call_change_feed` · `20261013100000_agent_company_phone`
 ### `docs/` — `zoho-crm-integration.md`, `call-analytics.md`, `call-scoring-rules.md`, `operations-health.md`, `mobile-recording-upload-reference.md`, and SQL: `callflow_zoho_integration`, `telephony-call-identity`, `telephony-call-scoring`, `telephony_call_analyses`, `mobile-recordings-bucket`.

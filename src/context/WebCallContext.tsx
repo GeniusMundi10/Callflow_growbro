@@ -12,20 +12,9 @@ import {
 import {
   BellRing,
   Phone,
-  PhoneCall,
   PhoneOff,
 } from "lucide-react";
-import {
-  Invitation,
-  Inviter,
-  Registerer,
-  RegistererState,
-  SessionState,
-  TransportState,
-  UserAgent,
-  Web,
-  type Session,
-} from "sip.js";
+import type { Invitation, Registerer, RegistererState, Session, TransportState, UserAgent } from "sip.js";
 import { useAuth } from "./AuthContext";
 import { useLiveReload } from "../lib/liveData";
 import { currentAccessToken, restoreSession } from "../lib/auth";
@@ -35,6 +24,12 @@ import {
   fetchRoutes,
   type LiveRoute,
 } from "../lib/telephony";
+
+// sip.js (~50 KB gzip) is fetched on the first browser-phone connect, so admins and mobile-pickup agents never download it.
+let sipModule: typeof import("sip.js") | null = null;
+const loadSip = async () => (sipModule ??= await import("sip.js"));
+/** sip.js after connect() loaded it. Every caller runs only once a UserAgent or session exists, so it is always set. */
+const SIP = () => sipModule!;
 
 type PhoneState =
   | "offline"
@@ -57,8 +52,6 @@ interface WebCallContextValue {
   incoming: boolean;
   registeredEndpoints: string[];
   endpointUsernames: string[];
-  destination: string;
-  setDestination: (value: string) => void;
   refresh: () => Promise<void>;
   reconnect: () => Promise<void>;
   disconnect: () => Promise<void>;
@@ -69,6 +62,8 @@ interface WebCallContextValue {
 }
 
 const WebCallContext = createContext<WebCallContextValue | null>(null);
+/** The dial-pad text changes on every keystroke, so it lives in its own context: typing re-renders only the dial pad. */
+const DestinationContext = createContext<{ destination: string; setDestination: (value: string) => void } | null>(null);
 const WSS_SERVER = "wss://telephone.eltcorporate.com:8089/ws";
 const SIP_DOMAIN = "telephone.eltcorporate.com";
 const WEBRTC_LOCK_TTL_MS = 15000;
@@ -85,7 +80,7 @@ function normalizeDialTarget(value: string) {
 }
 
 function waitForSipRegistration(userAgent: UserAgent, registerer: Registerer, timeoutMs = 5000) {
-  if (userAgent.transport.state === TransportState.Connected && registerer.state === RegistererState.Registered) {
+  if (userAgent.transport.state === SIP().TransportState.Connected && registerer.state === SIP().RegistererState.Registered) {
     return Promise.resolve();
   }
   return new Promise<void>((resolve, reject) => {
@@ -96,13 +91,13 @@ function waitForSipRegistration(userAgent: UserAgent, registerer: Registerer, ti
       registerer.stateChange.removeListener(onRegistererState);
     };
     const check = () => {
-      if (userAgent.transport.state === TransportState.Connected && registerer.state === RegistererState.Registered) {
+      if (userAgent.transport.state === SIP().TransportState.Connected && registerer.state === SIP().RegistererState.Registered) {
         cleanup();
         resolve();
       }
     };
     const onTransportState = (nextState: TransportState) => {
-      if (nextState === TransportState.Disconnected) {
+      if (nextState === SIP().TransportState.Disconnected) {
         cleanup();
         reject(new Error("The browser SIP WebSocket disconnected before registration completed."));
         return;
@@ -110,7 +105,7 @@ function waitForSipRegistration(userAgent: UserAgent, registerer: Registerer, ti
       check();
     };
     const onRegistererState = (nextState: RegistererState) => {
-      if (nextState === RegistererState.Unregistered) {
+      if (nextState === SIP().RegistererState.Unregistered) {
         cleanup();
         reject(new Error("The browser SIP registration was rejected or expired."));
         return;
@@ -144,7 +139,9 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
   const [remoteName, setRemoteName] = useState("");
   const [incoming, setIncoming] = useState<Invitation | null>(null);
   const [registeredEndpoints, setRegisteredEndpoints] = useState<string[]>([]);
-  const [destination, setDestination] = useState("");
+  const [destination, setDestinationState] = useState("");
+  const destinationRef = useRef("");
+  const setDestination = useCallback((value: string) => { destinationRef.current = value; setDestinationState(value); }, []);
   const userAgentsRef = useRef<Map<string, UserAgent>>(new Map());
   const registerersRef = useRef<Map<string, Registerer>>(new Map());
   const localMediaStreamsRef = useRef<Map<string, MediaStream>>(new Map());
@@ -217,10 +214,10 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
     intentionalDisconnectRef.current = true;
     try {
       const session = sessionRef.current;
-      if (session && session.state !== SessionState.Terminated) {
-        if (session.state === SessionState.Established) await session.bye();
-        else if (session instanceof Inviter) await session.cancel();
-        else if (session instanceof Invitation) await session.reject();
+      if (session && session.state !== SIP().SessionState.Terminated) {
+        if (session.state === SIP().SessionState.Established) await session.bye();
+        else if (session instanceof SIP().Inviter) await session.cancel();
+        else if (session instanceof SIP().Invitation) await session.reject();
       }
     } catch {
       // The session may already have ended.
@@ -428,7 +425,7 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
       setRemoteName(displayName);
       session.stateChange.addListener((nextState) => {
         if (sessionRef.current !== session) return;
-        if (nextState === SessionState.Established) {
+        if (nextState === SIP().SessionState.Established) {
           setCallPhase("connected");
           setState("in-call");
           setMessage("Connected. Your microphone and speaker are active.");
@@ -438,7 +435,7 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
             setMessage("The call connected, but the browser microphone could not be attached.");
           });
         }
-        if (nextState === SessionState.Terminated) {
+        if (nextState === SIP().SessionState.Terminated) {
           mediaCleanupRef.current?.();
           mediaCleanupRef.current = null;
           setMediaMessage(null);
@@ -493,6 +490,7 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
         throw new Error(payload.error ?? "Browser calling credentials are not configured by the administrator.");
       }
 
+      await loadSip();
       await clearConnections(false, false);
       if (!acquireWebRtcLock()) {
         throw new Error("Browser phone is already active in another CallingFlow tab. Close that tab or use Reconnect here.");
@@ -503,7 +501,7 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
       for (const endpointUsername of endpointUsernames) {
         let userAgent: UserAgent | null = null;
         try {
-          const uri = UserAgent.makeURI(`sip:${endpointUsername}@${SIP_DOMAIN}`);
+          const uri = SIP().UserAgent.makeURI(`sip:${endpointUsername}@${SIP_DOMAIN}`);
           if (!uri) throw new Error("Invalid WebRTC username");
           const mediaStreamFactory = async (constraints: MediaStreamConstraints) => {
             const existingStream = localMediaStreamsRef.current.get(endpointUsername);
@@ -514,10 +512,10 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
             localMediaStreamsRef.current.set(endpointUsername, stream);
             return stream;
           };
-          userAgent = new UserAgent({
+          userAgent = new (SIP().UserAgent)({
             uri,
             transportOptions: { server: WSS_SERVER },
-            sessionDescriptionHandlerFactory: Web.defaultSessionDescriptionHandlerFactory(mediaStreamFactory),
+            sessionDescriptionHandlerFactory: SIP().Web.defaultSessionDescriptionHandlerFactory(mediaStreamFactory),
             sessionDescriptionHandlerFactoryOptions: {
               iceGatheringTimeout: 5000,
               peerConnectionConfiguration: {
@@ -535,7 +533,7 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
             authorizationPassword: payload.password,
             delegate: {
               onInvite: (invitation) => {
-                if (sessionRef.current && sessionRef.current.state !== SessionState.Terminated) {
+                if (sessionRef.current && sessionRef.current.state !== SIP().SessionState.Terminated) {
                   void invitation.reject();
                   return;
                 }
@@ -548,7 +546,7 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
             },
           });
           userAgent.transport.stateChange.addListener((transportState) => {
-            if (transportState === TransportState.Disconnected && !intentionalDisconnectRef.current && userAgentsRef.current.get(endpointUsername) === userAgent) {
+            if (transportState === SIP().TransportState.Disconnected && !intentionalDisconnectRef.current && userAgentsRef.current.get(endpointUsername) === userAgent) {
               userAgentsRef.current.delete(endpointUsername);
               registerersRef.current.delete(endpointUsername);
               setRegisteredEndpoints((current) => current.filter((endpoint) => endpoint !== endpointUsername));
@@ -558,9 +556,9 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
             }
           });
           await userAgent.start();
-          const registerer = new Registerer(userAgent);
+          const registerer = new (SIP().Registerer)(userAgent);
           registerer.stateChange.addListener((registererState) => {
-            if (registererState === RegistererState.Unregistered && !intentionalDisconnectRef.current && userAgentsRef.current.get(endpointUsername) === userAgent) {
+            if (registererState === SIP().RegistererState.Unregistered && !intentionalDisconnectRef.current && userAgentsRef.current.get(endpointUsername) === userAgent) {
               userAgentsRef.current.delete(endpointUsername);
               registerersRef.current.delete(endpointUsername);
               setRegisteredEndpoints((current) => current.filter((endpoint) => endpoint !== endpointUsername));
@@ -721,13 +719,13 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
 
   const hangup = useCallback(async () => {
     const session = sessionRef.current;
-    if (!session || session.state === SessionState.Terminated) return;
+    if (!session || session.state === SIP().SessionState.Terminated) return;
     try {
       cancelledRef.current = true;
-      callEndingMessageRef.current = session.state === SessionState.Established ? "Call ended. Ready for the next call." : "Call cancelled.";
-      if (session.state === SessionState.Established) await session.bye();
-      else if (session instanceof Inviter) await session.cancel();
-      else if (session instanceof Invitation) await session.reject();
+      callEndingMessageRef.current = session.state === SIP().SessionState.Established ? "Call ended. Ready for the next call." : "Call cancelled.";
+      if (session.state === SIP().SessionState.Established) await session.bye();
+      else if (session instanceof SIP().Inviter) await session.cancel();
+      else if (session instanceof SIP().Invitation) await session.reject();
     } catch {
       // The remote party may have already ended the call; the session listener restores the phone state.
       sessionRef.current = null;
@@ -764,7 +762,7 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
   }, [incoming]);
 
   const dial = useCallback(async (target?: string) => {
-    if (dialStartingRef.current || (sessionRef.current && sessionRef.current.state !== SessionState.Terminated)) {
+    if (dialStartingRef.current || (sessionRef.current && sessionRef.current.state !== SIP().SessionState.Terminated)) {
       setMessage("Finish the current call before dialing another number.");
       return;
     }
@@ -778,12 +776,12 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
     }
     dialStartingRef.current = true;
     try {
-      const dialTarget = normalizeDialTarget(typeof target === "string" ? target : destination);
+      const dialTarget = normalizeDialTarget(typeof target === "string" ? target : destinationRef.current);
       if (typeof target === "string") setDestination(target);
-      const uri = UserAgent.makeURI(`sip:${dialTarget}@${SIP_DOMAIN}`);
+      const uri = SIP().UserAgent.makeURI(`sip:${dialTarget}@${SIP_DOMAIN}`);
       if (!uri) throw new Error("Enter a valid destination number");
       if (endpointUsername) await ensureLocalAudioTrack(endpointUsername);
-      const inviter = new Inviter(userAgent, uri, {
+      const inviter = new (SIP().Inviter)(userAgent, uri, {
         sessionDescriptionHandlerOptions: { constraints: { audio: true, video: false } },
       });
       bindSession(inviter, `+${dialTarget}`, endpointUsername ?? "");
@@ -792,7 +790,7 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
       setMessage(`Dialing +${dialTarget}…`);
       await inviter.invite({ requestDelegate: {
         onProgress: (response) => {
-          if (sessionRef.current !== inviter || inviter.state === SessionState.Established) return;
+          if (sessionRef.current !== inviter || inviter.state === SIP().SessionState.Established) return;
           const progress = sipProgress(response.message.statusCode ?? 100);
           setCallPhase(progress.phase);
           setState(progress.phase);
@@ -807,39 +805,26 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
       } });
     } catch (error) {
       const failedSession = sessionRef.current;
-      if (failedSession instanceof Inviter && failedSession.state !== SessionState.Established && failedSession.state !== SessionState.Terminated) {
+      if (failedSession instanceof SIP().Inviter && failedSession.state !== SIP().SessionState.Established && failedSession.state !== SIP().SessionState.Terminated) {
         await failedSession.cancel().catch(() => {});
       }
-      if (sessionRef.current === failedSession && failedSession?.state !== SessionState.Established) sessionRef.current = null;
+      if (sessionRef.current === failedSession && failedSession?.state !== SIP().SessionState.Established) sessionRef.current = null;
       setCallPhase("failed");
       setState(userAgentsRef.current.size ? "registered" : "error");
       setMessage(error instanceof Error ? error.message : "The call could not be started.");
     } finally { dialStartingRef.current = false; }
-  }, [bindSession, destination, ensureLocalAudioTrack, unlockAudio]);
+  }, [bindSession, ensureLocalAudioTrack, setDestination, unlockAudio]);
 
-  const value: WebCallContextValue = {
-    enabled,
-    state,
-    message,
-    callPhase,
-    mediaMessage,
-    remoteName,
-    incoming: !!incoming,
-    registeredEndpoints,
-    endpointUsernames,
-    destination,
-    setDestination,
-    refresh,
-    reconnect,
-    disconnect,
-    answer,
-    reject,
-    dial,
-    hangup,
-  };
+  const hasIncoming = !!incoming;
+  const value = useMemo<WebCallContextValue>(() => ({
+    enabled, state, message, callPhase, mediaMessage, remoteName, incoming: hasIncoming, registeredEndpoints, endpointUsernames,
+    refresh, reconnect, disconnect, answer, reject, dial, hangup,
+  }), [enabled, state, message, callPhase, mediaMessage, remoteName, hasIncoming, registeredEndpoints, endpointUsernames, refresh, reconnect, disconnect, answer, reject, dial, hangup]);
+  const destinationValue = useMemo(() => ({ destination, setDestination }), [destination, setDestination]);
 
   return (
     <WebCallContext.Provider value={value}>
+      <DestinationContext.Provider value={destinationValue}>
       {children}
       {incoming && (
         <div
@@ -867,6 +852,7 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
         </div>
       )}
       <audio ref={audioRef} autoPlay className="hidden" />
+      </DestinationContext.Provider>
     </WebCallContext.Provider>
   );
 }
@@ -877,56 +863,9 @@ export function useWebCall() {
   return context;
 }
 
-export function WebCallPanel() {
-  const {
-    enabled,
-    state,
-    message,
-    remoteName,
-    incoming,
-    registeredEndpoints,
-    endpointUsernames,
-    destination,
-    setDestination,
-    reconnect,
-    disconnect,
-    answer,
-    reject,
-    dial,
-    hangup,
-  } = useWebCall();
-  const connected = state === "registered" || state === "incoming" || state === "in-call";
-
-  return (
-    <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-6">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-        <div>
-          <div className="flex items-center gap-2">
-            <PhoneCall size={16} className={connected ? "text-emerald-600" : "text-slate-400"} />
-            <h2 className="text-sm font-semibold text-ink">Browser phone</h2>
-          </div>
-          <p className="mt-1 max-w-xl text-xs leading-relaxed text-slate-400">
-            The administrator-managed WebRTC credential is applied automatically. This phone stays active while Web pickup is enabled, even when you open another section.
-          </p>
-        </div>
-        <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium ${connected ? "bg-emerald-50 text-emerald-700" : state === "error" ? "bg-red-50 text-red-700" : "bg-slate-100 text-slate-500"}`}>
-          {state === "registered" ? "Ready" : state === "in-call" ? "In call" : state === "incoming" ? "Incoming" : state === "connecting" ? "Connecting" : state === "error" ? "Error" : "Offline"}
-        </span>
-      </div>
-
-      <div className="mt-5 flex flex-wrap items-center gap-2">
-        {endpointUsernames.map((endpoint) => <span key={endpoint} className="rounded-full bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-600">{endpoint}</span>)}
-        {!endpointUsernames.length && <span className="text-xs text-amber-700">Waiting for the server to apply the WebRTC route…</span>}
-        <span className="ml-auto text-xs text-slate-400">Credentials managed by admin</span>
-      </div>
-      <div className="mt-3 flex items-center justify-between gap-3">
-        <p className="text-xs text-slate-500">{message}</p>
-        {connected ? <button onClick={() => void disconnect()} className="shrink-0 rounded-lg bg-red-50 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-100">Disconnect</button> : enabled ? <button onClick={() => void reconnect()} className="shrink-0 rounded-lg bg-ink px-3 py-2 text-xs font-semibold text-white hover:bg-navy-800">Reconnect</button> : null}
-      </div>
-      {incoming && <div className="mt-4 flex items-center justify-between rounded-xl border border-red-200 bg-red-50 px-4 py-3"><div className="flex items-center gap-2 text-sm font-semibold text-red-800"><BellRing size={16} /> Incoming call from {remoteName || "caller"}</div><div className="flex gap-2"><button onClick={() => void reject()} className="rounded-lg bg-white px-3 py-2 text-xs font-semibold text-red-700">Decline</button><button onClick={() => void answer()} className="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white">Answer</button></div></div>}
-      {state === "registered" && <div className="mt-4 flex gap-2"><input value={destination} onChange={(event) => setDestination(event.target.value)} placeholder="Destination number" className="flex-1 rounded-lg border border-slate-200 px-3 py-2 text-sm" /><button onClick={() => void dial()} disabled={!destination.trim()} className="inline-flex items-center gap-2 rounded-lg bg-cobalt px-4 py-2 text-sm font-semibold text-white disabled:opacity-40"><Phone size={15} /> Dial</button></div>}
-      {state === "in-call" && <div className="mt-4 flex items-center justify-between rounded-xl bg-slate-50 px-4 py-3"><span className="flex items-center gap-2 text-sm font-medium text-ink"><PhoneCall size={15} className="text-emerald-600" /> Live call with {remoteName || "caller"}</span><button onClick={() => void hangup()} className="inline-flex items-center gap-2 rounded-lg bg-red-50 px-3 py-2 text-xs font-semibold text-red-700"><PhoneOff size={14} /> Hang up</button></div>}
-      <div className="sr-only">Registered endpoints: {registeredEndpoints.join(", ")}</div>
-    </section>
-  );
+export function useDialDestination() {
+  const context = useContext(DestinationContext);
+  if (!context) throw new Error("useDialDestination must be used inside WebCallProvider");
+  return context;
 }
+

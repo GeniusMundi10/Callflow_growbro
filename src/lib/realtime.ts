@@ -1,6 +1,5 @@
 // One websocket per app. Change events are only "something changed" hints: we invalidate the cache
 // and let pages refetch over REST (so missed/duplicate events can never leave stale or wrong data).
-import { createClient } from "@supabase/supabase-js";
 import { App } from "@capacitor/app";
 import { Network } from "@capacitor/network";
 import { Capacitor } from "@capacitor/core";
@@ -34,32 +33,44 @@ let stop: (() => void) | null = null;
 
 export function startRealtime() {
   if (stop) return stop;
-  const client = createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: false, autoRefreshToken: false } });
-  let channel = client.channel("callingflow-live");
-  for (const table of Object.keys(TABLE_TOPIC)) {
-    channel = channel.on("postgres_changes", { event: "*", schema: "public", table }, () => {
-      invalidateTable(table);
-      TABLE_TOPIC[table].forEach(emitTopic);
-    });
-  }
-  for (const table of CALL_TABLES) {
-    channel = channel.on("postgres_changes", { event: "*", schema: "public", table }, (payload) => {
-      // Deletes carry only the primary key, so we cannot tell which call it was: reload the list.
-      if (payload.eventType === "DELETE") emitTopic("calls");
-      else onCallRow(table, payload.new as Row);
-    });
-  }
-  let wasConnected = false;
-  // Safety net: while the socket is down we cannot get pushes, so refresh slowly until it is back.
-  let fallback: number | undefined;
-  channel.subscribe((status) => {
-    window.clearInterval(fallback);
-    if (status !== "SUBSCRIBED") fallback = window.setInterval(() => emitAll(0), FALLBACK_MS);
-    if (status === "SUBSCRIBED") {
-      // After a reconnect we may have missed events: refetch once.
-      if (wasConnected) emitAll(0);
-      wasConnected = true;
+  let stopped = false;
+  let closeSocket = () => {};
+  // supabase-js (~55 KB gzip) is only needed for this socket, so it loads after first paint instead of in the entry bundle.
+  void import("@supabase/supabase-js").then(({ createClient }) => {
+    if (stopped) return;
+    const client = createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: false, autoRefreshToken: false } });
+    let channel = client.channel("callingflow-live");
+    for (const table of Object.keys(TABLE_TOPIC)) {
+      channel = channel.on("postgres_changes", { event: "*", schema: "public", table }, () => {
+        invalidateTable(table);
+        TABLE_TOPIC[table].forEach(emitTopic);
+      });
     }
+    for (const table of CALL_TABLES) {
+      channel = channel.on("postgres_changes", { event: "*", schema: "public", table }, (payload) => {
+        // Deletes carry only the primary key, so we cannot tell which call it was: reload the list.
+        if (payload.eventType === "DELETE") emitTopic("calls");
+        else onCallRow(table, payload.new as Row);
+      });
+    }
+    let wasConnected = false;
+    // Safety net: while the socket is down we cannot get pushes, so refresh slowly until it is back.
+    let fallback: number | undefined;
+    channel.subscribe((status) => {
+      window.clearInterval(fallback);
+      if (status !== "SUBSCRIBED") fallback = window.setInterval(() => emitAll(0), FALLBACK_MS);
+      if (status === "SUBSCRIBED") {
+        // After a reconnect we may have missed events: refetch once.
+        if (wasConnected) emitAll(0);
+        wasConnected = true;
+      }
+    });
+    closeSocket = () => { window.clearInterval(fallback); void client.removeChannel(channel); };
+  }).catch(() => {
+    // Could not even load the client (offline at start): keep the same slow refresh safety net.
+    if (stopped) return;
+    const fallback = window.setInterval(() => emitAll(0), FALLBACK_MS);
+    closeSocket = () => window.clearInterval(fallback);
   });
 
   const onVisible = () => { if (document.visibilityState === "visible") emitAll(); };
@@ -74,8 +85,8 @@ export function startRealtime() {
 
   stop = () => {
     document.removeEventListener("visibilitychange", onVisible);
-    window.clearInterval(fallback);
-    void client.removeChannel(channel);
+    stopped = true;
+    closeSocket();
     handles.forEach((handle) => void handle.then((h) => h.remove()));
     stop = null;
   };

@@ -1,59 +1,35 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { ArrowRight, Check, RefreshCw, ShieldCheck, ToggleLeft, ToggleRight } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
 import { useWebCall } from "../../context/WebCallContext";
-import { DashboardLayout } from "../../components/DashboardLayout";
 import { Modal } from "../../components/Modal";
 import { DashboardPhone } from "../../components/DashboardPhone";
 import { MobileCallSyncPanel } from "../../components/MobileCallSyncPanel";
 import { ZohoDialBanner } from "../../components/ZohoDialBanner";
-import { useLiveReload } from "../../lib/liveData";
-import { createAgentDeliveryRefreshRequests, fetchAgentCallPreference, fetchRoutes, formatPhone, setAgentCallPreference, type AgentCallPreference, type LiveRoute } from "../../lib/telephony";
+import { patchQuery } from "../../lib/liveData";
+import { callPreferenceQuery, createAgentDeliveryRefreshRequests, formatPhone, routesQuery, setAgentCallPreference, type AgentCallPreference } from "../../lib/telephony";
 
 export default function AgentDashboard() {
   const { user } = useAuth();
   const { refresh: refreshWebCall } = useWebCall();
-  const [routes, setRoutes] = useState<LiveRoute[]>([]);
-  const [preference, setPreference] = useState<AgentCallPreference | null>(null);
-  const [loading, setLoading] = useState(true);
+  const agentName = user?.name ?? "";
+  const routesResult = useQuery(routesQuery);
+  const preferenceOptions = callPreferenceQuery(agentName);
+  const preferenceResult = useQuery({ ...preferenceOptions, enabled: Boolean(user) });
+  const routes = useMemo(() => (routesResult.data ?? []).filter((route) => route.agent_name === agentName), [routesResult.data, agentName]);
+  const preference = preferenceResult.data ?? null;
+  const loading = routesResult.isFetching || preferenceResult.isFetching;
   const [savingPreference, setSavingPreference] = useState(false);
-  const [pendingMode, setPendingMode] = useState<"web" | "mobile" | null>(null);
+  const [requestedMode, setPendingMode] = useState<"web" | "mobile" | null>(null);
+  // "Applying" lasts until every assigned route reports the requested mode (realtime refreshes the routes).
+  const pendingMode = requestedMode && !(routes.length > 0 && routes.every((route) => route.delivery_mode === requestedMode)) ? requestedMode : null;
   const [confirmWebPickup, setConfirmWebPickup] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const load = useCallback(async () => {
-    if (!user) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const [allRoutes, callPreference] = await Promise.all([
-        fetchRoutes(),
-        fetchAgentCallPreference(user.name),
-      ]);
-      setRoutes(allRoutes.filter((route) => route.agent_name === user.name));
-      setPreference(callPreference);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to load your live telephony data");
-    } finally {
-      setLoading(false);
-    }
-  }, [user]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  useLiveReload(() => {
-    if (!user) return;
-    void Promise.all([fetchRoutes(), fetchAgentCallPreference(user.name)]).then(([allRoutes, callPreference]) => {
-      const agentRoutes = allRoutes.filter((route) => route.agent_name === user.name);
-      setRoutes(agentRoutes);
-      setPreference(callPreference);
-      const desiredMode = callPreference.web_only ? "web" : "mobile";
-      if (agentRoutes.length > 0 && agentRoutes.every((route) => route.delivery_mode === desiredMode)) setPendingMode(null);
-    }).catch(() => undefined); // The main load path surfaces errors; background refresh stays quiet.
-  }, ["routes", "prefs"]);
+  const [actionError, setError] = useState<string | null>(null);
+  const loadFailure = routesResult.error ?? preferenceResult.error;
+  const error = actionError ?? (loadFailure ? loadFailure.message || "Unable to load your live telephony data" : null);
+  const load = useCallback(() => { setError(null); void routesResult.refetch(); void preferenceResult.refetch(); }, [routesResult, preferenceResult]);
 
   const deliveryMismatch =
     !!preference && routes.some((route) => route.delivery_mode !== (preference.web_only ? "web" : "mobile"));
@@ -66,13 +42,20 @@ export default function AgentDashboard() {
     setSavingPreference(true);
     setPendingMode(next ? "web" : "mobile");
     setError(null);
+    const rollback = patchQuery<AgentCallPreference>(preferenceOptions.queryKey, (current) => ({ ...current, web_only: next }));
     try {
-      const nextPreference = await setAgentCallPreference(user.name, next);
-      await createAgentDeliveryRefreshRequests(user.id.replace(/^live-agent-/, ""), next);
-      setPreference(nextPreference);
+      await setAgentCallPreference(user.name, next);
+      try {
+        await createAgentDeliveryRefreshRequests(user.id.replace(/^live-agent-/, ""), next);
+      } catch (refreshError) {
+        // The saved preference must not disagree with the routes: undo it when the routes cannot be queued.
+        await setAgentCallPreference(user.name, preference.web_only).catch(() => undefined);
+        throw refreshError;
+      }
       setConfirmWebPickup(false);
-      await Promise.all([load(), refreshWebCall()]);
+      await refreshWebCall();
     } catch (err) {
+      rollback();
       setPendingMode(null);
       setError(err instanceof Error ? err.message : "Unable to save browser pickup preference");
     } finally {
@@ -96,7 +79,7 @@ export default function AgentDashboard() {
   if (!user) return null;
 
   return (
-    <DashboardLayout title={`Welcome back, ${user.name.split(" ")[0]}`}>
+    <>
       <Modal open={confirmWebPickup} onClose={() => setConfirmWebPickup(false)} title="Use browser calling?">
         <div className="space-y-4">
           <div className="rounded-xl border border-brand/15 bg-cobalt/[0.04] p-4">
@@ -128,6 +111,6 @@ export default function AgentDashboard() {
       </div>
       <div className="mt-5"><MobileCallSyncPanel onSynced={handleMobileSynced} /></div>
 
-    </DashboardLayout>
+    </>
   );
 }

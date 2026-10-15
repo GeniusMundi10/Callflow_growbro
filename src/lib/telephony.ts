@@ -1,6 +1,7 @@
 import type { SyntheticEvent } from "react";
 import { normalizeWebsiteNumber, replacePrimaryAgent } from "./routing";
-import { cached, invalidateAllCached, invalidateTable, type CallChangeKeys } from "./liveData";
+import { queryOptions } from "@tanstack/react-query";
+import { invalidateAllCached, invalidateTable, queryClient, staticQuery, type CallChangeKeys } from "./liveData";
 
 export interface LiveRecording {
   id: string;
@@ -420,15 +421,20 @@ function enrichClient(row: LiveRecording, clients: TelephonyClient[]) {
   return { ...row, caller_name: cleanCallerName(row.caller_name), client_id: client?.id ?? null, client_name: client?.display_name ?? cleanCallerName(row.caller_name) };
 }
 
-export async function fetchRecordings(): Promise<LiveRecording[]> {
+/** Just enough of a recording to attribute it to an agent and a caller (Agents and Clients counts). */
+export type RecordingSummary = Pick<LiveRecording, "id" | "filename" | "started_at" | "created_at" | "called_did" | "caller_name" | "caller_number" | "client_name" | "source_name" | "agent_name" | "agent_number" | "upload_status">;
+
+// Latest 500 recordings, slim columns only: the same attribution as the call list at a fraction of the download.
+export const recordingSummariesQuery = staticQuery("recordingSummaries", async (): Promise<RecordingSummary[]> => {
   const [rows, routes, history, clients] = await Promise.all([
-    supabaseFetch<LiveRecording[]>("/rest/v1/call_recordings?select=*&order=started_at.desc.nullslast,created_at.desc&limit=500"),
+    supabaseFetch<LiveRecording[]>("/rest/v1/call_recordings?select=id,filename,started_at,created_at,called_did,caller_name,caller_number,source_name,agent_name,agent_number,upload_status&order=started_at.desc.nullslast,created_at.desc&limit=500"),
     fetchRoutes(),
     fetchRouteHistory(),
     fetchClients(),
   ]);
+  // enrichFilenameMetadata / enrichClient only read the selected columns.
   return rows.map((row) => enrichClient(enrichFilenameMetadata(row, routes, history), clients));
-}
+});
 
 function isAnswered(disposition: string | null) {
   return (disposition ?? "").toUpperCase() === "ANSWERED";
@@ -491,20 +497,49 @@ function recordingCall(recording: LiveRecording): LiveCall {
   };
 }
 
-/** Calls per page. Every list load downloads this many CDR + recording rows, so it is the main lever on egress. */
-export const CALLS_PAGE_SIZE = 300;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const IST_OFFSET_MS = 330 * 60 * 1000;
+// ponytail: one request per table per day, capped; split a day into halves if one ever exceeds this many rows.
+const DAY_ROW_CAP = 1000;
 
-export async function fetchCalls(agentName?: string, offset = 0): Promise<LiveCall[]> {
+/** Start (as a UTC instant) of the India calendar day containing `ms`. Call log pages are whole IST days. */
+export function istDayStart(ms: number) {
+  return Math.floor((ms + IST_OFFSET_MS) / DAY_MS) * DAY_MS - IST_OFFSET_MS;
+}
+
+export type CallRange = "today" | "yesterday" | "week";
+
+/** [from, to) in ms for a dashboard period, in IST days. "week" is the last 7 days including today. */
+export function callRangeBounds(range: CallRange, now = Date.now()) {
+  const today = istDayStart(now);
+  if (range === "yesterday") return { from: today - DAY_MS, to: today };
+  return { from: range === "week" ? today - 6 * DAY_MS : today, to: Infinity };
+}
+
+const isoParam = (ms: number) => encodeURIComponent(new Date(ms).toISOString());
+
+/**
+ * One page of the call log: every call on the newest IST day that has a call before `before` (default: the newest
+ * call overall). A one-row probe finds that day, so days without calls are skipped. dayStart is null once history ends.
+ */
+export async function fetchCallDay(agentName?: string, before?: number): Promise<{ calls: LiveCall[]; dayStart: number | null }> {
   const scope = agentName ? `&or=(agent_name.eq.${encodeURIComponent(agentName)},agent_name.is.null)` : "";
-  const pageOffset = Math.max(0, Math.floor(offset));
+  const older = before === undefined ? "" : `&started_at=lt.${isoParam(before)}`;
+  const probe = (table: string) => supabaseFetch<Array<{ started_at: string }>>(`/rest/v1/${table}?select=started_at&started_at=not.is.null${older}&order=started_at.desc&limit=1${scope}`);
+  const probes = await Promise.all([probe("telephony_cdr_records"), probe("call_recordings")]);
+  const latest = Math.max(...probes.flat().map((row) => Date.parse(row.started_at)).filter(Number.isFinite));
+  if (!Number.isFinite(latest)) return { calls: [], dayStart: null };
+  const dayStart = istDayStart(latest);
+  const [from, to] = [isoParam(dayStart), isoParam(dayStart + DAY_MS)];
   const [cdrRows, rawRecordings] = await Promise.all([
-    supabaseFetch<LiveCdrRecord[]>(`/rest/v1/telephony_cdr_records?select=*&order=started_at.desc.nullslast,record_key.desc&limit=${CALLS_PAGE_SIZE}&offset=${pageOffset}${scope}`),
-    supabaseFetch<LiveRecording[]>(`/rest/v1/call_recordings?select=*&order=started_at.desc.nullslast,created_at.desc&limit=${CALLS_PAGE_SIZE}&offset=${pageOffset}${scope}`),
+    supabaseFetch<LiveCdrRecord[]>(`/rest/v1/telephony_cdr_records?select=*&started_at=gte.${from}&started_at=lt.${to}&order=started_at.desc,record_key.desc&limit=${DAY_ROW_CAP}${scope}`),
+    // A recording without started_at falls on its created_at day, so it is never dropped from the log.
+    supabaseFetch<LiveRecording[]>(`/rest/v1/call_recordings?select=*&and=(or(started_at.gte."${from}",and(started_at.is.null,created_at.gte."${from}")),or(started_at.lt."${to}",and(started_at.is.null,created_at.lt."${to}")))&order=started_at.desc.nullslast,created_at.desc&limit=${DAY_ROW_CAP}${scope}`),
     fetchClients(),
     fetchRoutes(),
     fetchRouteHistory(),
   ]);
-  return assembleCalls(cdrRows, rawRecordings, agentName);
+  return { calls: await assembleCalls(cdrRows, rawRecordings, agentName), dayStart };
 }
 
 const inList = (values: string[]) => values.map((value) => encodeURIComponent(value)).join(",");
@@ -614,9 +649,8 @@ async function assembleCalls(cdrRows: LiveCdrRecord[], rawRecordings: LiveRecord
   return calls.filter((call) => !agentName || call.agent_name?.trim().toLowerCase() === agentName.trim().toLowerCase()).sort((a, b) => new Date(b.started_at ?? b.created_at).getTime() - new Date(a.started_at ?? a.created_at).getTime());
 }
 
-export function fetchClients(): Promise<TelephonyClient[]> {
-  return cached("clients", () => supabaseFetch<TelephonyClient[]>("/rest/v1/telephony_clients?select=*&order=updated_at.desc&limit=1000"));
-}
+export const clientsQuery = staticQuery("clients", () => supabaseFetch<TelephonyClient[]>("/rest/v1/telephony_clients?select=*&order=updated_at.desc&limit=1000"));
+export const fetchClients = () => queryClient.fetchQuery(clientsQuery);
 
 export async function upsertTelephonyClient(input: { phone_number: string; display_name: string | null; notes?: string | null }) {
   const rows = await supabaseFetch<TelephonyClient[]>("/rest/v1/telephony_clients", {
@@ -627,9 +661,8 @@ export async function upsertTelephonyClient(input: { phone_number: string; displ
   return rows[0];
 }
 
-export function fetchRoutes(): Promise<LiveRoute[]> {
-  return cached("routes", () => supabaseFetch<LiveRoute[]>("/rest/v1/telephony_routes?select=*&order=did_e164.asc&limit=100"));
-}
+export const routesQuery = staticQuery("routes", () => supabaseFetch<LiveRoute[]>("/rest/v1/telephony_routes?select=*&order=did_e164.asc&limit=100"));
+export const fetchRoutes = () => queryClient.fetchQuery(routesQuery);
 
 export async function updateRouteWebsiteNumber(routeId: string, number: string) {
   const website_number = normalizeWebsiteNumber(number);
@@ -638,17 +671,22 @@ export async function updateRouteWebsiteNumber(routeId: string, number: string) 
 }
 
 export function fetchRouteHistory(): Promise<RouteHistory[]> {
-  return cached("route-history", () => supabaseFetch<RouteHistory[]>("/rest/v1/telephony_route_history?select=route_id,did_e164,source_name,agent_id,agent_name,agent_mobile,effective_from,effective_to,web_username,delivery_mode&order=effective_from.asc&limit=1000"));
+  return queryClient.fetchQuery(staticQuery("route-history", () => supabaseFetch<RouteHistory[]>("/rest/v1/telephony_route_history?select=route_id,did_e164,source_name,agent_id,agent_name,agent_mobile,effective_from,effective_to,web_username,delivery_mode&order=effective_from.asc&limit=1000")));
 }
 
-export function fetchAgents(): Promise<LiveAgent[]> {
-  return cached("agents", () => supabaseFetch<LiveAgent[]>("/rest/v1/sales_agents?select=*&order=full_name.asc&limit=100"));
-}
+export const agentsQuery = staticQuery("agents", () => supabaseFetch<LiveAgent[]>("/rest/v1/sales_agents?select=*&order=full_name.asc&limit=100"));
+export const fetchAgents = () => queryClient.fetchQuery(agentsQuery);
 
-export async function fetchAgentCallPreference(agentName: string) {
-  const rows = await supabaseFetch<AgentCallPreference[]>(`/rest/v1/agent_call_preferences?agent_name=eq.${encodeURIComponent(agentName)}&limit=1`);
-  return rows[0] ?? { agent_name: agentName, web_only: false, updated_at: new Date(0).toISOString() };
-}
+/** Shared by the agent dashboard and the browser phone; invalidated by realtime and by our own preference writes. */
+export const callPreferenceQuery = (agentName: string) => queryOptions({
+  queryKey: ["callPreference", agentName],
+  queryFn: async (): Promise<AgentCallPreference> => {
+    const rows = await supabaseFetch<AgentCallPreference[]>(`/rest/v1/agent_call_preferences?agent_name=eq.${encodeURIComponent(agentName)}&limit=1`);
+    return rows[0] ?? { agent_name: agentName, web_only: false, updated_at: new Date(0).toISOString() };
+  },
+  staleTime: 5 * 60 * 1000,
+});
+export const fetchAgentCallPreference = (agentName: string) => queryClient.fetchQuery(callPreferenceQuery(agentName));
 
 export async function setAgentCallPreference(agentName: string, webOnly: boolean) {
   const rows = await supabaseFetch<AgentCallPreference[]>("/rest/v1/agent_call_preferences", {
@@ -704,7 +742,8 @@ export async function updateAgent(id: string, input: Partial<Pick<LiveAgent, "fu
 
 export async function createRoutingChangeRequest(route: LiveRoute, agent: LiveAgent, requestedMode: "mobile" | "web" = route.delivery_mode ?? "mobile") {
   if (agent.id !== route.agent_id) {
-    const current = await fetchRoutePriorityTargets(route.id);
+    // One route: read its own list straight from the server (writes must not decide on cached data).
+    const current = await supabaseFetch<RoutePriorityTarget[]>(`/rest/v1/telephony_route_priority_targets?route_id=eq.${encodeURIComponent(route.id)}&enabled=eq.true&select=*&order=priority.asc&limit=10`);
     return saveRoutePriorityTargets(route.id, replacePrimaryAgent(agent.id, current));
   }
   const rows = await supabaseFetch<RoutingChangeRequest[]>("/rest/v1/routing_change_requests", {
@@ -731,14 +770,26 @@ export async function createRoutingChangeRequest(route: LiveRoute, agent: LiveAg
   return rows[0];
 }
 
-export async function fetchLatestRoutingRequest(did: string) {
-  const rows = await supabaseFetch<RoutingChangeRequest[]>(`/rest/v1/routing_change_requests?did_e164=eq.${encodeURIComponent(did)}&order=requested_at.desc&limit=1`);
-  return rows[0] ?? null;
-}
+// ponytail: latest status per DID from the 500 newest requests (one request instead of one per DID). A DID with no
+// request in that window falls back to its route sync status; add a "latest per DID" view if the table outgrows this.
+export const routingStatusQuery = staticQuery("routingStatus", async () => {
+  const rows = await supabaseFetch<Array<Pick<RoutingChangeRequest, "did_e164" | "status">>>("/rest/v1/routing_change_requests?select=did_e164,status&order=requested_at.desc&limit=500");
+  const latest: Record<string, RoutingChangeRequest["status"]> = {};
+  for (const row of rows) latest[row.did_e164] ??= row.status;
+  return latest;
+});
 
-export async function fetchRoutePriorityTargets(routeId: string) {
-  return supabaseFetch<RoutePriorityTarget[]>(`/rest/v1/telephony_route_priority_targets?route_id=eq.${encodeURIComponent(routeId)}&enabled=eq.true&select=*&order=priority.asc&limit=10`);
-}
+/** Every enabled priority target grouped by route (at most 100 routes x 10): one request instead of one per route. */
+export const priorityTargetsQuery = staticQuery("priorityTargets", async () => {
+  const rows = await supabaseFetch<RoutePriorityTarget[]>("/rest/v1/telephony_route_priority_targets?enabled=eq.true&select=*&order=route_id.asc,priority.asc&limit=1000");
+  const byRoute: Record<string, RoutePriorityTarget[]> = {};
+  for (const row of rows) (byRoute[row.route_id] ??= []).push(row);
+  return byRoute;
+});
+
+// Writes must decide on current data, so these bypass the cache's staleTime.
+const freshRoutingStatus = () => queryClient.fetchQuery({ ...routingStatusQuery, staleTime: 0 });
+const freshPriorityTargets = () => queryClient.fetchQuery({ ...priorityTargetsQuery, staleTime: 0 });
 
 export async function saveRoutePriorityTargets(routeId: string, targets: Array<Pick<RoutePriorityTarget, "agent_id" | "ring_seconds" | "enabled">>) {
   return supabaseFetch<{ request_id: string; route_id: string; target_count: number }>("/rest/v1/rpc/save_telephony_route_priority_targets", {
@@ -761,13 +812,11 @@ export async function saveRoutePriorityTargets(routeId: string, targets: Array<P
  * when it applies these requests, so priority lists never keep stale mode data.
  */
 export async function createAgentDeliveryRefreshRequests(agentId: string, webOnly: boolean) {
-  const routes = await fetchRoutes();
-  const priorityRows = await Promise.all(routes.map(async (route) => [route.id, await fetchRoutePriorityTargets(route.id)] as const));
-  const priorityByRoute = new Map(priorityRows);
-  const affected = routes.filter((route) => route.agent_id === agentId || (priorityByRoute.get(route.id) ?? []).some((target) => target.agent_id === agentId));
+  const [routes, priorityByRoute, latestStatus] = await Promise.all([fetchRoutes(), freshPriorityTargets(), freshRoutingStatus()]);
+  const affected = routes.filter((route) => route.agent_id === agentId || (priorityByRoute[route.id] ?? []).some((target) => target.agent_id === agentId));
   const requests = await Promise.all(affected.map(async (route) => {
-    const latest = await fetchLatestRoutingRequest(route.did_e164);
-    if (latest && (latest.status === "pending" || latest.status === "applying")) return null;
+    const latest = latestStatus[route.did_e164];
+    if (latest === "pending" || latest === "applying") return null;
     if (!route.agent_id) return null;
     return createRoutingChangeRequest(route, {
       id: route.agent_id,
@@ -799,6 +848,10 @@ export function formatPhone(value: string | null | undefined) {
   if (value.startsWith("91") && value.length === 12) return `+${value}`;
   return `+91 ${value}`;
 }
+
+// Creating an Intl formatter costs far more than using one: share these instead of building one per row.
+export const dateTimeFormat = new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short" });
+export const dateFormat = new Intl.DateTimeFormat("en-IN", { dateStyle: "medium" });
 
 export function formatDuration(seconds: number | null | undefined) {
   if (seconds === null || seconds === undefined || seconds < 0) return "—";

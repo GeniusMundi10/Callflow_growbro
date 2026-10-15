@@ -12,6 +12,7 @@ import {
   type ZohoModule,
   type ZohoSyncStatus,
 } from "../lib/zohoSync";
+import { dateTimeFormat } from "../lib/telephony";
 
 const STATUS: Record<ZohoSyncStatus, { label: string; tone: string }> = {
   synced: { label: "In Zoho", tone: "bg-success-soft text-success" },
@@ -47,7 +48,7 @@ function ZohoGlyph() {
 
 function dateTime(value: string | null) {
   if (!value) return "—";
-  return new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
+  return dateTimeFormat.format(new Date(value));
 }
 
 export function ZohoCallPanel({ sync, onChanged }: { sync: ZohoCallSync; onChanged?: () => void }) {

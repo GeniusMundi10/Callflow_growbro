@@ -33,12 +33,11 @@ export function ZohoDialBanner() {
   const call = async () => {
     setBusy(true);
     setNote(null);
-    try {
-      await registerZohoDialIntent(user.name, pending.phone, pending.module, pending.recordId, pending.name);
-    } catch (error) {
+    // In parallel with the dial, not before it: the sync worker accepts an intent created up to 60 s after the call starts.
+    const intent = registerZohoDialIntent(user.name, pending.phone, pending.module, pending.recordId, pending.name).catch((error: unknown) => {
       setNote(`The call will still be placed, but it will be matched to Zoho by phone number (${error instanceof Error ? error.message : "link failed"}).`);
-    }
-    await dial(pending.phone);
+    });
+    await Promise.all([dial(pending.phone), intent]);
     clearPendingZohoDial();
     setPending(null);
     setBusy(false);

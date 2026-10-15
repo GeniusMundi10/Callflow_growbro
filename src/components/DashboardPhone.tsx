@@ -1,11 +1,12 @@
 import { Delete, Phone, PhoneCall, PhoneOff, Radio, Wifi, WifiOff } from "lucide-react";
-import { useWebCall } from "../context/WebCallContext";
+import { useDialDestination, useWebCall } from "../context/WebCallContext";
 
 const KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#"];
 const LETTERS: Record<string, string> = { "1": "", "2": "ABC", "3": "DEF", "4": "GHI", "5": "JKL", "6": "MNO", "7": "PQRS", "8": "TUV", "9": "WXYZ", "*": "", "0": "+", "#": "" };
 
 export function DashboardPhone() {
-  const { state, message, mediaMessage, callPhase, remoteName, incoming, destination, setDestination, dial, answer, reject, hangup, reconnect } = useWebCall();
+  const { state, message, mediaMessage, callPhase, remoteName, incoming, dial, answer, reject, hangup, reconnect } = useWebCall();
+  const { destination, setDestination } = useDialDestination();
   const ready = state === "registered";
   const active = state === "in-call";
   const calling = ["dialing", "ringing", "progress"].includes(state);

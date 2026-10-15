@@ -8,6 +8,7 @@ import {
 import type { User } from "../types";
 import {
   changePassword as changeSupabasePassword,
+  peekSession,
   restoreSession,
   signInWithPassword,
   signOut,
@@ -24,7 +25,8 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<User | null>(null);
+  // Paint from the cached user at once; `loading` stays true until the network check confirms (or revokes) it.
+  const [user, setUser] = useState<User | null>(peekSession);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {

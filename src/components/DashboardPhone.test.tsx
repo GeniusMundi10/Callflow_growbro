@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { DashboardPhone } from "./DashboardPhone";
 
 const { phone } = vi.hoisted(() => ({ phone: { state: "registered", message: "Ready for calls", mediaMessage: "", callPhase: "idle", remoteName: "+919000000000", incoming: null as object | null, destination: "+919000000000", setDestination: vi.fn(), dial: vi.fn(), answer: vi.fn(), reject: vi.fn(), hangup: vi.fn(), reconnect: vi.fn() } }));
-vi.mock("../context/WebCallContext", () => ({ useWebCall: () => phone }));
+vi.mock("../context/WebCallContext", () => ({ useWebCall: () => phone, useDialDestination: () => phone }));
 
 function markup(state: string) { phone.state = state; phone.incoming = null; phone.mediaMessage = ""; return renderToStaticMarkup(<DashboardPhone />); }
 

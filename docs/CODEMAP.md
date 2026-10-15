@@ -2,7 +2,7 @@
 
 > Read this first. 10-minute orientation. Source of truth for *where things live*.
 > Keep it current: run `npm run map:check` after any pull/merge/new file (see "Keeping this fresh").
-> Last full audit: 2026-10-12 @ `fa63c49`+live-data layer (branch `Rumman/fixes`, app v1.6.0).
+> Last full audit: 2026-10-14 @ `464543b`+performance pass (shared layout, query hooks, code splitting, day-wise call paging) (branch `Rumman/fixes`, app v1.6.0).
 
 ## 1. What it is
 A browser + Android softphone and call-ops console for ELT Corporate sales agents.
@@ -64,22 +64,22 @@ flowchart LR
 | `/` | public | `RootRedirect` → `HomePage` (anon) or → `/admin` / `/agent` | – |
 | `/home` | public | `pages/HomePage.tsx` (landing) | – |
 | `/login` | public | `pages/Login.tsx` (sign-in + self-registration → `/api/auth/register`) | auth |
-| `/admin` | admin | `admin/AdminDashboard.tsx` | `fetchCalls`, `fetchRoutes`, `/api/operations/health` (60 s refresh) |
-| `/admin/calls` | admin | `admin/CallLogsPage.tsx` (+`ZohoCallPanel`) | `fetchCalls`, `fetchZohoCallsByKeys` |
+| `/admin` | admin | `admin/AdminDashboard.tsx` | `useCalls` (`fetchCallDay`), `fetchRoutes`, `/api/operations/health` (60 s refresh) |
+| `/admin/calls` | admin | `admin/CallLogsPage.tsx` (+`ZohoCallPanel`) | `useCalls` (`fetchCallDay`), `fetchZohoCallsByKeys` |
 | `/admin/numbers` | admin | `admin/NumbersPage.tsx` (numbers, routing, priority targets) | routes, agents, routing requests, priority targets |
 | `/admin/agents` | admin | `admin/AgentsPage.tsx` | agents, recordings, routes |
 | `/admin/clients` | admin | `admin/ClientsPage.tsx` | clients, recordings |
 | `/admin/zoho` | admin | `admin/ZohoSyncPage.tsx` | zoho calls/settings/log/user map |
 | `/agent` | sales_agent | `agent/AgentDashboard.tsx` — **calling desk**: `DashboardPhone`, `MobileCallSyncPanel`, `ZohoDialBanner` | `useWebCall`, routes, call preference |
-| `/agent/calls` | sales_agent | `admin/CallLogsPage.tsx` with `agentOnly` | `fetchCalls(agentName)` |
-| `/agent/contacts` | sales_agent | `agent/ContactsPage.tsx` | `fetchCalls` + `useWebCall` (click-to-dial) |
+| `/agent/calls` | sales_agent | `admin/CallLogsPage.tsx` with `agentOnly` | `useCalls(agentName)` |
+| `/agent/contacts` | sales_agent | `agent/ContactsPage.tsx` | `useCalls(agentName)` + `useWebCall` (click-to-dial) |
 | `/agent/recordings` | sales_agent | redirect → `/agent/calls` | – |
 | `*` | – | redirect → `/` | – |
 
 Guard = `routes/ProtectedRoute.tsx` (role mismatch bounces to the user's own home). Nav lists live in `components/Sidebar.tsx` (+`MobileNav.tsx`).
-Shell = `DashboardLayout` (Sidebar + Topbar + MobileNav + CorporateFooter).
+Shell = `DashboardLayout`, a **layout route** (one per role, wrapped in `ProtectedRoute`): Sidebar + Topbar + MobileNav + CorporateFooter mount once and pages render into its `<Outlet/>`, so navigation never remounts the chrome. Topbar title comes from the path (`TITLES` map in DashboardLayout); scroll resets on page change. Every page is `React.lazy` (one chunk each; `PageFallback` while loading). Cold start renders from the cached user (`peekSession`) while the token is still valid; `restoreSession` confirms in the background.
 
-Provider order (App.tsx): `BrowserRouter > Toast > Data > Auth > WebCall > Routes`.
+Provider order (App.tsx): `QueryClient > BrowserRouter > Toast > Auth > SetupGate > WebCall > Routes`.
 
 ## 4. API endpoints (`api/**`, Vercel functions; web rewrite excludes `/api`)
 
@@ -148,7 +148,7 @@ There is **no single owner**. Four independent mappers; the PBX (CDR `dispositio
 Start/end times come from CDR `started_at/answered_at/ended_at` (IST → UTC in the sync worker). Live-state and persisted-state are never reconciled: a call the browser showed as "failed" is whatever Asterisk later writes to the CDR.
 Duplicate rule copies (`isAnswered`/`choosePrimaryCdr` in telephony.ts **and** callBuilder.ts) must be changed together.
 
-**Live data (replaces polling).** Pages call `useLiveReload(load, [topics])` instead of `setInterval`. Flow: DB change → realtime hint → `invalidateTable` + `emitTopic` → page `load()` → REST. Call tables are targeted: the event row's keys (`queueCallChange`) → `fetchCallsForChanges` refetches only those calls → `applyCallChanges` replaces them in place (full `fetchCalls` only on resume/reconnect/delete/bursts >40 keys). Socket down → slow 2 min fallback; logout → `clearLiveCache`. Topics: calls, routes, prefs, routing, zoho. `supabaseFetch` GETs for routes/history/clients/agents go through `cached()`. Egress rules (Supabase Free plan was blocked with 402 `exceed_egress_quota`): call lists load `CALLS_PAGE_SIZE` (300) rows and analyses WITHOUT `transcript`/`metric_evaluations`/`transcription_checkpoint` (fetched lazily via `fetchAnalysisDetail` when an insight panel opens). Only remaining timers: MobileCallSyncPanel upload (5 min), WebCallContext SIP heartbeat/lock.
+**Live data (replaces polling).** Page data lives in the react-query cache, read with `useQuery` (`lib/queries.ts` + query options exported from `telephony.ts`), never in page state: revisiting a page paints from memory at once. Flow: DB change → realtime hint → `invalidateTable` + `emitTopic` → `TOPIC_QUERIES` invalidates the mapped query keys (refetches only queries on screen; others refetch on next view) → REST. Writes are optimistic via `patchQuery` (returns a rollback). Call tables are targeted: the event row's keys (`queueCallChange`) → `subscribeCallChanges` in `queries.ts` → `fetchCallsForChanges` refetches only those calls → `applyCallChanges` patches every on-screen `["calls", agent|null]` cache entry in place (full refetch of the newest day only on resume/reconnect/delete/bursts >40 keys). Socket down → slow 2 min fallback; logout → `clearLiveCache`. Topics: calls, routes, prefs, routing, zoho. `supabaseFetch` GETs for routes/history/clients/agents go through `cached()`. Egress rules (Supabase Free plan was blocked with 402 `exceed_egress_quota`): call lists page by **India calendar day** (`fetchCallDay`: a 1-row probe finds the newest day with calls before the cursor, so empty days are skipped; one request per table per day, capped at 1000 rows): the newest day paints first, 1 older day (yesterday) fills in the background once per cache entry; the dashboard's "Last 7 days" and scrolling load further days on demand (`loadOlderCalls`, shared with scroll), refreshes refetch only the newest day; Call logs show one day at a time and reveal/fetch the previous day near the bottom (search/filters cover all loaded days, and only the button walks further back); Agents/Clients counts use the slim `recordingSummariesQuery`; Numbers loads priority targets and latest request status in one request each and analyses WITHOUT `transcript`/`metric_evaluations`/`transcription_checkpoint` (fetched lazily via `fetchAnalysisDetail` when an insight panel opens). Only remaining timers: MobileCallSyncPanel upload (5 min), WebCallContext SIP heartbeat/lock.
 
 ## 5c. Mobile pickup (PBX side, not in this repo)
 - Server: Asterisk box (`ssh -p 23 ubuntu-tel@…`); worker `/opt/elt-routing-sync/routing_sync_worker.py` (unit `elt-routing-sync`, copy in `ops/`); dialplan `/etc/asterisk/elt/extensions-inbound.conf`; mgmt tool `/home/ubuntu-tel/ELT-Telephony-Management/server/`.
@@ -185,22 +185,23 @@ Front-end uses only the **publishable key** (hardcoded fallback in `lib/auth.ts`
 | `main.tsx`, `App.tsx` | bootstrap, routes, provider tree |
 | `types.ts` | `User`, `Role`, `PhoneNumber`, `RoutingRule`, `CallLog` (legacy/mock-shaped types) |
 | `context/AuthContext.tsx` | current user, login/logout, session restore |
-| `context/WebCallContext.tsx` | **SIP.js softphone state machine** (also exports an unused `WebCallPanel`) |
-| `context/DataContext.tsx` | agents list merged from live `sales_agents` + **local mock/localStorage** numbers/rules/logs (`calldesk.data.v1`) — mostly legacy |
+| `context/WebCallContext.tsx` | **SIP.js softphone state machine**. `sip.js` is imported dynamically on first `connect()` (`loadSip`/`SIP()`). Dial-pad text is a separate context (`useDialDestination`) so typing does not re-render `useWebCall` consumers |
 | `context/ToastContext.tsx`, `AppearanceContext.tsx` | toasts; light/dark theme |
 | `lib/telephony.ts` (768) | **main Supabase data layer**: types + fetchers/mutators for calls, recordings, routes, agents, clients, priorities, signed URLs |
 | `lib/auth.ts` | Supabase Auth REST + session/user storage |
 | `lib/zohoSync.ts` | Zoho tables/RPC wrappers + dial-intent capture |
 | `lib/mobileBackground.ts`, `mobileCallSync.ts` | device-token hand-off + schedules the native sync / Capacitor plugin bindings. `components/SetupGate.tsx` = one-time first-launch permission screen |
 | `lib/operations.ts` | health + retry-analysis API client |
-| `lib/liveData.ts`, `realtime.ts` | **Live data layer (no polling)**: react-query cache for static lookups (routes/history/clients/agents, 5 min, persisted in localStorage), topic bus + `useLiveReload(reload, topics)`, last-known call-list snapshot (`peekCalls`/`rememberCalls`). `realtime.ts` = one supabase-js websocket (anon key) whose `postgres_changes` events only invalidate cache + emit topics (1.2 s coalesced); also reloads on app resume / reconnect (`@capacitor/app`, `@capacitor/network`, visibilitychange). Writes through `supabaseFetch` invalidate the touched table's cache. Realtime tables: `call_change_feed` (slim, trigger-fed from CDR), `call_recordings`, `telephony_call_analyses`, `telephony_routes`, `routing_change_requests`, `agent_call_preferences`, `callflow_zoho_calls` (migrations `20261012090000`, `20261012100000`). **Never publish `telephony_cdr_records`**: `ops/telephony_event_sync.py` re-upserted every row every 10 s (~4.8M no-op UPDATEs); the worker now skips unchanged rows, the feed trigger only fires on real changes |
+| `lib/queries.ts` | **page data hooks**: `useCalls` (shared per scope: admin dashboard + call logs share `null`, agent call logs + contacts share the agent name), `useCallZoho`, `fetchNewestCalls`/`loadOlderCalls` day paging, realtime call patching, admin/Zoho query options |
+| `lib/useMediaQuery.ts` | `matchMedia` hook: Clients/Numbers render the table OR the cards, not both |
+| `lib/liveData.ts`, `realtime.ts` | **Live data layer (no polling)**: react-query cache for static lookups (routes/history/clients/agents, 5 min, persisted in localStorage), topic bus + `useLiveReload(reload, topics)`, last-known call-list snapshot (`peekCalls`/`rememberCalls`). `realtime.ts` = one supabase-js websocket (anon key; supabase-js is imported dynamically so it is not in the entry bundle) whose `postgres_changes` events only invalidate cache + emit topics (1.2 s coalesced); also reloads on app resume / reconnect (`@capacitor/app`, `@capacitor/network`, visibilitychange). Writes through `supabaseFetch` invalidate the touched table's cache. Realtime tables: `call_change_feed` (slim, trigger-fed from CDR), `call_recordings`, `telephony_call_analyses`, `telephony_routes`, `routing_change_requests`, `agent_call_preferences`, `callflow_zoho_calls` (migrations `20261012090000`, `20261012100000`). **Never publish `telephony_cdr_records`**: `ops/telephony_event_sync.py` re-upserted every row every 10 s (~4.8M no-op UPDATEs); the worker now skips unchanged rows, the feed trigger only fires on real changes |
 | `lib/callProgress.ts`, `routing.ts`, `contacts.ts`, `registration.ts`, `registerAccount.ts`, `appearance.ts`, `apiUrl.ts` | small pure helpers (most have `*.test.ts`); `apiUrl` prefixes API base for native app |
-| `data/mockData.ts` | seed/mock data (used by DataContext, CallingModal, auth avatar colors) |
-| `components/` | `DashboardLayout`, `Sidebar`, `Topbar`, `MobileNav`, `CorporateFooter`, `Logo`, `AppearanceToggle`, `Modal`, `ui.tsx` (shared primitives), `DashboardPhone` (dial pad), `ZohoCallPanel`, `ZohoDialBanner`, `MobileCallSyncPanel` |
+| `data/mockData.ts` | `AVATAR_COLORS` for auth (rest is legacy seed data) |
+| `components/` | `DashboardLayout`, `PageFallback`, `Sidebar`, `Topbar`, `MobileNav`, `CorporateFooter`, `Logo`, `AppearanceToggle`, `Modal`, `ui.tsx` (shared primitives), `DashboardPhone` (dial pad), `ZohoCallPanel`, `ZohoDialBanner`, `MobileCallSyncPanel` |
 | `routes/ProtectedRoute.tsx` | role guard |
 | `index.css`, `tailwind.config.js` | theme tokens (CSS vars, light/dark), Tailwind 3 |
 
-**Apparently dead (no importers as of audit): `components/CallingModal.tsx`, `components/WebCallPanel.tsx`, `components/AudioPlayer.tsx`, `pages/agent/MyCallsPage.tsx`, `pages/agent/RecordingsPage.tsx`.** Verify, then delete when touching nearby.
+Removed 2026-10-14 (were dead): `CallingModal`, `WebCallPanel` (both), `AudioPlayer`, `MyCallsPage`, `RecordingsPage`, `DataContext` (mock layer; Topbar presence dot is now display-only), deps `recharts`, `date-fns`.
 
 ### `api/` — see §4. Tests sit beside code (`*.test.ts`).
 ### `ops/` (runs on the Asterisk box, not Vercel; Python 3, stdlib only)
@@ -212,7 +213,7 @@ Env: `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `RECORDING_ROOT`, `CDR_FILE`, `CEL_F
 `20261009043000_durable_browser_ownership` · `20261009044000_prefer_web_ownership` · `20261009050500_resumable_transcription` · `20261009072000_elt_self_registration` · `20261009105000_routing_queue_and_website_number` · `20261009105100_website_number_landline_format` · `20261012090000_realtime_invalidation` · `20261012100000_call_change_feed` · `20261013100000_agent_company_phone`
 ### `docs/` — `zoho-crm-integration.md`, `call-analytics.md`, `call-scoring-rules.md`, `operations-health.md`, `mobile-recording-upload-reference.md`, and SQL: `callflow_zoho_integration`, `telephony-call-identity`, `telephony-call-scoring`, `telephony_call_analyses`, `mobile-recordings-bucket`.
 ### Root config
-`vercel.json` (SPA rewrite, function limits, 2 crons) · `vite.config.ts` · `capacitor.config.ts` · `tsconfig.{app,node,api}.json` · `.oxlintrc.json` · `.env.example`. `README.md` is **outdated — ignore**.
+`vercel.json` (SPA rewrite, function limits, 2 crons) · `vite.config.ts` (vendor chunk groups: react, query, supabase, sip) · `capacitor.config.ts` · `tsconfig.{app,node,api}.json` · `.oxlintrc.json` · `.env.example`. `README.md` is **outdated — ignore**.
 
 ## 8. Commands
 `npm run dev` · `npm run build` (tsc -b + vite) · `npm test` (vitest) · `npm run lint` (oxlint) · `npm run typecheck:api` · `npm run cap:sync` · `npm run android:debug` · `python -m unittest discover ops` (from `ops/`: `python -m unittest test_ingestion test_routing`).
@@ -222,7 +223,7 @@ Client: `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`, `VITE_ZOHO_CRM_URL
 Server: `CALLINGFLOW_SUPABASE_URL`, `CALLINGFLOW_SUPABASE_SERVICE_ROLE_KEY` (fallbacks `SUPABASE_*`), `CALLINGFLOW_ADMIN_EMAIL`, `CALLINGFLOW_INTEGRATION_SECRET`/`ANALYTICS_WEBHOOK_SECRET`, `CRON_SECRET`, `WEBRTC_ENDPOINT_PASSWORD`, `OPENAI_API_KEY`, `OPENAI_ANALYSIS_MODEL`, `OPENAI_TRANSCRIPTION_MODEL`, `WISPR_FLOW_API_KEY/URL`, `CALLINGFLOW_TRANSCRIPTION_PROVIDER`, `CALLFLOW_ZOHO_*` (see `.env.example`).
 
 ## 10. Where does a new feature go? / collision hot-spots
-- New admin page → `pages/admin/`, route in `App.tsx`, link in `Sidebar.tsx` (+`MobileNav.tsx`).
+- New admin page → `pages/admin/` (no `DashboardLayout` wrapper: the layout route provides it), `lazy()` route inside the role's layout route in `App.tsx`, title in `TITLES` (`DashboardLayout.tsx`), link in `Sidebar.tsx` (+`MobileNav.tsx`). Its data → a `useQuery` hook / query options (`lib/queries.ts`), plus its key in `TOPIC_QUERIES` (`liveData.ts`) if realtime should refresh it.
 - New Supabase read/write → `lib/telephony.ts` (or a new `lib/<domain>.ts`); new table → `supabase/migrations/` (not `docs/`).
 - New server job → `api/<domain>/`, add cron in `vercel.json` if scheduled, set `maxDuration` if > default.
 - Anything PBX-side → `ops/` (needs deploy on the Asterisk box; not shipped by Vercel).
@@ -231,7 +232,7 @@ Server: `CALLINGFLOW_SUPABASE_URL`, `CALLINGFLOW_SUPABASE_SERVICE_ROLE_KEY` (fal
 - Mobile import posts to the hardcoded prod host `callflow.eltcorporate.com` regardless of build target.
 
 ## 11. Known smells (fix opportunistically)
-Hardcoded admin email + Supabase URL/key fallbacks · `DataContext` mock layer alongside live data · dead components above · `docs/*.sql` vs `migrations/` split · duplicate `isAnswered`/`choosePrimaryCdr` logic in `src/lib/telephony.ts` and `api/zoho/_lib/callBuilder.ts`.
+Hardcoded admin email + Supabase URL/key fallbacks · `docs/*.sql` vs `migrations/` split · duplicate `isAnswered`/`choosePrimaryCdr` logic in `src/lib/telephony.ts` and `api/zoho/_lib/callBuilder.ts`.
 
 ## 12. Keeping this fresh
 1. After `git pull`/merge or adding/removing/renaming files: `npm run map:check` — lists tracked files missing from this doc and mentioned paths that no longer exist.

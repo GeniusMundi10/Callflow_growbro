@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { clearLiveCache, queryClient } from "./lib/liveData";
 import { startRealtime } from "./lib/realtime";
@@ -7,19 +7,21 @@ import { ensureBackgroundSync } from "./lib/mobileBackground";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { ToastProvider } from "./context/ToastContext";
-import { DataProvider } from "./context/DataContext";
 import { WebCallProvider } from "./context/WebCallContext";
 import { ProtectedRoute } from "./routes/ProtectedRoute";
-import { Login } from "./pages/Login";
-import HomePage from "./pages/HomePage";
-import AdminDashboard from "./pages/admin/AdminDashboard";
-import NumbersPage from "./pages/admin/NumbersPage";
-import AgentsPage from "./pages/admin/AgentsPage";
-import CallLogsPage from "./pages/admin/CallLogsPage";
-import ClientsPage from "./pages/admin/ClientsPage";
-import AgentDashboard from "./pages/agent/AgentDashboard";
-import ContactsPage from "./pages/agent/ContactsPage";
-import ZohoSyncPage from "./pages/admin/ZohoSyncPage";
+import { DashboardLayout } from "./components/DashboardLayout";
+import { PageFallback } from "./components/PageFallback";
+// One chunk per page: admins never download agent pages and vice versa; the login screen loads neither.
+const Login = lazy(() => import("./pages/Login").then((module) => ({ default: module.Login })));
+const HomePage = lazy(() => import("./pages/HomePage"));
+const AdminDashboard = lazy(() => import("./pages/admin/AdminDashboard"));
+const NumbersPage = lazy(() => import("./pages/admin/NumbersPage"));
+const AgentsPage = lazy(() => import("./pages/admin/AgentsPage"));
+const CallLogsPage = lazy(() => import("./pages/admin/CallLogsPage"));
+const ClientsPage = lazy(() => import("./pages/admin/ClientsPage"));
+const ZohoSyncPage = lazy(() => import("./pages/admin/ZohoSyncPage"));
+const AgentDashboard = lazy(() => import("./pages/agent/AgentDashboard"));
+const ContactsPage = lazy(() => import("./pages/agent/ContactsPage"));
 import { captureZohoDialFromUrl } from "./lib/zohoSync";
 
 function RootRedirect() {
@@ -30,90 +32,31 @@ function RootRedirect() {
 
 function AppRoutes() {
   return (
-    <Routes>
-      {/* <Route path="/" element={<RootRedirect />} /> */}
-      <Route path="/" element={<RootRedirect />} />
-      <Route path="/login" element={<Login />} />
-      <Route path="/home" element={<HomePage />} />
+    <Suspense fallback={<PageFallback />}>
+      <Routes>
+        <Route path="/" element={<RootRedirect />} />
+        <Route path="/login" element={<Login />} />
+        <Route path="/home" element={<HomePage />} />
 
-      <Route
-        path="/admin"
-        element={
-          <ProtectedRoute role="admin">
-            <AdminDashboard />
-          </ProtectedRoute>
-        }
-      />
-      <Route
-        path="/admin/numbers"
-        element={
-          <ProtectedRoute role="admin">
-            <NumbersPage />
-          </ProtectedRoute>
-        }
-      />
-      <Route
-        path="/admin/agents"
-        element={
-          <ProtectedRoute role="admin">
-            <AgentsPage />
-          </ProtectedRoute>
-        }
-      />
-      <Route
-        path="/admin/calls"
-        element={
-          <ProtectedRoute role="admin">
-            <CallLogsPage />
-          </ProtectedRoute>
-        }
-      />
-      <Route
-        path="/admin/clients"
-        element={
-          <ProtectedRoute role="admin">
-            <ClientsPage />
-          </ProtectedRoute>
-        }
-      />
+        <Route element={<ProtectedRoute role="admin"><DashboardLayout /></ProtectedRoute>}>
+          <Route path="/admin" element={<AdminDashboard />} />
+          <Route path="/admin/numbers" element={<NumbersPage />} />
+          <Route path="/admin/agents" element={<AgentsPage />} />
+          <Route path="/admin/calls" element={<CallLogsPage />} />
+          <Route path="/admin/clients" element={<ClientsPage />} />
+          <Route path="/admin/zoho" element={<ZohoSyncPage />} />
+        </Route>
 
-      <Route
-        path="/admin/zoho"
-        element={
-          <ProtectedRoute role="admin">
-            <ZohoSyncPage />
-          </ProtectedRoute>
-        }
-      />
+        <Route element={<ProtectedRoute role="sales_agent"><DashboardLayout /></ProtectedRoute>}>
+          <Route path="/agent" element={<AgentDashboard />} />
+          <Route path="/agent/calls" element={<CallLogsPage agentOnly />} />
+          <Route path="/agent/contacts" element={<ContactsPage />} />
+          <Route path="/agent/recordings" element={<Navigate to="/agent/calls" replace />} />
+        </Route>
 
-      <Route
-        path="/agent"
-        element={
-          <ProtectedRoute role="sales_agent">
-            <AgentDashboard />
-          </ProtectedRoute>
-        }
-      />
-      <Route
-        path="/agent/calls"
-        element={
-          <ProtectedRoute role="sales_agent">
-            <CallLogsPage agentOnly />
-          </ProtectedRoute>
-        }
-      />
-      <Route path="/agent/contacts" element={<ProtectedRoute role="sales_agent"><ContactsPage /></ProtectedRoute>} />
-      <Route
-        path="/agent/recordings"
-        element={
-          <ProtectedRoute role="sales_agent">
-            <Navigate to="/agent/calls" replace />
-          </ProtectedRoute>
-        }
-      />
-
-      <Route path="*" element={<Navigate to="/" replace />} />
-    </Routes>
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+    </Suspense>
   );
 }
 
@@ -143,17 +86,15 @@ function App() {
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
         <ToastProvider>
-          <DataProvider>
-            <AuthProvider>
-              <LiveData />
-              <BackgroundSync />
-              <SetupGate>
-                <WebCallProvider>
-                  <AppRoutes />
-                </WebCallProvider>
-              </SetupGate>
-            </AuthProvider>
-          </DataProvider>
+          <AuthProvider>
+            <LiveData />
+            <BackgroundSync />
+            <SetupGate>
+              <WebCallProvider>
+                <AppRoutes />
+              </WebCallProvider>
+            </SetupGate>
+          </AuthProvider>
         </ToastProvider>
       </BrowserRouter>
     </QueryClientProvider>

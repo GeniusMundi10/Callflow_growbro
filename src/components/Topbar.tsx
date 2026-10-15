@@ -1,14 +1,12 @@
 import { useState, type FormEvent } from "react";
 import { Check, KeyRound, LogOut, Save } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
-import { useData } from "../context/DataContext";
 import { Avatar, PresenceDot } from "./ui";
 import { Modal } from "./Modal";
 import { AppearanceToggle } from "./AppearanceToggle";
 
 export function Topbar({ title }: { title: string }) {
   const { user, logout, changePassword } = useAuth();
-  const { setAgentPresence } = useData();
   const [passwordOpen, setPasswordOpen] = useState(false);
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -58,7 +56,7 @@ export function Topbar({ title }: { title: string }) {
         <div className="flex min-w-0 items-center gap-3"><span className="hidden h-5 w-1 rounded-full bg-cobalt sm:block" /><h1 className="truncate text-sm font-semibold tracking-tight text-primary">{title}</h1></div>
         <div className="flex shrink-0 items-center gap-1.5 sm:gap-3">
           <AppearanceToggle />
-          {isAgent && <button onClick={() => setAgentPresence(user.id, user.presence === "available" ? "offline" : "available")} className="hidden items-center gap-2 rounded-full border border-line px-3 py-1.5 sm:flex"><PresenceDot presence={user.presence} /></button>}
+          {isAgent && <span className="hidden items-center gap-2 rounded-full border border-line px-3 py-1.5 sm:flex"><PresenceDot presence={user.presence} /></span>}
           <div className="flex items-center gap-2.5"><Avatar name={user.name} color={user.avatarColor} size={32} /><div className="hidden text-left sm:block"><p className="text-sm font-medium leading-tight text-primary">{user.name}</p><p className="max-w-44 truncate text-[11px] leading-tight text-muted">{user.email}</p></div></div>
           <button onClick={() => setPasswordOpen(true)} className="rounded-lg p-2 text-muted hover:bg-raised hover:text-secondary" aria-label="Change password" title="Change password"><KeyRound size={17} /></button>
           <button onClick={() => void logout()} className="rounded-lg p-2 text-muted hover:bg-raised hover:text-secondary" aria-label="Log out" title="Log out"><LogOut size={17} /></button>

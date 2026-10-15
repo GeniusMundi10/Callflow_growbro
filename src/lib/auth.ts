@@ -152,6 +152,12 @@ async function refreshSession(stored: StoredSession) {
   return { session: saveSession(session), user };
 }
 
+/** First-paint user: the cached profile while the stored token is still valid. restoreSession() confirms it in the background. */
+export function peekSession(): User | null {
+  const stored = readStoredSession();
+  return stored && stored.expires_at > Math.floor(Date.now() / 1000) + 30 ? readStoredUser() : null;
+}
+
 export async function restoreSession() {
   const stored = readStoredSession();
   if (!stored) return null;

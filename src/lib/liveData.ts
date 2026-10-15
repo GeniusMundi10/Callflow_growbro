@@ -1,7 +1,7 @@
 // Cache + push-invalidation layer. No polling: data refreshes on realtime change hints, app resume,
 // reconnect, and our own mutations. See docs/CODEMAP.md "Live data".
 import { useEffect, useRef } from "react";
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, queryOptions } from "@tanstack/react-query";
 import { persistQueryClient } from "@tanstack/react-query-persist-client";
 import { createSyncStoragePersister } from "@tanstack/query-sync-storage-persister";
 
@@ -10,6 +10,7 @@ const ALL_TOPICS: Topic[] = ["calls", "routes", "prefs", "routing", "zoho", "age
 const DAY = 24 * 60 * 60 * 1000;
 const STATIC_STALE = 5 * 60 * 1000;
 const COALESCE_MS = 1200;
+const UNPERSISTED = new Set(["calls", "zohoCalls"]);
 
 // --- cache for near-static lookups (routes, history, clients, agents) -------------------------------
 export const queryClient = new QueryClient({ defaultOptions: { queries: { gcTime: DAY, retry: 1 } } });
@@ -19,21 +20,49 @@ try {
     queryClient,
     persister: createSyncStoragePersister({ storage: window.localStorage, key: "callingflow.cache.v1" }),
     maxAge: DAY,
+    // Call lists and their Zoho maps are large and change constantly; they keep their own small snapshot (peekCalls).
+    dehydrateOptions: { shouldDehydrateQuery: (query) => query.state.status === "success" && !UNPERSISTED.has(String(query.queryKey[0])) },
   });
 } catch {
   // Storage can be unavailable (private mode); the in-memory cache still works.
 }
 
+/** Options for a near-static lookup. Use the same object for useQuery and fetchQuery so both share one cache entry. */
+export function staticQuery<T>(key: string, fetcher: () => Promise<T>) {
+  return queryOptions({ queryKey: [key], queryFn: fetcher, staleTime: STATIC_STALE });
+}
+
+/** Optimistic write: show `update` now; call the returned function to put the previous value back if the write fails. */
+export function patchQuery<T>(key: readonly unknown[], update: (current: T) => T) {
+  const previous = queryClient.getQueryData<T>(key);
+  if (previous !== undefined) queryClient.setQueryData<T>(key, update(previous));
+  return () => queryClient.setQueryData<T>(key, previous);
+}
+
 /** Fresh cache hit, or one deduped network request shared by every caller. */
 export function cached<T>(key: string, fetcher: () => Promise<T>): Promise<T> {
-  return queryClient.fetchQuery({ queryKey: [key], queryFn: fetcher, staleTime: STATIC_STALE });
+  return queryClient.fetchQuery(staticQuery(key, fetcher));
 }
 
 const TABLE_KEYS: Record<string, string[]> = {
   telephony_routes: ["routes", "route-history"],
   telephony_route_history: ["route-history"],
+  telephony_route_priority_targets: ["priorityTargets"],
+  routing_change_requests: ["routingStatus"],
+  agent_call_preferences: ["callPreference"],
   telephony_clients: ["clients"],
   sales_agents: ["agents"],
+};
+
+/** Query keys each realtime topic refreshes. invalidateQueries refetches only what is on screen; the rest refetch on next view. */
+const TOPIC_QUERIES: Record<Topic, string[]> = {
+  calls: ["calls", "zohoCalls", "opsHealth"],
+  routes: ["routes"],
+  prefs: ["callPreference"],
+  routing: ["routingStatus", "priorityTargets"],
+  zoho: ["zohoCalls", "zohoList"],
+  agents: ["agents"],
+  clients: ["clients"],
 };
 
 export function invalidateTable(table: string) {
@@ -57,6 +86,7 @@ export function emitTopic(topic: Topic) {
   timers.set(topic, window.setTimeout(() => {
     timers.delete(topic);
     lastFired.set(topic, Date.now());
+    for (const key of TOPIC_QUERIES[topic]) void queryClient.invalidateQueries({ queryKey: [key] });
     listeners.get(topic)?.forEach((callback) => callback());
   }, wait));
 }
@@ -123,16 +153,10 @@ export function queueCallChange(change: Partial<Record<keyof CallChangeKeys, Arr
   }, COALESCE_MS);
 }
 
-/** `apply` gets just the changed call keys; `reload` runs for full refreshes (resume, reconnect, bursts, deletes). */
-export function useLiveCalls(apply: (keys: CallChangeKeys) => void, reload: () => void) {
-  const latest = useRef(apply);
-  latest.current = apply;
-  useEffect(() => {
-    const listener = (keys: CallChangeKeys) => latest.current(keys);
-    changeListeners.add(listener);
-    return () => { changeListeners.delete(listener); };
-  }, []);
-  useLiveReload(reload, ["calls"]);
+/** Module-level subscription to targeted call changes (bursts and full reloads go through the "calls" topic instead). */
+export function subscribeCallChanges(listener: (keys: CallChangeKeys) => void) {
+  changeListeners.add(listener);
+  return () => { changeListeners.delete(listener); };
 }
 
 /** Logout: drop cached lookups and call snapshots so the next user on this device never sees them. */

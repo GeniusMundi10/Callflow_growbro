@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ensureFreshSession, isTransientStatus, peekStoredUser, restoreSession } from "./auth";
+import { ensureFreshSession, isTransientStatus, peekStoredUser, resolveLoginIdentifier, restoreSession } from "./auth";
 import { queryClient } from "./liveData";
 
 const store = new Map<string, string>();
@@ -102,5 +102,21 @@ describe("opening the app instantly", () => {
     expect(peekStoredUser()).toBeNull();
     store.set("calldesk.auth.v1", JSON.stringify({ access_token: "a", refresh_token: "r", expires_at: 1, user: authUser }));
     expect(peekStoredUser()).toBeNull(); // session without a saved user: wait for the server
+  });
+});
+
+describe("login by username", () => {
+  it("passes an email straight through without any lookup", async () => {
+    mockFetch(() => json(null));
+    expect(await resolveLoginIdentifier("  Kunal@Eltcorporate.com ")).toBe("kunal@eltcorporate.com");
+    expect(calls).toEqual([]);
+  });
+
+  it("resolves a username through the resolve_login_email RPC, and returns null when unknown", async () => {
+    mockFetch(() => json("kunal@eltcorporate.com"));
+    expect(await resolveLoginIdentifier(" Kunal ")).toBe("kunal@eltcorporate.com");
+    expect(calls[0]).toContain("/rest/v1/rpc/resolve_login_email");
+    mockFetch(() => json(null));
+    expect(await resolveLoginIdentifier("nobody")).toBeNull();
   });
 });

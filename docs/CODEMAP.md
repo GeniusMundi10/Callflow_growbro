@@ -2,7 +2,7 @@
 
 > Read this first. 10-minute orientation. Source of truth for *where things live*.
 > Keep it current: run `npm run map:check` after any pull/merge/new file (see "Keeping this fresh").
-> Last full audit: 2026-10-16 @ `origin/main` (v1.7.4) merged with the performance pass (shared layout, query hooks, code splitting, day-wise call paging) (branch `Rumman/fixes`).
+> Last full audit: 2026-10-16 (5 s mobile sync, unified recording names, folder-driven import; username login added) @ `origin/main` (v1.7.4) merged with the performance pass (shared layout, query hooks, code splitting, day-wise call paging) (branch `Rumman/fixes`).
 
 ## 1. What it is
 A browser + Android softphone and call-ops console for ELT Corporate sales agents.
@@ -63,7 +63,7 @@ flowchart LR
 |---|---|---|---|
 | `/` | public | `RootRedirect` → `HomePage` (anon) or → `/admin` / `/agent` | – |
 | `/home` | public | `pages/HomePage.tsx` (landing) | – |
-| `/login` | public | `pages/Login.tsx` (sign-in + self-registration → `/api/auth/register`) | auth |
+| `/login` | public | `pages/Login.tsx` (sign-in by email or username + self-registration → `/api/auth/register`) | auth |
 | `/admin` | admin | `admin/AdminDashboard.tsx` | `useCalls` (`fetchCallDay`), `fetchRoutes`, `/api/operations/health` (60 s refresh) |
 | `/admin/calls` | admin | `admin/CallLogsPage.tsx` (+`ZohoCallPanel`) | `useCalls` (`fetchCallDay`), `fetchZohoCallsByKeys` |
 | `/admin/numbers` | admin | `admin/NumbersPage.tsx` (numbers, routing, priority targets) | routes, agents, routing requests, priority targets |
@@ -131,7 +131,8 @@ PJSIP/dialplan via `manage-asterisk.sh`, calls RPC `apply_routing_request`. Brow
 
 **Auth.** `lib/auth.ts` talks to Supabase Auth REST directly (no supabase-js): password sign-in, refresh, session in localStorage
 (`calldesk.auth.v1`, `calldesk.user.v1`). Role resolution: email `priya.nair@eltcorporate.com` (hardcoded `ADMIN_EMAIL`) = admin,
-everyone else must exist in `sales_agents` = sales_agent. Admin email is also hardcoded server-side default in `api/analytics/retry.ts`
+everyone else must exist in `sales_agents` = sales_agent; `user_profiles` (own row via RLS) adds admins by `role` and blocks `active = false`.
+**Username login:** the sign-in field takes an email or a username; `resolveLoginIdentifier` calls the anon RPC `resolve_login_email` (username -> email, unknown -> generic error). Usernames: first name -> +last initial -> +number, case-insensitive; every auth user has one (backfilled; trigger `user_profiles_autocreate` covers new agent signups); admin renames by SQL. Admin email is also hardcoded server-side default in `api/analytics/retry.ts`
 and `api/operations/health.ts` (override with `CALLINGFLOW_ADMIN_EMAIL`).
 
 ## 5b. Who decides a call's state (start / end / fail / unanswered)
@@ -164,6 +165,7 @@ Schema is partly in `supabase/migrations/` (newest, applied via CLI/MCP) and par
 
 | Table / object | Used by |
 |---|---|
+| `user_profiles` | username, role (admin/sales_agent), active per auth user; RPC `resolve_login_email`, fn `pick_username` |
 | `sales_agents` | auth role lookup, Agents page, register, routing; `sync_all_calls` = company-phone flag |
 | `telephony_routes`, `telephony_route_history`, `telephony_route_priority_targets` | Numbers page, ops worker, Zoho call attribution |
 | `routing_change_requests` | admin → PBX worker queue |
@@ -208,7 +210,7 @@ Removed 2026-10-14 (were dead): `CallingModal`, `WebCallPanel` (both), `AudioPla
 `recording_uploader.py` · `telephony_event_sync.py` · `routing_sync_worker.py` · `test_ingestion.py`, `test_routing.py` (unittest).
 Env: `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `RECORDING_ROOT`, `CDR_FILE`, `CEL_FILE`, `POLL_SECONDS`. Server TZ fixed IST (+5:30).
 ### `android/` (Capacitor shell, appId `com.geniusmundi10.salesflow`)
-`MainActivity.java` (registers plugin) · `MobileCallSyncPlugin.java` (permissions, setup status, call log, recording folder via SAF) · `PhoneStateReceiver`, `SyncScheduler`, `CallSyncWorker`, `SyncStore`, `RecordingMatcher` (+ JVM unit test) = the background sync · Gradle config. Web assets come from `dist/` via `npm run cap:sync`.
+`MainActivity.java` (registers plugin) · `MobileCallSyncPlugin.java` (permissions, setup status, call log, recording folder via SAF) · `PhoneStateReceiver`, `RecordingAddedReceiver` (helper app broadcast `com.geniusmundi10.salesflow.RECORDING_ADDED`, send with `-p com.geniusmundi10.salesflow`), `SyncScheduler`, `CallSyncWorker`, `SyncStore`, `RecordingMatcher` (+ JVM unit test) = the background sync. Since 2026-10-16: sync runs ~5 s after a call ends (retries 10/20/40/90/180 s while a recording is missing); every recording >= 10 s in the folder is uploaded whatever the number (ELT/company-phone rule now only applies to log-only calls); files with no call-log row (WhatsApp helper) are imported on their own (`file:<hash>` id); stored name is `yyyyMMdd_HHmmss_<phone|whatsapp|other>_<in|out|unknown>_<number|unknown>.<ext>` (original in `telephony_cdr_records.raw_fields.original_filename`) · Gradle config. Web assets come from `dist/` via `npm run cap:sync`.
 ### `supabase/migrations/` (newest schema changes; add new ones here)
 `20261009043000_durable_browser_ownership` · `20261009044000_prefer_web_ownership` · `20261009050500_resumable_transcription` · `20261009072000_elt_self_registration` · `20261009105000_routing_queue_and_website_number` · `20261009105100_website_number_landline_format` · `20261012090000_realtime_invalidation` · `20261012100000_call_change_feed` · `20261013100000_agent_company_phone`
 ### `docs/` — `zoho-crm-integration.md`, `call-analytics.md`, `call-scoring-rules.md`, `operations-health.md`, `mobile-recording-upload-reference.md`, and SQL: `callflow_zoho_integration`, `telephony-call-identity`, `telephony-call-scoring`, `telephony_call_analyses`, `mobile-recordings-bucket`.

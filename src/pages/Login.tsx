@@ -28,7 +28,7 @@ export function Login() {
     event.preventDefault();
     setError(null);
     if (!email.trim() || !password) {
-      setError("Enter your email and password.");
+      setError("Enter your email or username and password.");
       return;
     }
     setSubmitting(true);
@@ -43,7 +43,7 @@ export function Login() {
       const signedInUser = await login(email, password);
       navigate(signedInUser.role === "admin" ? "/admin" : "/agent", { replace: true });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to sign in. Check your email and password.");
+      setError(err instanceof Error ? err.message : "Unable to sign in. Check your email/username and password.");
     } finally {
       setSubmitting(false);
     }
@@ -80,10 +80,10 @@ export function Login() {
                   <label className="block text-sm font-medium text-secondary">Mobile number<span className="relative mt-1.5 block"><Phone size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" /><input required type="tel" autoComplete="tel" maxLength={20} value={mobile} onChange={(event) => setMobile(event.target.value)} placeholder="10-digit mobile number" className="w-full rounded-xl border border-line bg-subtle/60 py-3 pl-10 pr-3 text-sm text-primary outline-none focus:border-brand" /></span></label>
                 </>}
                 <label className="block text-sm font-medium text-secondary">
-                  Email address
+                  {creating ? "Email address" : "Email or username"}
                   <span className="relative mt-1.5 block">
                     <Mail size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
-                    <input required autoFocus type="email" autoComplete="username" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="name@eltcorporate.com" className="w-full rounded-xl border border-line bg-subtle/60 py-3.5 pl-10 pr-3 text-sm text-primary outline-none transition placeholder:text-muted focus:border-brand focus:bg-panel focus:ring-2 focus:ring-cobalt/10" />
+                    <input required autoFocus type={creating ? "email" : "text"} autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="username" value={email} onChange={(event) => setEmail(event.target.value)} placeholder={creating ? "name@eltcorporate.com" : "username or name@eltcorporate.com"} className="w-full rounded-xl border border-line bg-subtle/60 py-3.5 pl-10 pr-3 text-sm text-primary outline-none transition placeholder:text-muted focus:border-brand focus:bg-panel focus:ring-2 focus:ring-cobalt/10" />
                   </span>
                 </label>
                 {creating && <p className="text-[11px] text-muted">Only @eltcorporate.com email addresses can register.</p>}

@@ -23,12 +23,10 @@
     "@tanstack/query-sync-storage-persister": "^5.104.2",
     "@tanstack/react-query": "^5.104.2",
     "@tanstack/react-query-persist-client": "^5.104.2",
-    "date-fns": "^4.4.0",
     "lucide-react": "^1.39.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
     "react-router-dom": "^7.18.3",
-    "recharts": "^3.10.1",
     "sip.js": "^0.21.2"
   },
   "devDependencies": {

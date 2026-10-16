@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { normalizeWebsiteNumber, replacePrimaryAgent } from "./routing";
-import { createRoutingChangeRequest, updateRouteWebsiteNumber, type LiveRoute, type LiveAgent } from "./telephony";
+import { createRoutingChangeRequest, priorityTargetsQuery, routingStatusQuery, updateRouteWebsiteNumber, type LiveRoute, type LiveAgent } from "./telephony";
+import { queryClient } from "./liveData";
 const targets = [{ agent_id: "old", ring_seconds: 20, enabled: true }, { agent_id: "new", ring_seconds: 15, enabled: true }, { agent_id: "third", ring_seconds: 30, enabled: true }];
 afterEach(() => vi.unstubAllGlobals());
 describe("routing reassignment", () => {
@@ -21,5 +22,20 @@ describe("website number display mapping", () => {
   it("patches only display metadata, never forwarding or agent ownership", async () => {
     const fetcher = vi.fn<typeof fetch>(async () => new Response(null, { status: 204 }));vi.stubGlobal("fetch", fetcher);
     await updateRouteWebsiteNumber("route", "7669066813");expect(JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body))).toEqual({ website_number: "+917669066813" });
+  });
+});
+describe("batched routing reads", () => {
+  afterEach(() => queryClient.clear());
+  it("groups every priority target by route in one request", async () => {
+    const fetcher = vi.fn<typeof fetch>(async () => new Response(JSON.stringify([{ route_id: "r1", agent_id: "a", priority: 1 }, { route_id: "r1", agent_id: "b", priority: 2 }, { route_id: "r2", agent_id: "c", priority: 1 }])));
+    vi.stubGlobal("fetch", fetcher);
+    const byRoute = await queryClient.fetchQuery(priorityTargetsQuery);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(byRoute.r1.map((target) => target.agent_id)).toEqual(["a", "b"]);
+    expect(byRoute.r2.map((target) => target.agent_id)).toEqual(["c"]);
+  });
+  it("keeps only the newest request status per DID", async () => {
+    vi.stubGlobal("fetch", vi.fn<typeof fetch>(async () => new Response(JSON.stringify([{ did_e164: "+911", status: "pending" }, { did_e164: "+912", status: "applied" }, { did_e164: "+911", status: "failed" }]))));
+    expect(await queryClient.fetchQuery(routingStatusQuery)).toEqual({ "+911": "pending", "+912": "applied" });
   });
 });

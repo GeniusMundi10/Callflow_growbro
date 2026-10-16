@@ -1,84 +1,49 @@
-import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { ArrowDownLeft, ArrowUpRight, CheckCircle2, ChevronDown, ChevronUp, Copy, History, Loader2, RefreshCw, Settings2, Users } from "lucide-react";
-import { DashboardLayout } from "../../components/DashboardLayout";
 import { ZohoCallPanel, ZohoStatusBadge } from "../../components/ZohoCallPanel";
 import { formatDuration, formatPhone } from "../../lib/telephony";
-import { useLiveReload } from "../../lib/liveData";
+import { patchQuery, queryClient } from "../../lib/liveData";
+import { zohoAdminQuery, zohoHealthQuery, zohoListQuery, type ZohoHealth } from "../../lib/queries";
 import {
   backfillZohoCalls,
-  fetchZohoCalls,
-  fetchZohoSettings,
-  fetchZohoSyncLog,
-  fetchZohoUserMap,
-  fetchZohoUsers,
   saveZohoUserMap,
   updateZohoSettings,
-  type ZohoCallSync,
   type ZohoSettings,
-  type ZohoSyncLog,
   type ZohoUser,
   type ZohoUserMap,
 } from "../../lib/zohoSync";
+import { dateTimeFormat } from "../../lib/telephony";
 
 type Tab = "calls" | "agents" | "settings" | "log";
 
-interface Health {
-  zoho_oauth_configured?: boolean;
-  recording_links_configured?: boolean;
-  supabase_configured?: boolean;
-}
 
 function dateTime(value: string | null) {
   if (!value) return "—";
-  return new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
+  return dateTimeFormat.format(new Date(value));
 }
 
 const APP_URL = typeof window !== "undefined" ? window.location.origin : "https://grow-brow-calling-flow.vercel.app";
 
 export default function ZohoSyncPage() {
   const [tab, setTab] = useState<Tab>("calls");
-  const [calls, setCalls] = useState<ZohoCallSync[]>([]);
-  const [settings, setSettings] = useState<ZohoSettings | null>(null);
-  const [userMap, setUserMap] = useState<ZohoUserMap[]>([]);
-  const [zohoUsers, setZohoUsers] = useState<ZohoUser[]>([]);
-  const [log, setLog] = useState<ZohoSyncLog[]>([]);
-  const [health, setHealth] = useState<Health | null>(null);
+  // All three load in parallel; the health check no longer waits for the data, and uses apiUrl so it works in the app.
+  const listResult = useQuery(zohoListQuery);
+  const adminResult = useQuery(zohoAdminQuery);
+  const healthResult = useQuery(zohoHealthQuery);
+  const calls = useMemo(() => listResult.data ?? [], [listResult.data]);
+  const settings = adminResult.data?.settings ?? null;
+  const userMap = adminResult.data?.userMap ?? [];
+  const zohoUsers = adminResult.data?.users ?? [];
+  const log = adminResult.data?.log ?? [];
+  const health = healthResult.data ?? null;
   const [status, setStatus] = useState("all");
   const [expanded, setExpanded] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [nextCalls, nextSettings, nextMap, nextUsers, nextLog] = await Promise.all([
-        fetchZohoCalls(),
-        fetchZohoSettings(),
-        fetchZohoUserMap(),
-        fetchZohoUsers(),
-        fetchZohoSyncLog(),
-      ]);
-      setCalls(nextCalls);
-      setSettings(nextSettings);
-      setUserMap(nextMap);
-      setZohoUsers(nextUsers);
-      setLog(nextLog);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to load Zoho sync data. Has the callflow_zoho migration been applied?");
-    } finally {
-      setLoading(false);
-    }
-    try {
-      const response = await fetch("/api/zoho/health");
-      setHealth(response.ok ? await response.json() : null);
-    } catch {
-      setHealth(null);
-    }
-  }, []);
-
-  useEffect(() => { void load(); }, [load]);
-  useLiveReload(() => { void fetchZohoCalls().then(setCalls).catch(() => undefined); }, ["zoho"]);
+  const loading = listResult.isFetching || adminResult.isFetching;
+  const loadFailure = listResult.error ?? adminResult.error;
+  const error = loadFailure ? loadFailure.message || "Unable to load Zoho sync data. Has the callflow_zoho migration been applied?" : null;
+  const load = () => { for (const result of [listResult, adminResult, healthResult]) void result.refetch(); };
+  const reloadAdmin = () => void queryClient.invalidateQueries({ queryKey: zohoAdminQuery.queryKey });
 
   const counts = useMemo(() => {
     const by = (value: string) => calls.filter((call) => call.sync_status === value).length;
@@ -96,7 +61,7 @@ export default function ZohoSyncPage() {
   const filtered = useMemo(() => calls.filter((call) => status === "all" || call.sync_status === status), [calls, status]);
 
   return (
-    <DashboardLayout title="Zoho CRM">
+    <>
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <p className="text-sm text-secondary">CallFlow → Zoho CRM call sync, running alongside SmartDial.</p>
@@ -150,15 +115,15 @@ export default function ZohoSyncPage() {
                   <ZohoStatusBadge sync={call} />
                   {expanded === call.call_key ? <ChevronUp size={15} className="text-muted" /> : <ChevronDown size={15} className="text-muted" />}
                 </button>
-                {expanded === call.call_key && <div className="border-t border-warning/20 bg-warning-soft/30 p-4"><ZohoCallPanel sync={call} onChanged={() => void load()} /></div>}
+                {expanded === call.call_key && <div className="border-t border-warning/20 bg-warning-soft/30 p-4"><ZohoCallPanel sync={call} onChanged={() => void queryClient.invalidateQueries({ queryKey: zohoListQuery.queryKey })} /></div>}
               </Fragment>
             ))}
           </div>
         </section>
       )}
 
-      {tab === "agents" && <AgentMapping userMap={userMap} zohoUsers={zohoUsers} onSaved={() => void load()} />}
-      {tab === "settings" && settings && <SettingsPanel settings={settings} onSaved={() => void load()} />}
+      {tab === "agents" && <AgentMapping userMap={userMap} zohoUsers={zohoUsers} onSaved={reloadAdmin} />}
+      {tab === "settings" && settings && <SettingsPanel settings={settings} onSaved={reloadAdmin} />}
       {tab === "log" && (
         <section className="mt-4 overflow-x-auto rounded-2xl border border-line bg-panel shadow-sm">
           <table className="w-full min-w-[640px] text-left text-sm">
@@ -170,7 +135,7 @@ export default function ZohoSyncPage() {
           </table>
         </section>
       )}
-    </DashboardLayout>
+    </>
   );
 }
 
@@ -178,7 +143,7 @@ function Stat({ label, value, tone = "text-primary", hint }: { label: string; va
   return <div className="rounded-2xl border border-line bg-panel p-4 shadow-sm" title={hint}><p className="text-xs font-medium text-secondary">{label}</p><p className={`mt-2 text-2xl font-semibold tracking-tight ${tone}`}>{value}</p></div>;
 }
 
-function HealthStrip({ health, settings }: { health: Health | null; settings: ZohoSettings | null }) {
+function HealthStrip({ health, settings }: { health: ZohoHealth | null; settings: ZohoSettings | null }) {
   const items: Array<[string, boolean | undefined]> = [
     ["Sync switched on", settings?.sync_enabled],
     ["Zoho OAuth connected", health?.zoho_oauth_configured],
@@ -202,11 +167,16 @@ function AgentMapping({ userMap, zohoUsers, onSaved }: { userMap: ZohoUserMap[];
   const save = async (agentName: string, zohoUserId: string) => {
     setSaving(agentName);
     setError(null);
+    const user = zohoUsers.find((candidate) => candidate.zoho_user_id === zohoUserId);
+    const rollback = patchQuery<{ userMap: ZohoUserMap[] }>(zohoAdminQuery.queryKey, (current) => ({
+      ...current,
+      userMap: current.userMap.map((row) => row.agent_name === agentName ? { ...row, zoho_user_id: zohoUserId || null, zoho_user_name: user?.full_name ?? null, match_source: "manual" } : row),
+    }));
     try {
-      const user = zohoUsers.find((candidate) => candidate.zoho_user_id === zohoUserId);
       await saveZohoUserMap(agentName, zohoUserId || null, user?.full_name ?? null);
       onSaved();
     } catch (err) {
+      rollback();
       setError(err instanceof Error ? err.message : "Could not save mapping");
     } finally {
       setSaving(null);
@@ -222,7 +192,7 @@ function AgentMapping({ userMap, zohoUsers, onSaved }: { userMap: ZohoUserMap[];
           <div key={row.agent_name} className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between">
             <div><p className="text-sm font-semibold text-primary">{row.agent_name}</p><p className="text-xs text-muted">{row.zoho_user_id ? (row.match_source === "manual" ? "Confirmed" : `Auto-matched (${row.match_source === "auto_email" ? "email" : "name"}) — please confirm`) : "Not mapped"}</p></div>
             <div className="flex items-center gap-2">
-              <select aria-label={`Zoho user for ${row.agent_name}`} defaultValue={row.zoho_user_id ?? ""} onChange={(event) => void save(row.agent_name, event.target.value)} className="w-64 rounded-xl border border-line bg-panel px-3 py-2 text-sm">
+              <select aria-label={`Zoho user for ${row.agent_name}`} value={row.zoho_user_id ?? ""} disabled={saving === row.agent_name} onChange={(event) => void save(row.agent_name, event.target.value)} className="w-64 rounded-xl border border-line bg-panel px-3 py-2 text-sm">
                 <option value="">— Not mapped —</option>
                 {zohoUsers.map((user) => <option key={user.zoho_user_id} value={user.zoho_user_id}>{user.full_name}</option>)}
               </select>

@@ -1,9 +1,13 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Activity, AlertTriangle, ArrowDownLeft, CheckCircle2, Clock3, Headphones, PhoneCall, PhoneMissed, RefreshCw, Route, XCircle } from "lucide-react";
-import { DashboardLayout } from "../../components/DashboardLayout";
-import { applyCallChanges, callerInitials, callerLabel, cleanCallerName, fetchCalls, fetchCallsForChanges, fetchRoutes, formatDuration, formatPhone, mergeHistoricalRows, type LiveCall, type LiveRoute } from "../../lib/telephony";
-import { fetchOperationsHealth, type OperationsHealth } from "../../lib/operations";
-import { peekCalls, rememberCalls, useLiveCalls, useLiveReload, type CallChangeKeys } from "../../lib/liveData";
+import { Link } from "react-router-dom";
+import { callerInitials, callerLabel, callRangeBounds, cleanCallerName, formatDuration, formatPhone, routesQuery as routesQueryOptions, type CallRange, type LiveCall } from "../../lib/telephony";
+import { type OperationsHealth } from "../../lib/operations";
+import { isCallHistoryComplete, loadOlderCalls, oldestLoadedDay, opsHealthQuery, useCalls } from "../../lib/queries";
+import { dateTimeFormat } from "../../lib/telephony";
+
+const RANGES: Array<[CallRange, string, string]> = [["today", "Today", "today’s"], ["yesterday", "Yesterday", "yesterday’s"], ["week", "Last 7 days", "the last 7 days’"]];
 
 function answered(call: LiveCall) {
   return (call.disposition ?? "").toUpperCase() === "ANSWERED";
@@ -15,7 +19,7 @@ function failed(call: LiveCall) {
 
 function dateLabel(value: string | null) {
   if (!value) return "Unknown time";
-  return new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
+  return dateTimeFormat.format(new Date(value));
 }
 
 function avatarTone(value: string | null | undefined) {
@@ -25,72 +29,55 @@ function avatarTone(value: string | null | undefined) {
 }
 
 export default function AdminDashboard() {
-  const [calls, setCalls] = useState<LiveCall[]>(() => peekCalls<LiveCall>());
-  const [routes, setRoutes] = useState<LiveRoute[]>([]);
-  const [health, setHealth] = useState<OperationsHealth | null>(null);
-  const [healthLoading, setHealthLoading] = useState(true);
-  const [healthError, setHealthError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(() => peekCalls<LiveCall>().length === 0);
-  const [error, setError] = useState<string | null>(null);
+  const callsQuery = useCalls();
+  const routesQuery = useQuery(routesQueryOptions);
+  const healthQuery = useQuery(opsHealthQuery);
+  const calls = useMemo(() => callsQuery.data ?? [], [callsQuery.data]);
+  const routes = routesQuery.data ?? [];
+  const loading = callsQuery.isPending;
+  const failure = callsQuery.error ?? routesQuery.error;
+  const error = failure ? failure.message || "Unable to load the operations overview" : null;
+  const refresh = () => { void callsQuery.refetch(); void routesQuery.refetch(); };
 
-  const load = useCallback(async () => {
-    setError(null);
-    try {
-      const [callRows, routeRows] = await Promise.all([fetchCalls(), fetchRoutes()]);
-      setCalls((current) => mergeHistoricalRows(current, callRows));
-      rememberCalls(undefined, callRows);
-      setRoutes(routeRows);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to load the operations overview");
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-  useEffect(() => { void load(); }, [load]);
-
-  const loadHealth = useCallback(async () => {
-    setHealthLoading(true);
-    try {
-      setHealth(await fetchOperationsHealth());
-      setHealthError(null);
-    } catch (err) {
-      setHealthError(err instanceof Error ? err.message : "Unable to load system health");
-    } finally {
-      setHealthLoading(false);
-    }
-  }, []);
-
+  // Tiles and agent activity count a fixed IST period, not "whatever is loaded" (which grows as Call logs scrolls back).
+  const [range, setRange] = useState<CallRange>("today");
+  const { from, to } = callRangeBounds(range);
+  const inRange = useMemo(() => calls.filter((call) => {
+    const at = Date.parse(call.started_at ?? call.created_at);
+    return at >= from && at < to;
+  }), [calls, from, to]);
+  // The background fill usually covers a week already; if it has not reached the period start yet, load older days until it does.
+  const loadedSince = oldestLoadedDay();
+  const covered = isCallHistoryComplete() || (loadedSince !== undefined && loadedSince <= from);
   useEffect(() => {
-    void loadHealth();
-  }, [loadHealth]);
-  const applyChanges = useCallback(async (keys: CallChangeKeys) => {
-    try {
-      const changed = await fetchCallsForChanges(keys);
-      if (changed.length) setCalls((current) => applyCallChanges(current, changed));
-    } catch {
-      void load();
+    if (!covered && loadedSince !== undefined) void loadOlderCalls().catch(() => undefined);
+  }, [covered, loadedSince]);
+
+  const { answeredCount, failedCount, talkTime, agentCounts } = useMemo(() => {
+    let answeredCount = 0, failedCount = 0, talkTime = 0;
+    const byAgent = new Map<string, number>();
+    for (const call of inRange) {
+      if (answered(call)) answeredCount += 1;
+      if (failed(call)) failedCount += 1;
+      talkTime += call.billable_seconds ?? 0;
+      if (call.agent_name) byAgent.set(call.agent_name, (byAgent.get(call.agent_name) ?? 0) + 1);
     }
-  }, [load]);
-  useLiveCalls(applyChanges, () => { void load(); void loadHealth(); });
-  useLiveReload(() => void load(), ["routes"]);
+    return { answeredCount, failedCount, talkTime, agentCounts: [...byAgent].map(([agentName, count]) => ({ agentName, calls: count })) };
+  }, [inRange]);
+  const missedCalls = inRange.length - answeredCount - failedCount;
+  const periodText = RANGES.find(([value]) => value === range)![2];
 
-  const answeredCalls = calls.filter(answered);
-  const failedCalls = calls.filter(failed);
-  const missedCalls = calls.length - answeredCalls.length - failedCalls.length;
-  const talkTime = calls.reduce((sum, call) => sum + (call.billable_seconds ?? 0), 0);
-  const agentCounts = useMemo(() => Array.from(new Set(calls.map((call) => call.agent_name).filter(Boolean))).map((agentName) => ({ agentName, calls: calls.filter((call) => call.agent_name === agentName).length })), [calls]);
-
-  return <DashboardLayout title="Operations overview">
-    <div className="flex items-center justify-between gap-4"><div><p className="text-sm text-secondary">A clear view of today’s call activity and team performance.</p></div><button onClick={() => void load()} className="hidden rounded-xl border border-line bg-panel px-3.5 py-2 text-sm font-medium text-secondary hover:bg-subtle sm:inline-flex">Refresh</button></div>
+  return <>
+    <div className="flex flex-wrap items-center justify-between gap-3"><div><p className="text-sm text-secondary">A clear view of {periodText} call activity and team performance.</p>{!covered && <p className="mt-1 text-xs text-muted">Loading older days…</p>}</div><div className="flex items-center gap-2"><div role="group" aria-label="Period" className="inline-flex rounded-xl border border-line bg-panel p-1">{RANGES.map(([value, label]) => <button key={value} aria-pressed={range === value} onClick={() => setRange(value)} className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${range === value ? "bg-brand/[0.08] text-brand" : "text-secondary hover:text-primary"}`}>{label}</button>)}</div><button onClick={refresh} className="hidden rounded-xl border border-line bg-panel px-3.5 py-2 text-sm font-medium text-secondary hover:bg-subtle sm:inline-flex">Refresh</button></div></div>
     {error && <div className="mt-5 rounded-xl border border-danger/20 bg-danger-soft px-4 py-3 text-sm text-danger">{error}</div>}
-    <div className="mt-5 grid grid-cols-2 gap-3 lg:grid-cols-5"><Metric icon={<PhoneCall size={17} />} label="Total calls" value={calls.length} /><Metric icon={<CheckCircle2 size={17} />} label="Answered" value={answeredCalls.length} tone="green" /><Metric icon={<PhoneMissed size={17} />} label="Missed" value={missedCalls} tone="red" /><Metric icon={<XCircle size={17} />} label="Failed" value={failedCalls.length} tone="red" /><Metric icon={<Clock3 size={17} />} label="Talk time" value={formatDuration(talkTime)} /></div>
+    <div className="mt-5 grid grid-cols-2 gap-3 lg:grid-cols-5"><Metric icon={<PhoneCall size={17} />} label="Total calls" value={inRange.length} /><Metric icon={<CheckCircle2 size={17} />} label="Answered" value={answeredCount} tone="green" /><Metric icon={<PhoneMissed size={17} />} label="Missed" value={missedCalls} tone="red" /><Metric icon={<XCircle size={17} />} label="Failed" value={failedCount} tone="red" /><Metric icon={<Clock3 size={17} />} label="Talk time" value={formatDuration(talkTime)} /></div>
     <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-5">
-      <div className="rounded-2xl border border-line bg-panel p-5 lg:col-span-3"><div className="flex items-center justify-between"><div><h3 className="text-sm font-semibold text-primary">Recent calls</h3><p className="mt-1 text-xs text-muted">The latest activity across your numbers</p></div><a href="/admin/calls" className="text-xs font-semibold text-brand hover:underline">View all</a></div><div className="mt-4 divide-y divide-soft">{calls.slice(0, 7).map((call) => <RecentCall key={call.id} call={call} />)}{!loading && calls.length === 0 && <p className="py-8 text-center text-sm text-muted">No call activity yet.</p>}</div></div>
-      <div className="rounded-2xl border border-line bg-panel p-5 lg:col-span-2"><div className="flex items-center justify-between"><div><h3 className="text-sm font-semibold text-primary">Agent activity</h3><p className="mt-1 text-xs text-muted">Calls handled by each agent</p></div><a href="/admin/agents" className="text-xs font-semibold text-brand hover:underline">Manage</a></div><div className="mt-5 space-y-4">{agentCounts.map(({ agentName, calls: count }) => <div key={agentName}><div className="mb-1 flex justify-between text-sm"><span className="font-medium text-primary">{agentName}</span><span className="text-muted">{count}</span></div><div className="h-2 rounded-full bg-raised"><div className="h-2 rounded-full bg-cobalt" style={{ width: `${calls.length ? Math.max(8, (count / calls.length) * 100) : 0}%` }} /></div></div>)}{!loading && agentCounts.length === 0 && <p className="py-8 text-center text-sm text-muted">No agent activity yet.</p>}</div></div>
+      <div className="rounded-2xl border border-line bg-panel p-5 lg:col-span-3"><div className="flex items-center justify-between"><div><h3 className="text-sm font-semibold text-primary">Recent calls</h3><p className="mt-1 text-xs text-muted">The latest activity across your numbers</p></div><Link to="/admin/calls" className="text-xs font-semibold text-brand hover:underline">View all</Link></div><div className="mt-4 divide-y divide-soft">{calls.slice(0, 7).map((call) => <RecentCall key={call.id} call={call} />)}{!loading && calls.length === 0 && <p className="py-8 text-center text-sm text-muted">No call activity yet.</p>}</div></div>
+      <div className="rounded-2xl border border-line bg-panel p-5 lg:col-span-2"><div className="flex items-center justify-between"><div><h3 className="text-sm font-semibold text-primary">Agent activity</h3><p className="mt-1 text-xs text-muted">Calls handled by each agent</p></div><Link to="/admin/agents" className="text-xs font-semibold text-brand hover:underline">Manage</Link></div><div className="mt-5 space-y-4">{agentCounts.map(({ agentName, calls: count }) => <div key={agentName}><div className="mb-1 flex justify-between text-sm"><span className="font-medium text-primary">{agentName}</span><span className="text-muted">{count}</span></div><div className="h-2 rounded-full bg-raised"><div className="h-2 rounded-full bg-cobalt" style={{ width: `${inRange.length ? Math.max(8, (count / inRange.length) * 100) : 0}%` }} /></div></div>)}{!loading && agentCounts.length === 0 && <p className="py-8 text-center text-sm text-muted">No calls in this period.</p>}</div></div>
     </div>
     <div className="mt-6 rounded-2xl border border-line bg-panel p-5"><div className="flex items-center gap-3"><span className="rounded-xl bg-success-soft p-2 text-success"><Activity size={16} /></span><div><h3 className="text-sm font-semibold text-primary">Routing health</h3><p className="mt-1 text-xs text-muted">{routes.filter((route) => route.enabled).length} active numbers are ready to receive calls</p></div><Route size={18} className="ml-auto text-faint" /></div></div>
-    <OperationsHealthCard health={health} loading={healthLoading} error={healthError} onRefresh={() => void loadHealth()} />
-  </DashboardLayout>;
+    <OperationsHealthCard health={healthQuery.data ?? null} loading={healthQuery.isFetching} error={healthQuery.error ? healthQuery.error.message || "Unable to load system health" : null} onRefresh={() => void healthQuery.refetch()} />
+  </>;
 }
 
 function OperationsHealthCard({ health, loading, error, onRefresh }: { health: OperationsHealth | null; loading: boolean; error: string | null; onRefresh: () => void }) {

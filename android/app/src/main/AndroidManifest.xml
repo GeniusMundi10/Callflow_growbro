@@ -31,6 +31,13 @@
             </intent-filter>
         </receiver>
 
+        <!-- The recordings helper app sends this after dropping a file into the recording folder (see RecordingAddedReceiver). -->
+        <receiver android:name=".RecordingAddedReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="com.geniusmundi10.salesflow.RECORDING_ADDED" />
+            </intent-filter>
+        </receiver>
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

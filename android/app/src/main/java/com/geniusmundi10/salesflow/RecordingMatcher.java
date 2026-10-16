@@ -1,7 +1,13 @@
 package com.geniusmundi10.salesflow;
 
+import java.text.SimpleDateFormat;
+import java.util.Date;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
+import java.util.TimeZone;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /** Pure matching logic (no Android classes) so it can be unit tested on the JVM. Mirrors src/lib/mobileCallImport.ts. */
 final class RecordingMatcher {
@@ -44,8 +50,80 @@ final class RecordingMatcher {
         return filename != null && filename.replaceAll("\\D", "").contains(tail);
     }
 
+    // ---- file-name parsing (native recorder, WhatsApp helper, anything else) ------------------------------------
+
+    private static final Pattern WA_TIME = Pattern.compile("(?<!\\d)(20\\d{6})_(\\d{6})(?:\\.\\d+)?([+-]\\d{4})?(?!\\d)");
+    private static final Pattern NATIVE_TIME = Pattern.compile("(?<!\\d)(\\d{6})_(\\d{6})(?!\\d)");
+    private static final Pattern NUMBER = Pattern.compile("\\+?\\d{10,15}");
+
+    private static long parseTime(String pattern, String text, String zone) {
+        try {
+            SimpleDateFormat format = new SimpleDateFormat(pattern, Locale.US);
+            format.setLenient(false);
+            if (zone != null) format.setTimeZone(TimeZone.getTimeZone("GMT" + zone));
+            return format.parse(text).getTime();
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+
+    /** Call time written in the file name (WhatsApp helper: yyyyMMdd_HHmmss.SSS+ZZZZ, native recorder: yyMMdd_HHmmss), or -1. */
+    static long nameTimeMs(String filename) {
+        if (filename == null) return -1;
+        Matcher wa = WA_TIME.matcher(filename);
+        if (wa.find()) {
+            long t = parseTime("yyyyMMdd HHmmss", wa.group(1) + " " + wa.group(2), wa.group(3));
+            if (t > 0) return t;
+        }
+        Matcher nat = NATIVE_TIME.matcher(filename);
+        if (nat.find()) {
+            long t = parseTime("yyMMdd HHmmss", nat.group(1) + " " + nat.group(2), null);
+            if (t > 0) return t;
+        }
+        return -1;
+    }
+
+    /** The file's own call time when its name has one (a helper app may copy files later), else its modified time. */
+    static long effectiveTimeMs(RecordingFile file) {
+        long t = nameTimeMs(file.name);
+        return t > 0 ? t : file.modifiedMs;
+    }
+
+    /** "whatsapp", "phone" (native recorder) or "other". */
+    static String source(String filename) {
+        String lower = filename == null ? "" : filename.toLowerCase(Locale.US);
+        if (lower.contains("whatsapp")) return "whatsapp";
+        if (lower.startsWith("call recording") || lower.startsWith("call_")) return "phone";
+        return "other";
+    }
+
+    /** Last 10 digits of a phone number written in the file name, or "" (saved contacts have a name there instead). */
+    static String numberFromName(String filename) {
+        if (filename == null) return "";
+        String rest = WA_TIME.matcher(filename).replaceAll("_");
+        rest = NATIVE_TIME.matcher(rest).replaceAll("_");
+        Matcher number = NUMBER.matcher(rest);
+        String found = "";
+        while (number.find()) found = number.group();
+        return digits(found);
+    }
+
+    /** One name for every recording: yyyyMMdd_HHmmss_&lt;source&gt;_&lt;in|out|unknown&gt;_&lt;number|unknown&gt;.&lt;ext&gt; */
+    static String canonicalName(long startedMs, String originalName, String direction, String remoteNumber) {
+        String number = digits(remoteNumber);
+        if (number.isEmpty()) number = numberFromName(originalName);
+        String dir = "incoming".equals(direction) ? "in" : "outgoing".equals(direction) ? "out" : "unknown";
+        String ext = "m4a";
+        if (originalName != null) {
+            int dot = originalName.lastIndexOf('.');
+            if (dot >= 0 && dot < originalName.length() - 1) ext = originalName.substring(dot + 1).toLowerCase(Locale.US);
+        }
+        String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date(startedMs));
+        return stamp + "_" + source(originalName) + "_" + dir + "_" + (number.isEmpty() ? "unknown" : number) + "." + ext;
+    }
+
     private static int score(long callMs, String remoteNumber, RecordingFile file) {
-        return (timeMatches(callMs, file.modifiedMs) ? 2 : 0) + (nameMatches(remoteNumber, file.name) ? 1 : 0);
+        return (timeMatches(callMs, effectiveTimeMs(file)) ? 2 : 0) + (nameMatches(remoteNumber, file.name) ? 1 : 0);
     }
 
     /** Best unused recording for a call, or null. */
@@ -56,7 +134,7 @@ final class RecordingMatcher {
             if (used.contains(file.uri)) continue;
             int s = score(callMs, remoteNumber, file);
             if (s == 0) continue;
-            if (best == null || s > bestScore || (s == bestScore && Math.abs(file.modifiedMs - callMs) < Math.abs(best.modifiedMs - callMs))) {
+            if (best == null || s > bestScore || (s == bestScore && Math.abs(effectiveTimeMs(file) - callMs) < Math.abs(effectiveTimeMs(best) - callMs))) {
                 best = file;
                 bestScore = s;
             }

@@ -43,6 +43,43 @@ public class RecordingMatcherTest {
         assertNull(RecordingMatcher.choose(call, "+919876543210", files, used));
     }
 
+    private static final String SAVED = "Call recording Md Rumman Alam_261014_194931.m4a";
+    private static final String UNSAVED = "Call recording 9304780181_261014_005340.m4a";
+    private static final String WHATSAPP = "20261016_130900.282+0530_voip-WhatsApp Business_+919304780181.ogg";
+
+    @Test
+    public void parsesTimeNumberAndSourceFromEveryKnownName() {
+        assertEquals(java.time.OffsetDateTime.parse("2026-10-16T13:09:00+05:30").toInstant().toEpochMilli(), RecordingMatcher.nameTimeMs(WHATSAPP));
+        assertTrue(RecordingMatcher.nameTimeMs(SAVED) > 0);
+        assertTrue(RecordingMatcher.nameTimeMs(UNSAVED) > 0);
+        assertEquals(-1, RecordingMatcher.nameTimeMs("voice.m4a"));
+        assertEquals("", RecordingMatcher.numberFromName(SAVED));
+        assertEquals("9304780181", RecordingMatcher.numberFromName(UNSAVED));
+        assertEquals("9304780181", RecordingMatcher.numberFromName(WHATSAPP));
+        assertEquals("phone", RecordingMatcher.source(SAVED));
+        assertEquals("phone", RecordingMatcher.source(UNSAVED));
+        assertEquals("whatsapp", RecordingMatcher.source(WHATSAPP));
+        assertEquals("other", RecordingMatcher.source("voice.m4a"));
+    }
+
+    @Test
+    public void canonicalNameIsTheSameShapeForEverySource() {
+        long t = java.time.OffsetDateTime.parse("2026-10-16T13:09:00+05:30").toInstant().toEpochMilli();
+        String stamp = new java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(new java.util.Date(t));
+        assertEquals(stamp + "_whatsapp_unknown_9304780181.ogg", RecordingMatcher.canonicalName(t, WHATSAPP, "unknown", null));
+        assertEquals(stamp + "_phone_out_9304780181.m4a", RecordingMatcher.canonicalName(t, SAVED, "outgoing", "+91 93047 80181"));
+        assertEquals(stamp + "_phone_in_9304780181.m4a", RecordingMatcher.canonicalName(t, UNSAVED, "incoming", null));
+        assertEquals(stamp + "_other_unknown_unknown.m4a", RecordingMatcher.canonicalName(t, "voice.m4a", "unknown", null));
+    }
+
+    @Test
+    public void matchesByTimeInTheNameNotTheCopyTime() {
+        long call = java.time.OffsetDateTime.parse("2026-10-16T13:09:00+05:30").toInstant().toEpochMilli();
+        List<RecordingMatcher.RecordingFile> files = new ArrayList<>();
+        files.add(file("wa", WHATSAPP, call + 5 * 60 * 60_000L)); // helper copied it hours later
+        assertEquals("wa", RecordingMatcher.choose(call, "+919304780181", files, new HashSet<>()).uri);
+    }
+
     @Test
     public void ignoresFilesOutsideTheWindowWithNoNumberMatch() {
         long call = 1_000_000_000L;

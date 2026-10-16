@@ -145,15 +145,12 @@ public class MobileCallSyncPlugin extends Plugin {
             call.resolve(setupStatus());
             return;
         }
+        // Opens the system battery-optimization list (no special permission needed, which Google Play restricts); the
+        // agent picks Salesflow there. The one-tap variant needs REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, so it is not used.
         try {
-            Intent intent = new Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + context.getPackageName()));
-            startActivityForResult(call, intent, "batteryResult");
+            startActivityForResult(call, new Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS), "batteryResult");
         } catch (Exception error) {
-            try {
-                startActivityForResult(call, new Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS), "batteryResult");
-            } catch (Exception inner) {
-                call.resolve(setupStatus()); // some phones hide this screen; the sync still works, just less reliably
-            }
+            call.resolve(setupStatus()); // some phones hide this screen; the sync still works, just less reliably
         }
     }
 

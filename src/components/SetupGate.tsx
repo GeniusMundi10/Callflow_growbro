@@ -3,6 +3,12 @@ import { BatteryCharging, CheckCircle2, FolderOpen, Loader2, Mic, PhoneCall, Bel
 import { isMobileCallSyncAvailable, mobileCallSync, type SetupStatus } from "../lib/mobileCallSync";
 
 const DONE_KEY = "salesflow.setup.v1";
+const DISCLOSURE_KEY = "salesflow.disclosure.v1";
+const PRIVACY_URL = "https://callflow.eltcorporate.com/privacy.html";
+
+function disclosureAgreed() {
+  try { return localStorage.getItem(DISCLOSURE_KEY) === "1"; } catch { return false; }
+}
 
 function setupAlreadyDone() {
   try { return localStorage.getItem(DONE_KEY) === "1"; } catch { return false; }
@@ -20,6 +26,7 @@ export function SetupGate({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<SetupStatus | null>(null);
   const [busy, setBusy] = useState<StepKey | "all" | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [agreed, setAgreed] = useState(disclosureAgreed);
   const [attempted, setAttempted] = useState(false); // never trap someone who tapped "Don't allow": they can continue and fix it in Settings
 
   const refresh = useCallback(async () => {
@@ -28,6 +35,31 @@ export function SetupGate({ children }: { children: ReactNode }) {
 
   useEffect(() => { if (!done) void refresh(); }, [done, refresh]);
   if (done) return <>{children}</>;
+  if (!agreed) {
+    // Shown BEFORE any permission prompt: says exactly what is collected, why, and who sees it.
+    return (
+      <div className="min-h-screen bg-canvas px-4 py-8 sm:px-6">
+        <div className="mx-auto w-full max-w-xl rounded-2xl border border-line bg-panel p-5 shadow-sm sm:p-7">
+          <p className="text-xs font-semibold uppercase tracking-[0.16em] text-muted">Before you continue</p>
+          <h1 className="mt-2 text-xl font-semibold text-primary">How Salesflow uses your phone's calls</h1>
+          <p className="mt-2 text-sm leading-6 text-secondary">Salesflow is ELT Corporate's sales app for employees. To keep ELT's business call records and recordings in one place, it reads this phone's call log and the call recordings in the folder you choose, and uploads them to ELT's servers.</p>
+          <ul className="mt-4 list-disc space-y-2 pl-5 text-sm leading-6 text-secondary">
+            <li><strong className="text-primary">What is read:</strong> call log entries (the other number, time, length, direction and saved contact name) and the recording files you choose. Calls shorter than 10 seconds are ignored.</li>
+            <li><strong className="text-primary">Which calls:</strong> calls on ELT numbers and, on a company phone set up by your admin, all calls on this phone.</li>
+            <li><strong className="text-primary">Why:</strong> so ELT can review sales calls, analyze them with AI (transcripts and call scores) and measure performance. This happens in the background, even when the app is closed.</li>
+            <li><strong className="text-primary">Who sees it:</strong> you and ELT administrators. It is not sold or used for advertising.</li>
+            <li><strong className="text-primary">Third parties:</strong> ELT's cloud providers store and process it (database and storage, hosting, and an AI transcription service).</li>
+          </ul>
+          <p className="mt-4 text-xs leading-5 text-muted">Read the full <a href={PRIVACY_URL} target="_blank" rel="noreferrer" className="font-semibold text-brand underline">privacy policy</a>. You can stop the sync at any time by signing out, and you can revoke access in Settings.</p>
+          <div className="mt-6 flex flex-col gap-2 sm:flex-row">
+            <button onClick={() => { try { localStorage.setItem(DISCLOSURE_KEY, "1"); } catch { /* ignore */ } setAgreed(true); }} className="flex-1 rounded-xl bg-cobalt px-4 py-3 text-sm font-semibold text-white">I understand and agree</button>
+            <button onClick={() => setDone(true)} className="flex-1 rounded-xl border border-line bg-panel px-4 py-3 text-sm font-semibold text-primary">Not now</button>
+          </div>
+          <p className="mt-2 text-center text-[11px] text-muted">If you choose Not now, calls and recordings will not sync. You will be asked again next time.</p>
+        </div>
+      </div>
+    );
+  }
 
   const run = async (key: StepKey) => {
     setAttempted(true);
@@ -49,7 +81,7 @@ export function SetupGate({ children }: { children: ReactNode }) {
     { key: "callLog", icon: <PhoneCall size={18} />, title: "Phone and call log", text: "To find your calls and know when one ends.", ok: !!status?.callLogGranted, required: true },
     { key: "notifications", icon: <Bell size={18} />, title: "Notifications", text: "Shows a small message only while a recording uploads.", ok: !!status?.notificationsGranted, required: true },
     { key: "folder", icon: <FolderOpen size={18} />, title: "Call recordings folder", text: "Pick the folder where your phone saves call recordings (Samsung: Recordings > Call).", ok: !!status?.recordingFolderSelected, required: false },
-    { key: "battery", icon: <BatteryCharging size={18} />, title: "Run in the background", text: "Allow unrestricted battery use so calls sync even when the app is closed. Samsung: also add Salesflow to Settings > Battery > Never sleeping apps.", ok: !!status?.batteryExempt, required: false },
+    { key: "battery", icon: <BatteryCharging size={18} />, title: "Run in the background", text: "Open the battery settings and set Salesflow to not optimized / unrestricted, so calls sync even when the app is closed. Samsung: Settings > Battery > Background usage limits > Never sleeping apps.", ok: !!status?.batteryExempt, required: false },
   ];
   const requiredReady = steps.filter((step) => step.required).every((step) => step.ok);
 

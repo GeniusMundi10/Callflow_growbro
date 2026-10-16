@@ -2,7 +2,7 @@
 
 > Read this first. 10-minute orientation. Source of truth for *where things live*.
 > Keep it current: run `npm run map:check` after any pull/merge/new file (see "Keeping this fresh").
-> Last full audit: 2026-10-16 (5 s mobile sync, unified recording names, folder-driven import; username login added) @ `origin/main` (v1.7.4) merged with the performance pass (shared layout, query hooks, code splitting, day-wise call paging) (branch `Rumman/fixes`).
+> Last full audit: 2026-10-16 (5 s mobile sync, unified recording names, folder-driven import; username login added) @ `origin/main` (v1.8.0, Play release prep) merged with the performance pass (shared layout, query hooks, code splitting, day-wise call paging) (branch `Rumman/fixes`).
 
 ## 1. What it is
 A browser + Android softphone and call-ops console for ELT Corporate sales agents.
@@ -211,8 +211,10 @@ Removed 2026-10-14 (were dead): `CallingModal`, `WebCallPanel` (both), `AudioPla
 Env: `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `RECORDING_ROOT`, `CDR_FILE`, `CEL_FILE`, `POLL_SECONDS`. Server TZ fixed IST (+5:30).
 ### `android/` (Capacitor shell, appId `com.geniusmundi10.salesflow`)
 `MainActivity.java` (registers plugin) · `MobileCallSyncPlugin.java` (permissions, setup status, call log, recording folder via SAF) · `PhoneStateReceiver`, `RecordingAddedReceiver` (helper app broadcast `com.geniusmundi10.salesflow.RECORDING_ADDED`, send with `-p com.geniusmundi10.salesflow`), `SyncScheduler`, `CallSyncWorker`, `SyncStore`, `RecordingMatcher` (+ JVM unit test) = the background sync. Since 2026-10-16: sync runs ~5 s after a call ends (retries 10/20/40/90/180 s while a recording is missing); every recording >= 10 s in the folder is uploaded whatever the number (ELT/company-phone rule now only applies to log-only calls); files with no call-log row (WhatsApp helper) are imported on their own (`file:<hash>` id); stored name is `yyyyMMdd_HHmmss_<phone|whatsapp|other>_<in|out|unknown>_<number|unknown>.<ext>` (original in `telephony_cdr_records.raw_fields.original_filename`) · Gradle config. Web assets come from `dist/` via `npm run cap:sync`.
+### Releasing on Google Play
+`docs/play-store-release.md` (keystore, bundle build, Play Console steps, Permissions Declaration + Data safety answers) · `public/privacy.html` (privacy policy served at `/privacy.html`) · release signing reads git-ignored `android/keystore.properties`. `SetupGate` shows a prominent disclosure before any permission prompt (Play User Data policy).
 ### `supabase/migrations/` (newest schema changes; add new ones here)
-`20261009043000_durable_browser_ownership` · `20261009044000_prefer_web_ownership` · `20261009050500_resumable_transcription` · `20261009072000_elt_self_registration` · `20261009105000_routing_queue_and_website_number` · `20261009105100_website_number_landline_format` · `20261012090000_realtime_invalidation` · `20261012100000_call_change_feed` · `20261013100000_agent_company_phone`
+`20261009043000_durable_browser_ownership` · `20261009044000_prefer_web_ownership` · `20261009050500_resumable_transcription` · `20261009072000_elt_self_registration` · `20261009105000_routing_queue_and_website_number` · `20261009105100_website_number_landline_format` · `20261012090000_realtime_invalidation` · `20261012100000_call_change_feed` · `20261013100000_agent_company_phone` · `20261012120000_user_profiles_username`
 ### `docs/` — `zoho-crm-integration.md`, `call-analytics.md`, `call-scoring-rules.md`, `operations-health.md`, `mobile-recording-upload-reference.md`, and SQL: `callflow_zoho_integration`, `telephony-call-identity`, `telephony-call-scoring`, `telephony_call_analyses`, `mobile-recordings-bucket`.
 ### Root config
 `vercel.json` (SPA rewrite, function limits, 2 crons) · `vite.config.ts` (vendor chunk groups: react, query, supabase, sip) · `capacitor.config.ts` · `tsconfig.{app,node,api}.json` · `.oxlintrc.json` · `.env.example`. `README.md` is **outdated — ignore**.

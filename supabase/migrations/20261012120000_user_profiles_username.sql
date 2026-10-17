@@ -1,4 +1,4 @@
--- DRAFT (not applied). Username login: one profile per auth user (any role), short first-name usernames.
+-- Username login: one profile per auth user (any role), short first-name usernames.
 -- Rules: first name -> first + last initial -> first + 2, 3, ... ; case-insensitive unique; only admins rename (manual SQL for now).
 
 create table if not exists public.user_profiles (
@@ -53,15 +53,16 @@ declare
   v_user text;
 begin
   for r in
-    select u.id as uid, lower(u.email) as email, a.id as agent_id, a.full_name, coalesce(a.active, true) as active,
+    select u.id as uid, lower(u.email) as email, a.id as agent_id,
+           coalesce(a.full_name, nullif(trim(u.raw_user_meta_data->>'full_name'), '')) as full_name,
+           coalesce(a.active, true) and (u.banned_until is null or u.banned_until < now()) as active,
            (lower(u.email) = 'priya.nair@eltcorporate.com' or (a.id is null and split_part(lower(u.email), '@', 1) like '%.admin')) as is_admin
     from auth.users u
     left join public.sales_agents a on lower(trim(a.email)) = lower(u.email)
-    where u.email ilike '%@eltcorporate.com'
+    where u.email is not null  -- force-create: every existing user, not only matched agents/admins
       and not exists (select 1 from public.user_profiles p where p.auth_user_id = u.id)
-    order by (a.id is null), coalesce(a.created_at, u.created_at), u.created_at
+    order by (a.id is null and not (lower(u.email) = 'priya.nair@eltcorporate.com' or split_part(lower(u.email), '@', 1) like '%.admin')) , (a.id is null), coalesce(a.created_at, u.created_at), u.created_at, u.email
   loop
-    continue when not (r.is_admin or r.agent_id is not null);
     v_name := coalesce(r.full_name, replace(split_part(r.email, '@', 1), '.', ' '));
     v_toks := regexp_split_to_array(trim(v_name), '\s+');
     if r.agent_id is null and split_part(r.email, '@', 1) like '%.admin' then
@@ -102,6 +103,8 @@ begin
   values (new.id, public.pick_username(v_toks[1], case when array_length(v_toks, 1) > 1 then v_toks[array_length(v_toks, 1)] else '' end), 'sales_agent', a.id)
   on conflict do nothing;
   return new;
+exception when others then
+  return new;  -- never block a signup over a username; the backfill/admin can fix the profile later
 end $$;
 revoke all on function public.user_profiles_autocreate() from public, anon, authenticated;
 drop trigger if exists user_profiles_autocreate on auth.users;

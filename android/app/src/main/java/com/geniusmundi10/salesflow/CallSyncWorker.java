@@ -7,6 +7,7 @@ import android.content.ContentResolver;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
+import android.media.MediaMetadataRetriever;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.CallLog;
@@ -24,9 +25,11 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.locks.ReentrantLock;
 import org.json.JSONObject;
@@ -40,7 +43,8 @@ public class CallSyncWorker extends Worker {
     private static final ReentrantLock LOCK = new ReentrantLock();
     private static final long FIRST_RUN_LOOKBACK_MS = 3L * 24 * 60 * 60 * 1000;
     private static final long OVERLAP_MS = 20L * 60 * 1000;
-    private static final long SETTLE_MS = 60_000;            // a call this fresh may still be writing its log/recording
+    private static final long SETTLE_MS = 3_000;             // a call this fresh may still be writing its log
+    private static final long FILE_STABLE_MS = 3_000;        // a recording modified this recently may still be written
     private static final long GIVE_UP_WAIT_MS = 10L * 60 * 1000; // after this, import the call without a recording
     private static final long MAX_UPLOAD_BYTES = 40L * 1024 * 1024;
     private static final int MAX_CALLS_PER_RUN = 200;
@@ -105,7 +109,10 @@ public class CallSyncWorker extends Worker {
         Context context = getApplicationContext();
         // The call-log watch is single-use: queue the next one first, so even a crash below cannot end the watching.
         if (getTags().contains(SyncScheduler.TAG_WATCH)) SyncScheduler.rearmCallLogWatch(context);
-        if (!LOCK.tryLock()) return Result.success(); // another run is already syncing everything
+        if (!LOCK.tryLock()) { // another run is syncing; it may have read the call log before this call, so look again shortly
+            SyncScheduler.retryLater(context, 10);
+            return Result.success();
+        }
         try {
             return run(context);
         } catch (AuthException error) {
@@ -132,29 +139,32 @@ public class CallSyncWorker extends Worker {
         loadPolicy(context);
         Set<String> workNumbers = SyncStore.workNumbers(context);
         boolean syncAll = SyncStore.syncAll(context);
-        if (!syncAll && workNumbers.isEmpty()) {
-            // Fail closed: if we cannot tell which calls may be uploaded, nothing leaves the phone.
-            SyncStore.recordRun(context, "", "Could not load the sync rules yet; nothing was uploaded.");
-            return getRunAttemptCount() < 4 ? Result.retry() : Result.success();
-        }
+        // A call WITH a recording in the folder is always uploaded. Only a call with no recording (log entry only) needs
+        // the ELT-number / company-phone rule; if the rules could not be loaded, such calls stay on the phone (fail closed).
         long runStart = System.currentTimeMillis();
         long last = SyncStore.lastSyncMs(context);
         long since = last <= 0 ? runStart - FIRST_RUN_LOOKBACK_MS : Math.max(last - OVERLAP_MS, runStart - FIRST_RUN_LOOKBACK_MS);
 
         Set<String> done = SyncStore.doneIds(context);
+        List<Call> allCalls = readCallLog(context, since);
         List<Call> pending = new ArrayList<>();
-        for (Call call : readCallLog(context, since)) {
-            if (done.contains(call.id) || call.durationSeconds < MIN_CALL_SECONDS) continue;
-            // Not a company phone and not an ELT number: stays on the phone. Not marked done, so it is uploaded
-            // later if an admin turns "company phone" on for this agent.
-            if (syncAll || workNumbers.contains(RecordingMatcher.digits(call.number))) pending.add(call);
+        for (Call call : allCalls) {
+            if (!done.contains(call.id) && call.durationSeconds >= MIN_CALL_SECONDS) pending.add(call);
         }
 
         List<RecordingMatcher.RecordingFile> files = new ArrayList<>();
         String folder = SyncStore.folderUri(context);
-        if (folder != null && !pending.isEmpty()) files = listRecordings(context, Uri.parse(folder), since - 30L * 60 * 1000);
+        if (folder != null) files = listRecordings(context, Uri.parse(folder), since - 30L * 60 * 1000);
 
-        Set<String> usedFiles = new HashSet<>();
+        // Pair every answered call (also finished and short ones, so they keep their own file) with its recording.
+        Map<String, RecordingMatcher.RecordingFile> matched = new HashMap<>();
+        Set<String> claimedFiles = new HashSet<>();
+        for (Call call : allCalls) {
+            if (!call.hasConversation()) continue;
+            RecordingMatcher.RecordingFile file = RecordingMatcher.choose(call.startedMs, call.number, files, claimedFiles);
+            if (file != null) { matched.put(call.id, file); claimedFiles.add(file.uri); }
+        }
+
         Set<String> newlyDone = new HashSet<>();
         long earliestUnfinished = Long.MAX_VALUE;
         int uploaded = 0, saved = 0, skipped = 0, failed = 0, waiting = 0;
@@ -165,26 +175,64 @@ public class CallSyncWorker extends Worker {
             if (isStopped()) break;
             long age = runStart - call.endMs();
             if (age < SETTLE_MS) { waiting++; earliestUnfinished = Math.min(earliestUnfinished, call.startedMs); continue; }
-            if (call.hasConversation() && folder == null) {
-                // A recording is expected but no folder is chosen yet: wait instead of saving the call without audio.
-                waiting++; earliestUnfinished = Math.min(earliestUnfinished, call.startedMs); lastError = "Choose the phone's call-recording folder to sync recordings."; continue;
+            boolean allowedWithoutFile = syncAll || workNumbers.contains(RecordingMatcher.digits(call.number));
+            RecordingMatcher.RecordingFile file = matched.get(call.id);
+            if (file != null && runStart - file.modifiedMs < FILE_STABLE_MS) {
+                waiting++; earliestUnfinished = Math.min(earliestUnfinished, call.startedMs); continue; // recorder is still writing it
             }
-            RecordingMatcher.RecordingFile file = call.hasConversation() ? RecordingMatcher.choose(call.startedMs, call.number, files, usedFiles) : null;
-            if (call.hasConversation() && file == null && folder != null && age < GIVE_UP_WAIT_MS) {
-                waiting++; earliestUnfinished = Math.min(earliestUnfinished, call.startedMs); continue; // recorder may still be saving
+            if (file == null) {
+                // No recording: only calls on an ELT number / company phone are saved. The others stay on the phone and are
+                // not marked done, so they are uploaded later if an admin turns "company phone" on for this agent.
+                if (!allowedWithoutFile) continue;
+                if (call.hasConversation() && folder == null) {
+                    // A recording is expected but no folder is chosen yet: wait instead of saving the call without audio.
+                    waiting++; earliestUnfinished = Math.min(earliestUnfinished, call.startedMs); lastError = "Choose the phone's call-recording folder to sync recordings."; continue;
+                }
+                if (call.hasConversation() && age < GIVE_UP_WAIT_MS) {
+                    waiting++; earliestUnfinished = Math.min(earliestUnfinished, call.startedMs); continue; // recorder may still be saving
+                }
             }
             if (!notified) { showNotification(context); notified = true; }
             try {
                 if (file != null && file.size > MAX_UPLOAD_BYTES) file = null; // too large for the mobile limit: keep the call record only
+                if (file == null && !allowedWithoutFile) { newlyDone.add(call.id); continue; }
                 Outcome outcome = importCall(context, call, file);
                 newlyDone.add(call.id);
-                if (file != null) usedFiles.add(file.uri);
                 if (outcome == Outcome.UPLOADED) uploaded++; else if (outcome == Outcome.SKIPPED_PBX) skipped++; else saved++;
             } catch (AuthException auth) {
                 throw auth;
             } catch (Exception error) {
                 failed++;
                 earliestUnfinished = Math.min(earliestUnfinished, call.startedMs);
+                lastError = error.getMessage() == null ? "Upload failed" : error.getMessage();
+            }
+        }
+
+        // Recordings with no call-log row (WhatsApp calls dropped in by the helper app, etc.): each is its own call.
+        for (RecordingMatcher.RecordingFile file : files) {
+            if (isStopped()) break;
+            if (claimedFiles.contains(file.uri)) continue;
+            String key = fileKey(file);
+            long startedMs = RecordingMatcher.effectiveTimeMs(file);
+            if (done.contains(key) || startedMs < since) continue;
+            // The native recorder's file always has a call-log row; give that row time to appear before treating the file as standalone.
+            if ("phone".equals(RecordingMatcher.source(file.name)) && runStart - startedMs < GIVE_UP_WAIT_MS) { waiting++; earliestUnfinished = Math.min(earliestUnfinished, startedMs); continue; }
+            if (runStart - file.modifiedMs < FILE_STABLE_MS) { waiting++; earliestUnfinished = Math.min(earliestUnfinished, startedMs); continue; }
+            long seconds = audioSeconds(context, file);
+            if (seconds < MIN_CALL_SECONDS || file.size > MAX_UPLOAD_BYTES) { newlyDone.add(key); continue; }
+            Call call = new Call();
+            call.id = key; call.number = RecordingMatcher.numberFromName(file.name); call.name = null;
+            call.startedMs = startedMs; call.durationSeconds = seconds; call.direction = "unknown"; call.type = "answered";
+            if (!notified) { showNotification(context); notified = true; }
+            try {
+                Outcome outcome = importCall(context, call, file);
+                newlyDone.add(key);
+                if (outcome == Outcome.UPLOADED) uploaded++; else if (outcome == Outcome.SKIPPED_PBX) skipped++; else saved++;
+            } catch (AuthException auth) {
+                throw auth;
+            } catch (Exception error) {
+                failed++;
+                earliestUnfinished = Math.min(earliestUnfinished, startedMs);
                 lastError = error.getMessage() == null ? "Upload failed" : error.getMessage();
             }
         }
@@ -198,7 +246,7 @@ public class CallSyncWorker extends Worker {
                 waiting > 0 ? ", " + waiting + " waiting for the recording" : "",
                 failed > 0 ? ", " + failed + " will retry" : ""),
             lastError);
-        if (waiting > 0) SyncScheduler.retryLater(context, 180);
+        if (waiting > 0) SyncScheduler.retryLater(context, SyncStore.nextRetrySeconds(context)); else SyncStore.resetRetry(context);
         return failed > 0 && getRunAttemptCount() < 4 ? Result.retry() : Result.success();
     }
 
@@ -244,6 +292,26 @@ public class CallSyncWorker extends Worker {
         }
     }
 
+    /** Stable id of a recording file that has no call-log row (same file = same id, so it is never uploaded twice). */
+    private static String fileKey(RecordingMatcher.RecordingFile file) {
+        return "file:" + Integer.toHexString((file.name + "|" + file.size).hashCode()) + "-" + file.size;
+    }
+
+    /** Length of an audio file in seconds. If Android cannot read it, ~3 KB/s (Opus/AMR speech) is assumed. */
+    private long audioSeconds(Context context, RecordingMatcher.RecordingFile file) {
+        MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+        try {
+            retriever.setDataSource(context, Uri.parse(file.uri));
+            String duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
+            if (duration != null) return Long.parseLong(duration) / 1000;
+        } catch (Exception ignored) {
+            // fall through to the size estimate
+        } finally {
+            try { retriever.release(); } catch (Exception ignored) { /* nothing to release */ }
+        }
+        return file.size / 3000;
+    }
+
     private static boolean isAudio(String name) {
         if (name == null) return false;
         int dot = name.lastIndexOf('.');
@@ -268,7 +336,10 @@ public class CallSyncWorker extends Worker {
             .put("call_type", call.type);
         JSONObject meta = null;
         if (file != null) {
-            meta = new JSONObject().put("filename", file.name).put("content_type", file.type).put("size_bytes", file.size);
+            meta = new JSONObject()
+                .put("filename", RecordingMatcher.canonicalName(call.startedMs, file.name, call.direction, call.number))
+                .put("original_name", file.name)
+                .put("content_type", file.type).put("size_bytes", file.size);
             body.put("recording", meta);
         }
         JSONObject prepared = postJson(base + "/api/mobile/import", token, body);

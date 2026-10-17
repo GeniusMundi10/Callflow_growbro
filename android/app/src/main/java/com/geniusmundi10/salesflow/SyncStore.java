@@ -138,6 +138,19 @@ final class SyncStore {
         prefs(context).edit().putString("done_ids", array.toString()).apply();
     }
 
+    private static final int[] RETRY_LADDER_SECONDS = { 10, 20, 40, 90, 180 };
+
+    /** Next wait while a recording is still missing: 10, 20, 40, 90, then 180 s. Reset once nothing is waiting. */
+    static int nextRetrySeconds(Context context) {
+        int step = prefs(context).getInt("retry_step", 0);
+        prefs(context).edit().putInt("retry_step", step + 1).apply();
+        return RETRY_LADDER_SECONDS[Math.min(step, RETRY_LADDER_SECONDS.length - 1)];
+    }
+
+    static void resetRetry(Context context) {
+        prefs(context).edit().putInt("retry_step", 0).apply();
+    }
+
     static void recordRun(Context context, String summary, String error) {
         prefs(context).edit()
             .putLong("last_run_ms", System.currentTimeMillis())

@@ -101,13 +101,29 @@ function avatarColorFor(name: string) {
   return AVATAR_COLORS[hash % AVATAR_COLORS.length];
 }
 
-async function resolveCallingFlowUser(authUser: SupabaseUser): Promise<User> {
+type ProfileRow = { role: "admin" | "sales_agent"; active: boolean };
+
+/** The signed-in person's own user_profiles row (RLS: own row only). null = no profile or not reachable. */
+async function fetchOwnProfile(authUser: SupabaseUser, accessToken: string): Promise<ProfileRow | null> {
+  try {
+    const response = await fetch(`${SUPABASE_URL}/rest/v1/user_profiles?select=role,active&auth_user_id=eq.${encodeURIComponent(authUser.id)}`, { headers: authHeaders(accessToken) });
+    if (!response.ok) return null;
+    const rows = await response.json() as ProfileRow[];
+    return rows[0] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveCallingFlowUser(authUser: SupabaseUser, accessToken: string): Promise<User> {
   const email = authUser.email?.trim().toLowerCase();
   if (!email) throw new Error("This account has no email address.");
-  if (email === ADMIN_EMAIL) {
+  const profile = await fetchOwnProfile(authUser, accessToken);
+  if (profile && !profile.active) throw new Error("This CallingFlow account is inactive. Contact the administrator.");
+  if (email === ADMIN_EMAIL || profile?.role === "admin") {
     return {
       id: "u-admin",
-      name: "Priya Nair",
+      name: authUser.user_metadata?.full_name || "Priya Nair",
       email,
       role: "admin",
       status: "active",
@@ -137,12 +153,28 @@ async function resolveCallingFlowUser(authUser: SupabaseUser): Promise<User> {
   };
 }
 
-export async function signInWithPassword(email: string, password: string) {
+/** "name@x.com" passes through; a username is looked up (anon RPC). Unknown username -> null. */
+export async function resolveLoginIdentifier(identifier: string): Promise<string | null> {
+  const value = identifier.trim();
+  if (value.includes("@")) return value.toLowerCase();
+  let response: Response;
+  try {
+    response = await fetch(`${SUPABASE_URL}/rest/v1/rpc/resolve_login_email`, { method: "POST", headers: authHeaders(), body: JSON.stringify({ p_identifier: value }) });
+  } catch (cause) {
+    throw Object.assign(new Error("Authentication service is temporarily unreachable."), { transient: true, cause });
+  }
+  if (!response.ok) throw Object.assign(new Error("Unable to complete authentication."), { status: response.status, transient: isTransientStatus(response.status) });
+  return (await response.json() as string | null) || null;
+}
+
+export async function signInWithPassword(identifier: string, password: string) {
+  const email = await resolveLoginIdentifier(identifier);
+  if (!email) throw Object.assign(new Error("Invalid login credentials"), { status: 400 });
   const session = await authRequest<SupabaseSession>("/token?grant_type=password", {
     method: "POST",
-    body: JSON.stringify({ email: email.trim().toLowerCase(), password }),
+    body: JSON.stringify({ email, password }),
   });
-  const user = await resolveCallingFlowUser(session.user);
+  const user = await resolveCallingFlowUser(session.user, session.access_token);
   saveUser(user);
   return { session: saveSession(session), user };
 }
@@ -161,7 +193,7 @@ function refreshSession(stored: StoredSession): Promise<SessionResult> {
       });
       // Save the NEW tokens before anything else can fail: the old refresh token is already used up.
       const saved = saveSession(session);
-      const user = await resolveCallingFlowUser(session.user);
+      const user = await resolveCallingFlowUser(session.user, session.access_token);
       saveUser(user);
       return { session: saved, user };
     })().finally(() => { refreshInFlight = null; });
@@ -204,7 +236,7 @@ async function restoreOnce(): Promise<SessionResult | null> {
     const now = Math.floor(Date.now() / 1000);
     if (stored.expires_at <= now + 30) return await refreshSession(stored);
     const authUser = await authRequest<SupabaseUser>("/user", {}, stored.access_token);
-    const user = await resolveCallingFlowUser(authUser);
+    const user = await resolveCallingFlowUser(authUser, stored.access_token);
     saveUser(user);
     return { session: stored, user };
   } catch (error) {

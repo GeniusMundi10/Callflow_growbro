@@ -16,7 +16,9 @@ final class SyncScheduler {
     private static final String OLD_PERIODIC = "salesflow-sync-periodic"; // removed: there is no timer any more
     static final String TAG_WATCH = "calllog-watch";
     /** Give the recorder app and the call log time to finish writing, and the PBX time to record its own copy. */
-    static final long AFTER_CALL_DELAY_SECONDS = 90;
+    static final long AFTER_CALL_DELAY_SECONDS = 5;
+    private static final String RETRY = "salesflow-sync-retry";
+    private static final String AFTER_FILE = "salesflow-sync-file";
 
     private SyncScheduler() {}
 
@@ -29,13 +31,21 @@ final class SyncScheduler {
         schedule(context, AFTER_CALL, AFTER_CALL_DELAY_SECONDS, ExistingWorkPolicy.REPLACE);
     }
 
-    /** Retry soon (a call's recording had not appeared yet). */
+    /**
+     * Retry soon (a recording had not appeared yet). Own work name + APPEND_OR_REPLACE: it is called from inside a
+     * running sync, where KEEP would drop it and REPLACE would cancel the running sync itself.
+     */
     static void retryLater(Context context, long delaySeconds) {
-        schedule(context, AFTER_CALL, delaySeconds, ExistingWorkPolicy.KEEP);
+        schedule(context, RETRY, delaySeconds, ExistingWorkPolicy.APPEND_OR_REPLACE);
     }
 
     static void now(Context context) {
-        schedule(context, NOW, 0, ExistingWorkPolicy.KEEP);
+        schedule(context, NOW, 0, ExistingWorkPolicy.APPEND_OR_REPLACE);
+    }
+
+    /** The helper app dropped a recording into the folder: sync it once the file has settled. */
+    static void afterFile(Context context) {
+        schedule(context, AFTER_FILE, 3, ExistingWorkPolicy.APPEND_OR_REPLACE);
     }
 
     private static void schedule(Context context, String name, long delaySeconds, ExistingWorkPolicy policy) {

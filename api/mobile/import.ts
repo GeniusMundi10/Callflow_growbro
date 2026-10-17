@@ -80,7 +80,9 @@ export default async function handler(req: any, res: any) {
     if (Math.round(Number(body.duration_seconds) || 0) < MIN_CALL_SECONDS) {
       return res.status(200).json({ ok: true, recording: "ignored_short" });
     }
-    if (!mayStoreCall(agent, body.remote_number, await workNumberTails())) {
+    // A call that comes with a recording from the recording folder is always stored; only log-only calls need an ELT number / company phone.
+    const hasRecording = Boolean(body.recording && typeof body.recording === "object");
+    if (!hasRecording && !mayStoreCall(agent, body.remote_number, await workNumberTails())) {
       return res.status(200).json({ ok: true, recording: "ignored_not_work" });
     }
     const startedAt = isoFromMillis(body.started_at_ms);
@@ -131,7 +133,7 @@ export default async function handler(req: any, res: any) {
       outbound_did: null,
       destination: calledNumber,
       recording_file: existing?.filename ?? null,
-      raw_fields: { source: "android", external_id: externalId, call_type: body.call_type ?? null },
+      raw_fields: { source: "android", external_id: externalId, call_type: body.call_type ?? null, original_filename: typeof body.recording?.original_name === "string" ? body.recording.original_name.slice(0, 200) : null },
     };
     await supabaseJson("/rest/v1/telephony_cdr_records?on_conflict=record_key", {
       method: "POST",

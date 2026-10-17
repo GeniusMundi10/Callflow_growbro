@@ -117,6 +117,10 @@ single-tab ownership via localStorage lock `callingflow-webrtc-lock:<agent>` (15
 `gpt-4o-transcribe` or Wispr Flow; resumable chunks) → romanize Indic text → GPT analysis (sales fields, lead score, efficacy
 metrics from `docs/call-scoring-rules.md`) → `telephony_call_analyses`. Pure scoring logic is in `callAnalytics.ts` (tested).
 
+**Signup username picker.** Signup form order: email -> full name -> username -> mobile -> team -> password. Anon RPCs `username_suggestions(name,email)` and `username_available(username)` (migration `20261017130000_signup_username_picker`; `auth.ts` `usernameSuggestions`/`usernameAvailable`) prefill/validate live; the submit button stays disabled until the username is available and all fields validate. `/api/auth/register` re-checks availability (409 if taken) and sends `username` in auth metadata; `user_profiles_autocreate` uses it, falling back to `pick_username` on a race. Deploy the migration BEFORE the API/UI (the endpoint fails closed if the RPC is missing).
+
+**HR / Ops teams (MoM).** Signup has a Team select (sales/hr/ops) -> auth metadata `team` -> `sales_agents.team` (trigger, migration `20261017120000_hr_ops_minutes`). Login role stays `sales_agent` (same desk); `User.team` carries the team. In `processRecording`, after transcription, `agentTeam(recording.agent_name)` routes hr/ops calls to `api/analytics/_lib/minutes.ts` (`analyzeMinutes`/`normalizeMinutes`) -> `telephony_call_minutes`; the analysis row is completed with `analyzed_by = "CallingFlow MoM"` and `metric_evaluations = []` (non-null so the scoring-backfill sweep skips it). Call logs show `MinutesPanel` instead of the sales insights. Lookup failure falls back to the sales analysis. Not yet: Zoho sync is not gated by team, admin UI to change a team (SQL), cross-call next-steps page.
+
 **Zoho sync.** `callflow_zoho_*` tables (+RPC `callflow_zoho_claim_due`) → cron `sync-pending` → `syncWorker.processCall` builds a
 call via `callBuilder` → matches Lead/Contact/Account/Deal by phone (`zohoClient.findRecordByPhone`) → creates/updates Zoho Call
 with signed recording link. Reverse: Zoho "Call via CallFlow" link → `captureZohoDialFromUrl` (survives login) → `ZohoDialBanner`
@@ -173,6 +177,7 @@ Schema is partly in `supabase/migrations/` (newest, applied via CLI/MCP) and par
 | `telephony_cdr_records`, `telephony_call_identities` | call logs (ops writes, UI reads) |
 | `call_recordings` (+ storage bucket `call-recordings`) | recordings, analytics input, signed URLs |
 | `telephony_call_analyses` | AI analysis output |
+| `telephony_call_minutes` | Minutes of Meeting (summary, attendees, decisions, action items, next steps) for HR/Ops calls; RLS = owning agent + admin via `can_read_call_minutes()` |
 | `telephony_clients` | Clients/contacts naming |
 | `callflow_zoho_{calls,settings,users,user_map,sync_log,dial_intents,oauth_cache}` | Zoho sync |
 | RPCs | `save_telephony_route_priority_targets`, `apply_routing_request`, `callflow_zoho_{request_resync,set_notes,link_record,upsert_user_map,update_settings,backfill,claim_due}` |
@@ -199,7 +204,7 @@ Front-end uses only the **publishable key** (hardcoded fallback in `lib/auth.ts`
 | `lib/liveData.ts`, `realtime.ts` | **Live data layer (no polling)**: react-query cache for static lookups (routes/history/clients/agents, 5 min, persisted in localStorage), topic bus + `useLiveReload(reload, topics)`, last-known call-list snapshot (`peekCalls`/`rememberCalls`). `realtime.ts` = one supabase-js websocket (anon key; supabase-js is imported dynamically so it is not in the entry bundle) whose `postgres_changes` events only invalidate cache + emit topics (1.2 s coalesced); also reloads on app resume / reconnect (`@capacitor/app`, `@capacitor/network`, visibilitychange). Writes through `supabaseFetch` invalidate the touched table's cache. Realtime tables: `call_change_feed` (slim, trigger-fed from CDR), `call_recordings`, `telephony_call_analyses`, `telephony_routes`, `routing_change_requests`, `agent_call_preferences`, `callflow_zoho_calls` (migrations `20261012090000`, `20261012100000`). **Never publish `telephony_cdr_records`**: `ops/telephony_event_sync.py` re-upserted every row every 10 s (~4.8M no-op UPDATEs); the worker now skips unchanged rows, the feed trigger only fires on real changes |
 | `lib/callProgress.ts`, `routing.ts`, `contacts.ts`, `registration.ts`, `registerAccount.ts`, `appearance.ts`, `apiUrl.ts` | small pure helpers (most have `*.test.ts`); `apiUrl` prefixes API base for native app |
 | `data/mockData.ts` | `AVATAR_COLORS` for auth (rest is legacy seed data) |
-| `components/` | `DashboardLayout`, `PageFallback`, `Sidebar`, `Topbar`, `MobileNav`, `CorporateFooter`, `Logo`, `AppearanceToggle`, `Modal`, `ui.tsx` (shared primitives), `DashboardPhone` (dial pad), `ZohoCallPanel`, `ZohoDialBanner`, `MobileCallSyncPanel` |
+| `components/` | `MinutesPanel` (MoM view for HR/Ops calls), `DashboardLayout`, `PageFallback`, `Sidebar`, `Topbar`, `MobileNav`, `CorporateFooter`, `Logo`, `AppearanceToggle`, `Modal`, `ui.tsx` (shared primitives), `DashboardPhone` (dial pad), `ZohoCallPanel`, `ZohoDialBanner`, `MobileCallSyncPanel` |
 | `routes/ProtectedRoute.tsx` | role guard |
 | `index.css`, `tailwind.config.js` | theme tokens (CSS vars, light/dark), Tailwind 3 |
 
@@ -214,7 +219,7 @@ Env: `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `RECORDING_ROOT`, `CDR_FILE`, `CEL_F
 ### Releasing on Google Play
 `docs/play-store-release.md` (keystore, bundle build, Play Console steps, Permissions Declaration + Data safety answers) · `public/privacy.html` (privacy policy served at `/privacy.html`) · release signing reads git-ignored `android/keystore.properties`. `SetupGate` shows a prominent disclosure before any permission prompt (Play User Data policy).
 ### `supabase/migrations/` (newest schema changes; add new ones here)
-`20261009043000_durable_browser_ownership` · `20261009044000_prefer_web_ownership` · `20261009050500_resumable_transcription` · `20261009072000_elt_self_registration` · `20261009105000_routing_queue_and_website_number` · `20261009105100_website_number_landline_format` · `20261012090000_realtime_invalidation` · `20261012100000_call_change_feed` · `20261013100000_agent_company_phone` · `20261012120000_user_profiles_username`
+`20261009043000_durable_browser_ownership` · `20261009044000_prefer_web_ownership` · `20261009050500_resumable_transcription` · `20261009072000_elt_self_registration` · `20261009105000_routing_queue_and_website_number` · `20261009105100_website_number_landline_format` · `20261012090000_realtime_invalidation` · `20261012100000_call_change_feed` · `20261013100000_agent_company_phone` · `20261012120000_user_profiles_username` · `20261017120000_hr_ops_minutes` · `20261017130000_signup_username_picker`
 ### `docs/` — `zoho-crm-integration.md`, `call-analytics.md`, `call-scoring-rules.md`, `operations-health.md`, `mobile-recording-upload-reference.md`, and SQL: `callflow_zoho_integration`, `telephony-call-identity`, `telephony-call-scoring`, `telephony_call_analyses`, `mobile-recordings-bucket`.
 ### Root config
 `vercel.json` (SPA rewrite, function limits, 2 crons) · `vite.config.ts` (vendor chunk groups: react, query, supabase, sip) · `capacitor.config.ts` · `tsconfig.{app,node,api}.json` · `.oxlintrc.json` · `.env.example`. `README.md` is **outdated — ignore**.

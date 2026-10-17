@@ -193,6 +193,8 @@ export interface LiveAgent {
   active: boolean;
   /** Company-owned phone: the Android app uploads all of this agent's calls, not only ELT-number calls. */
   sync_all_calls?: boolean;
+  /** Which analysis the pipeline runs: sales = lead/efficacy, hr/ops = Minutes of Meeting. */
+  team?: "sales" | "hr" | "ops";
   created_at: string;
   updated_at: string;
 }
@@ -878,6 +880,23 @@ export interface AnalysisDetail { transcript: string | null; metric_evaluations:
 export async function fetchAnalysisDetail(recordingId: string): Promise<AnalysisDetail> {
   const rows = await supabaseFetch<AnalysisDetail[]>(`/rest/v1/telephony_call_analyses?recording_id=eq.${encodeURIComponent(recordingId)}&select=transcript,metric_evaluations&limit=1`);
   return rows[0] ?? { transcript: null, metric_evaluations: null };
+}
+
+/** Minutes of Meeting for an HR/Ops call (RLS: the owning agent and admins only). */
+export interface CallMinutes {
+  summary: string | null;
+  meeting_title: string | null;
+  attendees: { name: string; role: string | null }[];
+  topics: string[];
+  decisions: string[];
+  action_items: { task: string; owner: string | null; due_date: string | null; status: "open" | "done" }[];
+  next_follow_up_date: string | null;
+  next_steps: string | null;
+}
+
+export async function fetchCallMinutes(recordingId: string): Promise<CallMinutes | null> {
+  const rows = await supabaseFetch<CallMinutes[]>(`/rest/v1/telephony_call_minutes?recording_id=eq.${encodeURIComponent(recordingId)}&select=summary,meeting_title,attendees,topics,decisions,action_items,next_follow_up_date,next_steps&limit=1`);
+  return rows[0] ?? null;
 }
 
 export async function fetchCallAnalyses(recordingIds: string[]) {

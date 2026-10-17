@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 import { ZohoCallPanel, ZohoStatusBadge } from "../../components/ZohoCallPanel";
+import { MinutesPanel } from "../../components/MinutesPanel";
 import { type ZohoCallSync } from "../../lib/zohoSync";
 import { useAuth } from "../../context/AuthContext";
 import {
@@ -252,7 +253,7 @@ function CallCard({ call, expanded, analysisExpanded, audioUrl, audioLoading, on
       </div>
     </div>
     {expanded && audioUrl && <div className="border-t border-brand/10 bg-cobalt/[0.025] px-4 pb-5 pt-4 sm:px-5"><div className="rounded-2xl border border-brand/15 bg-panel p-4"><div className="mb-3 flex items-center gap-3"><span className="rounded-xl bg-cobalt/10 p-2 text-brand"><Headphones size={16} /></span><div><p className="text-sm font-semibold text-primary">Call recording</p><p className="text-xs text-muted">{number} · {formatDuration(call.billable_seconds)} talk time</p></div></div><audio className="h-10 w-full" controls autoPlay preload="metadata" src={audioUrl} /></div></div>}
-    {analysisExpanded && call.analysis && <AnalysisPanel analysis={call.analysis} />}
+    {analysisExpanded && call.analysis && (call.analysis.analyzed_by === "CallingFlow MoM" && call.recording?.id ? <MinutesPanel recordingId={call.recording.id} /> : <AnalysisPanel analysis={call.analysis} />)}
     {zohoExpanded && zoho && <div className="border-t border-warning/20 bg-warning-soft/30 px-4 pb-5 pt-4 sm:px-5"><ZohoCallPanel sync={zoho} onChanged={onZohoChanged} /></div>}
   </div>;
 }

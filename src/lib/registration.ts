@@ -1,4 +1,7 @@
-export type RegistrationInput = { full_name: string; email: string; mobile: string; password: string };
+export const TEAMS = ["sales", "hr", "ops"] as const;
+export type Team = (typeof TEAMS)[number];
+export type RegistrationInput = { full_name: string; email: string; mobile: string; password: string; team: Team; username: string };
+export const USERNAME_PATTERN = /^[a-z][a-z0-9._-]{1,29}$/;
 
 export function validateRegistration(value: unknown): RegistrationInput {
   const input = value && typeof value === "object" ? value as Record<string, unknown> : {};
@@ -11,5 +14,8 @@ export function validateRegistration(value: unknown): RegistrationInput {
   if (full_name.length < 2 || full_name.length > 100 || /[\u0000-\u001f\u007f]/.test(full_name)) throw new Error("Enter your full name (2–100 characters).");
   if (!/^[6-9]\d{9}$/.test(mobile)) throw new Error("Enter a valid 10-digit Indian mobile number.");
   if (password.length < 8 || password.length > 128) throw new Error("Choose a password with 8–128 characters.");
-  return { full_name, email, mobile, password };
+  const team = TEAMS.find((candidate) => candidate === input.team) ?? "sales";
+  const username = typeof input.username === "string" ? input.username.trim().toLowerCase() : "";
+  if (!USERNAME_PATTERN.test(username)) throw new Error("Choose a username of 2–30 characters: start with a letter, then letters, numbers, dots, dashes or underscores.");
+  return { full_name, email, mobile, password, team, username };
 }

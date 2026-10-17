@@ -27,10 +27,14 @@ export default async function handler(req: any, res: any) {
     if (checks.some((response) => !response.ok)) throw new Error("profile-check");
     const rows = await Promise.all(checks.map((response) => response.json()));
     if (rows.some((value) => Array.isArray(value) && value.length)) return res.status(409).json({ error: "An account or agent profile already exists with this email or name. Sign in or contact your administrator." });
+    // The picker already checked, but the name could have been taken since (or the call bypassed the form).
+    const free = await fetch(`${url}/rest/v1/rpc/username_available`, { method: "POST", headers: { apikey: publicKey, "Content-Type": "application/json" }, body: JSON.stringify({ p_username: input.username }) });
+    if (!free.ok) throw new Error("username-check");
+    if ((await free.json()) !== true) return res.status(409).json({ error: "That username is not available. Please pick another one." });
     // Public Auth signup keeps Supabase's email verification and built-in anti-abuse limits in place.
     const response = await fetch(`${url}/auth/v1/signup?redirect_to=${encodeURIComponent("https://callflow.eltcorporate.com/login?registered=1")}`, {
       method: "POST", headers: { apikey: publicKey, "Content-Type": "application/json" },
-      body: JSON.stringify({ email: input.email, password: input.password, data: { full_name: input.full_name, mobile: input.mobile, callingflow_registration: "v1" } }),
+      body: JSON.stringify({ email: input.email, password: input.password, data: { full_name: input.full_name, mobile: input.mobile, team: input.team, username: input.username, callingflow_registration: "v1" } }),
     });
     if (!response.ok) {
       if (response.status === 429) return res.status(429).json({ error: "Too many registration attempts. Please wait a few minutes and try again." });

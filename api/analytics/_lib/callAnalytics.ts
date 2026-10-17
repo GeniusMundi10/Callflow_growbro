@@ -1,3 +1,5 @@
+import { analyzeMinutes, type Minutes } from "./minutes.js";
+
 const DEFAULT_BUCKET = "call-recordings";
 const ANALYSIS_TABLE = "telephony_call_analyses";
 
@@ -580,6 +582,25 @@ const ANALYSIS_SCHEMA = {
   },
 };
 
+/** Which pipeline an agent's calls use. Any lookup problem (e.g. migration not applied yet) falls back to the sales analysis. */
+async function agentTeam(agentName: unknown): Promise<string> {
+  if (typeof agentName !== "string" || !agentName.trim()) return "sales";
+  try {
+    const response = await supabaseRequest(`/rest/v1/sales_agents?select=team&full_name=eq.${encodeURIComponent(agentName)}&limit=1`, { headers: { Accept: "application/json" } });
+    const team = ((await response.json()) as AnyRecord[])[0]?.team;
+    return team === "hr" || team === "ops" ? team : "sales";
+  } catch { return "sales"; }
+}
+
+async function upsertMinutes(recordingId: string, minutes: Minutes) {
+  const { serviceKey } = config();
+  await supabaseRequest(`/rest/v1/telephony_call_minutes?on_conflict=recording_id`, {
+    method: "POST",
+    headers: { ...supabaseHeaders(serviceKey, true), Prefer: "resolution=merge-duplicates" },
+    body: JSON.stringify({ recording_id: recordingId, ...minutes, updated_at: new Date().toISOString() }),
+  });
+}
+
 async function analyzeTranscript(recording: AnyRecord, transcript: string): Promise<CallAnalysis> {
   const { openAiKey } = config();
   if (!openAiKey) throw new Error("OPENAI_API_KEY is required for structured sales-field extraction");
@@ -625,6 +646,12 @@ export async function processRecording(recordingId: string) {
     const tx = reuseTranscript ? { text: existing.transcript as string, language: existing.transcript_language || "en", duration: null } : await transcribe(recording, existing?.transcription_checkpoint);
     if ("checkpoint" in tx && tx.checkpoint) return await upsertAnalysis({ recording_id: recordingId, transcription_checkpoint: tx.checkpoint, transcript_status: "pending", analysis_status: "pending", analysis_error: null, locked_at: null, next_attempt_at: null, consecutive_failures: 0 });
     if (!reuseTranscript) await upsertAnalysis({ recording_id: recordingId, transcript: tx.text, transcript_language: tx.language, transcript_status: "completed", analysis_status: "processing" });
+    if (await agentTeam(recording.agent_name) !== "sales") {
+      const minutes = await analyzeMinutes(recording, tx.text, config().openAiKey);
+      await upsertMinutes(recordingId, minutes);
+      // metric_evaluations = [] (not null) so the scoring-backfill sweep never re-queues a MoM call.
+      return await upsertAnalysis({ recording_id: recordingId, transcript: tx.text, transcript_language: tx.language, transcript_status: "completed", analysis_status: "completed", analysis_error: null, summary: minutes.summary, next_action_required: minutes.next_steps, next_follow_up_date: minutes.next_follow_up_date, metric_evaluations: [], analyzed_by: "CallingFlow MoM", analyzed_at: new Date().toISOString(), next_attempt_at: null, locked_at: null, consecutive_failures: 0, transcription_checkpoint: null });
+    }
     const analysis = await analyzeTranscript(recording, tx.text);
     const lead = computeLeadScore(analysis.buyingUrgency, analysis.potentialRevenueBand);
     const efficacy = computeEfficacy(analysis.metricEvaluations);

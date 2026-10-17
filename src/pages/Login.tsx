@@ -1,10 +1,12 @@
-import { useState, type FormEvent } from "react";
-import { ArrowRight, Eye, EyeOff, KeyRound, Loader2, Mail, UserRound, Phone, CheckCircle2 } from "lucide-react";
+import { useEffect, useState, type FormEvent } from "react";
+import { ArrowRight, AtSign, Eye, EyeOff, KeyRound, Loader2, Mail, UserRound, Phone, CheckCircle2 } from "lucide-react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import eltLogo from "../assets/elt-corporate-logo.png";
 import { useAuth } from "../context/AuthContext";
 import { AppearanceToggle } from "../components/AppearanceToggle";
 import { registerAccount } from "../lib/registerAccount";
+import { USERNAME_PATTERN, validateRegistration, type Team } from "../lib/registration";
+import { usernameAvailable, usernameSuggestions } from "../lib/auth";
 import { CorporateFooter } from "../components/CorporateFooter";
 
 export function Login() {
@@ -15,6 +17,11 @@ export function Login() {
   const [creating, setCreating] = useState(searchParams.get("mode") === "signup");
   const [fullName, setFullName] = useState("");
   const [mobile, setMobile] = useState("");
+  const [team, setTeam] = useState<Team>("sales");
+  const [username, setUsername] = useState("");
+  const [usernameTouched, setUsernameTouched] = useState(false);
+  const [suggestions, setSuggestions] = useState<string[]>([]);
+  const [usernameResult, setUsernameResult] = useState<{ name: string; ok: boolean | null } | null>(null);
   const [confirmation, setConfirmation] = useState("");
   const [registered, setRegistered] = useState(false);
   const [email, setEmail] = useState("");
@@ -23,6 +30,34 @@ export function Login() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showAccessHelp, setShowAccessHelp] = useState(false);
+
+  // Suggest free usernames from the email (and the name once typed); pre-fill the first until the user types their own.
+  useEffect(() => {
+    if (!creating || !/^[a-z0-9]+(?:[._+-][a-z0-9]+)*@eltcorporate\.com$/i.test(email.trim())) return;
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      usernameSuggestions(fullName, email.trim()).then((names) => {
+        if (cancelled) return;
+        setSuggestions(names);
+        if (!usernameTouched && names[0]) setUsername(names[0]);
+      }).catch(() => undefined);
+    }, 500);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [creating, email, fullName, usernameTouched]);
+
+  // Live availability check for whatever is in the username box.
+  useEffect(() => {
+    if (!creating || !USERNAME_PATTERN.test(username)) return;
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      usernameAvailable(username).then((ok) => { if (!cancelled) setUsernameResult({ name: username, ok }); }).catch(() => { if (!cancelled) setUsernameResult({ name: username, ok: null }); });
+    }, 400);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [creating, username]);
+
+  const usernameStatus = !username ? "empty" : !USERNAME_PATTERN.test(username) ? "invalid" : usernameResult?.name !== username ? "checking" : usernameResult.ok === null ? "error" : usernameResult.ok ? "available" : "taken";
+  const usernameMessage = { empty: "Enter your work email to get suggestions, or type your own.", invalid: "2–30 characters: start with a letter, then letters, numbers, . - or _.", checking: "Checking availability…", error: "Couldn't check right now. Try again in a moment.", available: "Username is available.", taken: "Username is taken. Pick another one." }[usernameStatus];
+  const registrationReady = usernameStatus === "available" && password === confirmation && (() => { try { validateRegistration({ full_name: fullName, email, mobile, password, team, username }); return true; } catch { return false; } })();
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -35,7 +70,7 @@ export function Login() {
     try {
       if (creating) {
         if (password !== confirmation) throw new Error("Passwords do not match.");
-        await registerAccount({ full_name: fullName, email, mobile, password });
+        await registerAccount({ full_name: fullName, email, mobile, password, team, username });
         setRegistered(true);
         setPassword(""); setConfirmation("");
         return;
@@ -73,12 +108,8 @@ export function Login() {
               <h2 className="mt-3 text-3xl font-semibold tracking-tight text-primary">{creating ? "Create your account" : "Welcome back"}</h2>
               <p className="mt-2 text-sm leading-6 text-secondary">{creating ? "Join with your ELT Corporate work email. New accounts are sales agents." : "Sign in to continue to your workspace."}</p>
 
-              {registered && <div role="status" className="mt-5 rounded-xl border border-success/20 bg-success-soft p-4 text-sm leading-6 text-success"><CheckCircle2 size={18} className="mb-2" /><strong>Verify your work email</strong><p>Check your ELT inbox for the confirmation link. Your name, email, and mobile number are saved in your sales-agent profile. Verify your email, then sign in.</p><button type="button" onClick={() => { setCreating(false); setRegistered(false); }} className="mt-3 font-semibold underline">Back to sign in</button></div>}
+              {registered && <div role="status" className="mt-5 rounded-xl border border-success/20 bg-success-soft p-4 text-sm leading-6 text-success"><CheckCircle2 size={18} className="mb-2" /><strong>Verify your work email</strong><p>Check your ELT inbox for the confirmation link. Your name, email, and mobile number are saved in your sales-agent profile. Verify your email, then sign in with your email or your username <strong>{username}</strong>.</p><button type="button" onClick={() => { setCreating(false); setRegistered(false); }} className="mt-3 font-semibold underline">Back to sign in</button></div>}
               {!registered && <form onSubmit={(event) => void handleSubmit(event)} className="mt-6 space-y-4">
-                {creating && <>
-                  <label className="block text-sm font-medium text-secondary">Full name<span className="relative mt-1.5 block"><UserRound size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" /><input required autoComplete="name" maxLength={100} value={fullName} onChange={(event) => setFullName(event.target.value)} placeholder="Your full name" className="w-full rounded-xl border border-line bg-subtle/60 py-3 pl-10 pr-3 text-sm text-primary outline-none focus:border-brand" /></span></label>
-                  <label className="block text-sm font-medium text-secondary">Mobile number<span className="relative mt-1.5 block"><Phone size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" /><input required type="tel" autoComplete="tel" maxLength={20} value={mobile} onChange={(event) => setMobile(event.target.value)} placeholder="10-digit mobile number" className="w-full rounded-xl border border-line bg-subtle/60 py-3 pl-10 pr-3 text-sm text-primary outline-none focus:border-brand" /></span></label>
-                </>}
                 <label className="block text-sm font-medium text-secondary">
                   {creating ? "Email address" : "Email or username"}
                   <span className="relative mt-1.5 block">
@@ -87,6 +118,16 @@ export function Login() {
                   </span>
                 </label>
                 {creating && <p className="text-[11px] text-muted">Only @eltcorporate.com email addresses can register.</p>}
+                {creating && <>
+                  <label className="block text-sm font-medium text-secondary">Full name<span className="relative mt-1.5 block"><UserRound size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" /><input required autoComplete="name" maxLength={100} value={fullName} onChange={(event) => setFullName(event.target.value)} placeholder="Your full name" className="w-full rounded-xl border border-line bg-subtle/60 py-3 pl-10 pr-3 text-sm text-primary outline-none focus:border-brand" /></span></label>
+                  <div>
+                    <label className="block text-sm font-medium text-secondary">Username<span className="relative mt-1.5 block"><AtSign size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" /><input required autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" maxLength={30} value={username} onChange={(event) => { setUsername(event.target.value.toLowerCase().replace(/\s/g, "")); setUsernameTouched(true); }} placeholder="Pick a username" aria-describedby="username-status" className="w-full rounded-xl border border-line bg-subtle/60 py-3 pl-10 pr-3 text-sm text-primary outline-none focus:border-brand" /></span></label>
+                    <p id="username-status" role="status" className={`mt-1.5 text-[11px] ${usernameStatus === "available" ? "text-success" : usernameStatus === "checking" || usernameStatus === "empty" ? "text-muted" : "text-danger"}`}>{usernameMessage}</p>
+                    {suggestions.length > 0 && <div className="mt-1.5 flex flex-wrap items-center gap-1.5"><span className="text-[11px] text-muted">Suggestions:</span>{suggestions.map((name) => <button key={name} type="button" onClick={() => { setUsername(name); setUsernameTouched(true); }} className={`rounded-full border px-2.5 py-1 text-xs font-medium transition ${name === username ? "border-brand bg-cobalt/10 text-brand" : "border-line bg-panel text-secondary hover:bg-subtle"}`}>{name}</button>)}</div>}
+                  </div>
+                  <label className="block text-sm font-medium text-secondary">Mobile number<span className="relative mt-1.5 block"><Phone size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" /><input required type="tel" autoComplete="tel" maxLength={20} value={mobile} onChange={(event) => setMobile(event.target.value)} placeholder="10-digit mobile number" className="w-full rounded-xl border border-line bg-subtle/60 py-3 pl-10 pr-3 text-sm text-primary outline-none focus:border-brand" /></span></label>
+                  <label className="block text-sm font-medium text-secondary">Team<select value={team} onChange={(event) => setTeam(event.target.value as Team)} className="mt-1.5 w-full rounded-xl border border-line bg-subtle/60 px-3 py-3 text-sm text-primary outline-none focus:border-brand"><option value="sales">Sales</option><option value="hr">HR</option><option value="ops">Operations</option></select></label>
+                </>}
                 <label className="block text-sm font-medium text-secondary">
                   Password
                   <span className="relative mt-1.5 block">
@@ -97,7 +138,7 @@ export function Login() {
                 </label>
                 {creating && <label className="block text-sm font-medium text-secondary">Confirm password<input required type="password" autoComplete="new-password" value={confirmation} onChange={(event) => setConfirmation(event.target.value)} placeholder="Enter password again" className="mt-1.5 w-full rounded-xl border border-line bg-subtle/60 px-3 py-3 text-sm text-primary outline-none focus:border-brand" /><span className="mt-1.5 block text-[11px] text-muted">Use at least 8 characters. Admin assigns calling numbers after registration.</span></label>}
                 {error && <div role="alert" className="rounded-xl border border-danger/20 bg-danger-soft px-3.5 py-3 text-sm leading-5 text-danger">{error}</div>}
-                <button type="submit" disabled={submitting || restoring} className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-cobalt px-4 py-3.5 text-sm font-semibold text-white transition hover:bg-navy-800 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-60">
+                <button type="submit" disabled={submitting || restoring || (creating && !registrationReady)} className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-cobalt px-4 py-3.5 text-sm font-semibold text-white transition hover:bg-navy-800 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-60">
                   {submitting ? <Loader2 size={16} className="animate-spin" /> : <ArrowRight size={16} />}
                   {submitting ? (creating ? "Creating account…" : "Signing in…") : creating ? "Create account" : "Sign in"}
                 </button>

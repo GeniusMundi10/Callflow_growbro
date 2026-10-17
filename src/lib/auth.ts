@@ -147,6 +147,7 @@ async function resolveCallingFlowUser(authUser: SupabaseUser, accessToken: strin
     name,
     email,
     role: "sales_agent",
+    team: agent.team ?? "sales",
     status: "active",
     presence: "available",
     avatarColor: avatarColorFor(name),
@@ -166,6 +167,16 @@ export async function resolveLoginIdentifier(identifier: string): Promise<string
   if (!response.ok) throw Object.assign(new Error("Unable to complete authentication."), { status: response.status, transient: isTransientStatus(response.status) });
   return (await response.json() as string | null) || null;
 }
+
+async function rpc<T>(name: string, args: Record<string, unknown>): Promise<T> {
+  const response = await fetch(`${SUPABASE_URL}/rest/v1/rpc/${name}`, { method: "POST", headers: authHeaders(), body: JSON.stringify(args) });
+  if (!response.ok) throw new Error("Unable to check usernames right now.");
+  return await response.json() as T;
+}
+/** Signup picker: is this username free (and well-formed)? */
+export const usernameAvailable = (username: string) => rpc<boolean>("username_available", { p_username: username });
+/** Signup picker: up to 4 free usernames built from the name (or the email's local part). */
+export const usernameSuggestions = (name: string, email: string) => rpc<string[]>("username_suggestions", { p_name: name, p_email: email });
 
 export async function signInWithPassword(identifier: string, password: string) {
   const email = await resolveLoginIdentifier(identifier);

@@ -1,5 +1,5 @@
 import { nativeCors } from "../_lib/nativeCors.js";
-import { enqueueRecording, processRecording } from "./_lib/callAnalytics.js";
+import { enqueueRecording, processRecording, resetForReanalysis } from "./_lib/callAnalytics.js";
 
 type Row = { id: string; agent_name?: string | null; upload_status?: string | null };
 
@@ -46,10 +46,12 @@ export default async function handler(req: any, res: any) {
       const agent = agents[0];
       if (!agent?.active || agent.full_name !== recording.agent_name) return res.status(403).json({ error: "You cannot retry this recording" });
     }
+    if (req.body?.force === true) await resetForReanalysis(recordingId);
     await enqueueRecording(recordingId);
     const result = await processRecording(recordingId);
     return res.status(200).json({ recording_id: recordingId, analysis_status: result.analysis_status, transcript_status: result.transcript_status });
   } catch (error) {
-    return res.status(500).json({ error: error instanceof Error ? error.message : "Unable to retry analysis" });
+    const status = (error as { status?: number })?.status === 409 ? 409 : 500;
+    return res.status(status).json({ error: error instanceof Error ? error.message : "Unable to retry analysis" });
   }
 }

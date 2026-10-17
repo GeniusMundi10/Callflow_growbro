@@ -2,7 +2,7 @@
 
 > Read this first. 10-minute orientation. Source of truth for *where things live*.
 > Keep it current: run `npm run map:check` after any pull/merge/new file (see "Keeping this fresh").
-> Last full audit: 2026-10-16 (5 s mobile sync, unified recording names, folder-driven import; username login added) @ `origin/main` (v1.8.0, Play release prep) merged with the performance pass (shared layout, query hooks, code splitting, day-wise call paging) (branch `Rumman/fixes`).
+> Last full audit: 2026-10-17 (per-call Reanalyze on /api/analytics/retry; 5 s mobile sync, unified recording names, folder-driven import; username login added; HR/Ops teams + Minutes of Meeting analysis) @ `origin/main` (v1.8.0, Play release prep) merged with the performance pass (shared layout, query hooks, code splitting, day-wise call paging) (branch `Rumman/fixes`).
 
 ## 1. What it is
 A browser + Android softphone and call-ops console for ELT Corporate sales agents.
@@ -94,7 +94,7 @@ Provider order (App.tsx): `QueryClient > BrowserRouter > Toast > Auth > SetupGat
 | `/api/analytics/analyze` | POST | integration secret | Process one recording now |
 | `/api/analytics/webhook` | POST | integration secret | Enqueue/process on upload event |
 | `/api/analytics/process-pending` | GET/POST | `CRON_SECRET` — **cron every minute** | Claims pending/failed-retryable recordings, runs pipeline (max 120 s) |
-| `/api/analytics/retry` | POST | admin JWT | Manual retry of a recording's analysis |
+| `/api/analytics/retry` | POST | user JWT (admin or the recording's own agent) | Retry one recording's analysis; `force:true` = **Reanalyze** a completed one (`resetForReanalysis`: clears transcript, re-transcribes; 60 s cooldown → 409). Call logs "Reanalyze" button |
 | `/api/analytics/status/[recording_id]` | GET | – | Public-safe analysis status/result |
 | `/api/analytics/health` | GET | – | Liveness |
 | `/api/zoho/sync-pending` | GET/POST | cron — **every minute** | `runSync`: pushes call logs to Zoho (max 60 s) |

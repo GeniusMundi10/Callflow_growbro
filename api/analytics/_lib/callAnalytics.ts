@@ -731,6 +731,24 @@ export async function enqueueRecording(recordingId: string) {
   return upsertAnalysis({ recording_id: recordingId, transcript_status: "pending", analysis_status: "pending", analysis_error: null, next_attempt_at: null, locked_at: null });
 }
 
+export const REANALYZE_COOLDOWN_MS = 60 * 1000;
+
+/** Agent-requested redo of ONE recording: back to pending with transcript cleared so processRecording re-transcribes and re-analyzes. Old scored fields stay until the new result overwrites them. */
+export async function resetForReanalysis(recordingId: string) {
+  validateRecordingId(recordingId);
+  const existing = await getExistingAnalysis(recordingId);
+  if (!existing || existing.analysis_status === "pending") return;
+  // The filter makes the claim atomic: a double click or a run in progress matches no row.
+  const cooldownEnd = encodeURIComponent(new Date(Date.now() - REANALYZE_COOLDOWN_MS).toISOString());
+  const response = await supabaseRequest(`/rest/v1/${ANALYSIS_TABLE}?recording_id=eq.${encodeURIComponent(recordingId)}&analysis_status=in.(completed,failed)&updated_at=lt.${cooldownEnd}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json", Prefer: "return=representation" },
+    body: JSON.stringify({ analysis_status: "pending", transcript_status: "pending", transcript: null, transcription_checkpoint: null, consecutive_failures: 0, locked_at: null, next_attempt_at: null, analysis_error: null, updated_at: new Date().toISOString() }),
+  });
+  const rows = await response.json() as AnyRecord[];
+  if (!rows.length) throw Object.assign(new Error("This call was analyzed a moment ago or is being analyzed. Try again in a minute."), { status: 409 });
+}
+
 export async function getPendingRecordingIds(limit = 3) {
   const now = encodeURIComponent(new Date().toISOString());
   const staleBefore = encodeURIComponent(new Date(Date.now() - 15 * 60 * 1000).toISOString());

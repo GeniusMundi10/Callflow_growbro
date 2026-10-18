@@ -9,7 +9,6 @@ import { CorporateFooter } from "./CorporateFooter";
 
 // Pages not yet rebuilt in Ledger get their title here; a rebuilt page owns its own header, so delete its entry.
 const TITLES: Record<string, string> = {
-  "/admin": "Operations overview",
   "/admin/numbers": "Numbers & routing",
   "/admin/agents": "Sales agents",
   "/admin/clients": "Clients & caller identity",
@@ -48,7 +47,7 @@ export function DashboardLayout() {
           <div className="workspace-content">
             {title && <h1 className="mb-6 text-[28px] font-semibold tracking-[-0.025em] md:text-[34px]">{title}</h1>}
             <div key={path} className="lg-page-in" style={{ ["--lg-dir" as string]: dir.current }}><Suspense fallback={<PageFallback inline />}><Outlet /></Suspense></div>
-            <CorporateFooter className="mt-8 pb-5 pt-5" />
+            <CorporateFooter className="mt-9 pt-5" />
           </div>
         </main>
       </div>

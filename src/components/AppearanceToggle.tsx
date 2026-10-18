@@ -9,5 +9,5 @@ export function AppearanceToggle() {
 }
 
 export function PoweredBy() {
-  return <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-[11px] text-muted">Powered by <a href="https://growbro.ai" target="_blank" rel="noreferrer" className="font-semibold text-cobalt transition hover:underline">growbro.ai<span className="sr-only"> (opens in a new tab)</span></a></span>;
+  return <span style={{ fontSize: 12, color: "var(--l-faint)" }}>Powered by <a href="https://growbro.ai" target="_blank" rel="noreferrer" style={{ color: "var(--accent-text)", textDecoration: "none" }}>growbro.ai<span className="sr-only"> (opens in a new tab)</span></a></span>;
 }

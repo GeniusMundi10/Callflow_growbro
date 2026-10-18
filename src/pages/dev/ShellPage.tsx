@@ -11,7 +11,9 @@ import { queryClient } from "../../lib/liveData";
 import { callPreferenceQuery, routesQuery, type LiveRoute } from "../../lib/telephony";
 import { callsKey } from "../../lib/queries";
 import CallLogsPage from "../admin/CallLogsPage";
-import { sampleCalls } from "./fixtures";
+import { sampleCalls, todayCalls } from "./fixtures";
+import AdminDashboard from "../admin/AdminDashboard";
+import { opsHealthQuery } from "../../lib/queries";
 import type { User } from "../../types";
 
 // Dev-only harness (dev-shell.html): the real shell and desk with stub user, softphone and data, no network.
@@ -25,7 +27,8 @@ const route = { id: "r1", did_e164: "+911144454642", source_name: "Youtube Legal
 queryClient.setQueryData(routesQuery.queryKey, [route]);
 queryClient.setQueryData(callPreferenceQuery(stub.name).queryKey, { agent_name: stub.name, updated_at: "", web_only: q.get("pickup") !== "0" });
 const call = (id: string, disposition: string, num: string, dur: number, at: string) => ({ id, record_key: id, disposition, caller_number: num, called_number: null, duration_seconds: dur, started_at: at, direction: "inbound", client_name: null, recording: null, call_identity_id: null, answered_at: null, ended_at: null, billable_seconds: dur, caller_name: null, context: null, channel: null, destination_channel: null, last_app: null, last_data: null, unique_id: id, linked_id: id, did_e164: null });
-queryClient.setQueryData(callsKey(undefined), sampleCalls());
+queryClient.setQueryData(callsKey(undefined), [...todayCalls(), ...sampleCalls()]);
+queryClient.setQueryData(opsHealthQuery.queryKey, { healthy: false, agents: { active: 16, total: 16 }, identities: { gaps: 0, failed_calls: 31 }, routes: { failed: 0 }, recordings: { pending: 0, failed: 0 }, analytics: { pending: 0, failed: 9, scheduled_retries: 9 }, freshness: { last_call_at: new Date().toISOString() } } as never);
 queryClient.setQueryData(callsKey(stub.name), role === "sales_agent" && q.get("at") === "/agent/calls" ? sampleCalls(stub.name) : [call("c1", "ANSWERED", "+918252314860", 125, "2026-10-18T16:18:00Z"), call("c2", "NO ANSWER", "+919304780181", 0, "2026-10-18T15:21:00Z")]);
 
 const noop = async () => {};
@@ -46,9 +49,10 @@ export default function ShellPage() {
       <MemoryRouter initialEntries={[at]}>
         <Routes><Route element={<DashboardLayout />}>
           {role === "sales_agent" && <Route path="/agent" element={<AgentDashboard />} />}
+          {role === "admin" && <Route path="/admin" element={<AdminDashboard />} />}
           {role === "admin" && <Route path="/admin/calls" element={<CallLogsPage />} />}
           {role === "sales_agent" && <Route path="/agent/calls" element={<CallLogsPage agentOnly />} />}
-          {paths.filter((p) => !p.endsWith("/calls")).map((p) => <Route key={p} path={p} element={<Page name={p} />} />)}
+          {paths.filter((p) => !p.endsWith("/calls") && p !== "/admin").map((p) => <Route key={p} path={p} element={<Page name={p} />} />)}
         </Route></Routes>
       </MemoryRouter>
       {(value.incoming || q.get("overlay") === "1") && <IncomingCallOverlay caller="+91 93047 80181" onAnswer={noop} onDecline={noop} />}

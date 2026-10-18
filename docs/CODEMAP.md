@@ -2,7 +2,7 @@
 
 > Read this first. 10-minute orientation. Source of truth for *where things live*.
 > Keep it current: run `npm run map:check` after any pull/merge/new file (see "Keeping this fresh").
-> Ledger revamp steps 1-5 (tokens, primitives, shell, agent calling desk + incoming overlay, call logs + intelligence) 2026-10-19. Last full audit: 2026-10-17 (per-call Reanalyze on /api/analytics/retry; 5 s mobile sync, unified recording names, folder-driven import; username login added; HR/Ops teams + Minutes of Meeting analysis) @ `origin/main` (v1.8.0, Play release prep) merged with the performance pass (shared layout, query hooks, code splitting, day-wise call paging) (branch `Rumman/fixes`).
+> Ledger revamp steps 1-5 + admin Operations overview (tokens, primitives, shell, agent calling desk + incoming overlay, call logs + intelligence, `/admin` overview with hour chart, 7-day max range) 2026-10-19. Last full audit: 2026-10-17 (per-call Reanalyze on /api/analytics/retry; 5 s mobile sync, unified recording names, folder-driven import; username login added; HR/Ops teams + Minutes of Meeting analysis) @ `origin/main` (v1.8.0, Play release prep) merged with the performance pass (shared layout, query hooks, code splitting, day-wise call paging) (branch `Rumman/fixes`).
 
 ## 1. What it is
 A browser + Android softphone and call-ops console for ELT Corporate sales agents.

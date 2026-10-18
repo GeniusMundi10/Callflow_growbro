@@ -47,3 +47,12 @@ export const sampleCalls = (agentOnlyName?: string): LiveCall[] => ROWS.map(([id
     analysis: ins ? { ...analysis, id: `an-${id}`, recording_id: `rec-${id}`, ...(id === "c2" ? {} : { metric_evaluations }) } : null,
   } as unknown as LiveCall;
 });
+
+/** Today's calls spread over the working day, for the Operations overview. */
+export const todayCalls = (n = 70): LiveCall[] => Array.from({ length: n }, (_, i) => {
+  const d = new Date(); d.setHours(9 + (i * 7) % 15, (i * 13) % 60, 0, 0);
+  const o = i % 5 === 0 ? "FAILED" : i % 3 === 0 ? "ANSWERED" : i % 2 ? "NO ANSWER" : "ANSWERED";
+  const agent = ["Bhavya", "Jatin", "Saiansh Arora", "Himanshu Dubey", "Deepak Prasad", null][i % 6];
+  const secs = o === "ANSWERED" ? 30 + (i * 17) % 300 : 0;
+  return { id: `t${i}`, record_key: `t${i}`, call_identity_id: null, started_at: d.toISOString(), created_at: d.toISOString(), answered_at: null, ended_at: null, duration_seconds: secs, billable_seconds: secs, disposition: o, caller_name: null, caller_number: `+9198${String(10000000 + i * 137).slice(0, 8)}`, called_number: null, context: null, channel: null, destination_channel: null, last_app: null, last_data: null, unique_id: `t${i}`, linked_id: `t${i}`, direction: "inbound", did_e164: null, source_name: "AEO Website", agent_name: agent, client_name: null, recording: o === "ANSWERED" && i % 4 === 0 ? { id: `r${i}`, upload_status: "uploaded", storage_path: "p", filename: "f", size_bytes: 9000 } : null, analysis: null } as unknown as LiveCall;
+});

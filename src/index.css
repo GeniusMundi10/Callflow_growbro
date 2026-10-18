@@ -103,7 +103,7 @@ input:not([type=checkbox]):not([type=radio]), select, textarea { transition: bor
 .login-hero .hero-copy { color: #bbc8df; }
 .login-hero .hero-label { color: #a6b5ff; }
 .login-shell { box-shadow: 0 24px 80px -40px rgb(24 35 60 / .3); }
-.corporate-footer { border-top: 1px solid rgb(var(--soft)); }
+.corporate-footer { border-top: 1px solid var(--hairline); }
 .dark audio { color-scheme: dark; }
 /* Compatibility for globally mounted incoming-call and toast surfaces: their lifecycle stays untouched. */
 .dark :is(.bg-white) { background-color: rgb(var(--panel)); }

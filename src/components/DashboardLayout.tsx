@@ -10,12 +10,10 @@ import { CorporateFooter } from "./CorporateFooter";
 // Pages not yet rebuilt in Ledger get their title here; a rebuilt page owns its own header, so delete its entry.
 const TITLES: Record<string, string> = {
   "/admin": "Operations overview",
-  "/admin/calls": "Call logs",
   "/admin/numbers": "Numbers & routing",
   "/admin/agents": "Sales agents",
   "/admin/clients": "Clients & caller identity",
   "/admin/zoho": "Zoho CRM",
-  "/agent/calls": "Call logs",
   "/agent/contacts": "Contacts",
 };
 

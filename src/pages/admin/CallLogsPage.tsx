@@ -1,51 +1,31 @@
 import { Fragment, useDeferredValue, useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from "react";
-import {
-  ArrowDownLeft,
-  ArrowUpRight,
-  AlertTriangle,
-  BarChart3,
-  CheckCircle2,
-  ChevronDown,
-  ChevronUp,
-  Clock3,
-  Flame,
-  Gauge,
-  Headphones,
-  ListChecks,
-  Loader2,
-  MessageCircleMore,
-  PhoneCall,
-  PhoneMissed,
-  RefreshCw,
-  Search,
-  Sparkles,
-  XCircle,
-} from "lucide-react";
-import { useSearchParams } from "react-router-dom";
+import { ArrowsClockwise, CaretDown, CaretUp, ChartBar, CloudArrowUp, DownloadSimple, Headset, MagnifyingGlass, PhoneCall, PhoneIncoming, PhoneOutgoing, PhoneSlash, PhoneX, Play, Sparkle, Waveform } from "@phosphor-icons/react";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { ZohoCallPanel, ZohoStatusBadge } from "../../components/ZohoCallPanel";
 import { MinutesPanel } from "../../components/MinutesPanel";
+import { CallIntelligence } from "../../components/CallIntelligence";
+import { CallPlayer } from "../../components/CallPlayer";
 import { type ZohoCallSync } from "../../lib/zohoSync";
 import { useAuth } from "../../context/AuthContext";
+import { useWebCall } from "../../context/WebCallContext";
+import { Button, Collapse, Kpi, MonoLabel, Segmented, SearchInput, StatusChip } from "../../ledger/ui";
+import { groupPhone } from "../../ledger/format";
 import {
-  callerInitials,
-  callerLabel,
   cleanCallerName,
   createSignedRecordingUrl,
   fetchAnalysisDetail,
   type AnalysisDetail,
   formatDuration,
-  formatPhone,
   type LiveCall,
 } from "../../lib/telephony";
 import { retryCallAnalysis } from "../../lib/operations";
 import { queryClient } from "../../lib/liveData";
 import { isCallHistoryComplete, loadOlderCalls, useCallZoho, useCalls, zohoKey } from "../../lib/queries";
-import { dateTimeFormat, dateFormat } from "../../lib/telephony";
+import { DESKTOP, useMediaQuery } from "../../lib/useMediaQuery";
 
-function dateLabel(value: string | null) {
-  if (!value) return "Unknown time";
-  return dateTimeFormat.format(new Date(value));
-}
+const SIGNED_URL_SECONDS = 900;
+const timeFormat = new Intl.DateTimeFormat("en-IN", { hour: "numeric", minute: "2-digit" });
+const dayMonth = new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short" });
 
 function dayLabel(value: string | null) {
   if (!value) return "Earlier";
@@ -53,12 +33,10 @@ function dayLabel(value: string | null) {
   const today = new Date();
   const yesterday = new Date();
   yesterday.setDate(today.getDate() - 1);
-  if (date.toDateString() === today.toDateString()) return "Today";
-  if (date.toDateString() === yesterday.toDateString()) return "Yesterday";
-  return dateFormat.format(date);
+  if (date.toDateString() === today.toDateString()) return `Today · ${dayMonth.format(date)}`;
+  if (date.toDateString() === yesterday.toDateString()) return `Yesterday · ${dayMonth.format(date)}`;
+  return dayMonth.format(date);
 }
-
-const SIGNED_URL_SECONDS = 900;
 
 function answered(call: LiveCall) {
   return (call.disposition ?? "").toUpperCase() === "ANSWERED";
@@ -72,14 +50,22 @@ function missed(call: LiveCall) {
   return !answered(call) && !failed(call);
 }
 
-function avatarTone(value: string | null | undefined) {
-  const tones = ["bg-cobalt text-white", "bg-emerald-500 text-white", "bg-violet-500 text-white", "bg-amber-400 text-white", "bg-rose-500 text-white"];
-  const hash = Array.from(value ?? "?").reduce((total, character) => total + character.charCodeAt(0), 0);
-  return tones[hash % tones.length];
-}
+const outcomeOf = (call: LiveCall) => (answered(call) ? "answered" : failed(call) ? "failed" : "missed") as "answered" | "missed" | "failed";
+const OUTCOME = {
+  answered: { label: "Answered", text: "var(--ink)", dot: "var(--ink)" },
+  missed: { label: "Missed", text: "var(--accent-text)", dot: "var(--accent)" },
+  failed: { label: "Failed", text: "var(--l-muted)", dot: "var(--disabled)" },
+};
+const talkOf = (call: LiveCall) => (answered(call) ? formatDuration(call.billable_seconds) : "—");
+const sourceOf = (call: LiveCall) => (call.context === "mobile-import" ? "Mobile sync" : call.direction === "outbound" ? "Outbound" : call.source_name ?? "Direct line");
+
+type Open = { id: string | null; rec: boolean; ins: boolean; play: boolean };
 
 export default function CallLogsPage({ agentOnly = false }: { agentOnly?: boolean }) {
   const { user } = useAuth();
+  const { dial, state: phoneState } = useWebCall();
+  const navigate = useNavigate();
+  const desktop = useMediaQuery(DESKTOP);
   const agentName = agentOnly ? user?.name : undefined;
   const callsQuery = useCalls(agentName);
   const calls = useMemo(() => callsQuery.data ?? [], [callsQuery.data]);
@@ -92,15 +78,15 @@ export default function CallLogsPage({ agentOnly = false }: { agentOnly?: boolea
   // One day is rendered at a time; scrolling near the end reveals the previous day (fetching it if not loaded yet).
   const [shownDays, setShownDays] = useState(1);
   const [agent, setAgent] = useState("all");
-  const [status, setStatus] = useState("all");
+  const [status, setStatus] = useState<"all" | "answered" | "missed" | "failed">("all");
   const [actionError, setError] = useState<string | null>(null);
   const error = actionError ?? (callsQuery.error ? callsQuery.error.message || "Unable to load call history" : null);
-  const [expandedId, setExpandedId] = useState<string | null>(null);
+  // One call is open at a time; its recording and insights toggle together (row click) or alone (their buttons).
+  const [open, setOpen] = useState<Open>({ id: null, rec: false, ins: false, play: false });
   // Signed URLs live 15 min; reuse one only while it still has a minute left, else sign again.
   const [audioUrls, setAudioUrls] = useState<Record<string, { url: string; expiresAt: number }>>({});
-  const [audioLoading, setAudioLoading] = useState<string | null>(null);
-  const [analysisId, setAnalysisId] = useState<string | null>(null);
   const [zohoId, setZohoId] = useState<string | null>(null);
+  const [confirmId, setConfirmId] = useState<string | null>(null);
   const [retryingAnalysisId, setRetryingAnalysisId] = useState<string | null>(null);
 
   // Transcript and per-metric evidence are not in the list payload (egress); fetch them when a panel opens.
@@ -108,15 +94,47 @@ export default function CallLogsPage({ agentOnly = false }: { agentOnly?: boolea
     const detail = call.recording ? analysisDetail[call.recording.id] : undefined;
     return call.analysis && detail ? { ...call, analysis: { ...call.analysis, ...detail } } : call;
   };
-  const openAnalysis = (call: LiveCall) => {
-    const opening = analysisId !== call.id;
-    setAnalysisId(opening ? call.id : null);
+  const loadDetail = (call: LiveCall) => {
     const recordingId = call.recording?.id;
-    if (opening && recordingId && call.analysis && !analysisDetail[recordingId]) {
+    if (recordingId && call.analysis && !analysisDetail[recordingId]) {
       void fetchAnalysisDetail(recordingId)
         .then((detail) => setAnalysisDetail((current) => ({ ...current, [recordingId]: detail })))
         .catch(() => undefined);
     }
+  };
+  const loadAudio = async (call: LiveCall) => {
+    const recording = call.recording;
+    if (!recording || (audioUrls[call.id]?.expiresAt ?? 0) > Date.now()) return;
+    setError(null);
+    try {
+      const url = await createSignedRecordingUrl(recording.storage_path, SIGNED_URL_SECONDS);
+      setAudioUrls((current) => ({ ...current, [call.id]: { url, expiresAt: Date.now() + (SIGNED_URL_SECONDS - 60) * 1000 } }));
+    } catch (err) {
+      setOpen((current) => (current.id === call.id ? { ...current, rec: false } : current));
+      setError(err instanceof Error ? err.message : "Unable to prepare the recording");
+    }
+  };
+
+  const hasRecording = (call: LiveCall) => answered(call) && call.recording?.upload_status === "uploaded";
+  const hasInsights = (call: LiveCall) => call.analysis?.analysis_status === "completed";
+  const isOpen = (call: LiveCall) => open.id === call.id && (open.rec || open.ins);
+  const toggleRow = (call: LiveCall) => {
+    if (isOpen(call)) { setOpen({ id: call.id, rec: false, ins: false, play: false }); return; }
+    const rec = hasRecording(call), ins = hasInsights(call);
+    if (!rec && !ins) return;
+    setOpen({ id: call.id, rec, ins, play: false });
+    if (rec) void loadAudio(call);
+    if (ins) loadDetail(call);
+  };
+  const toggleRec = (call: LiveCall) => {
+    const on = open.id === call.id && open.rec;
+    setOpen((current) => ({ id: call.id, rec: !on, ins: current.id === call.id && current.ins, play: !on }));
+    if (!on) void loadAudio(call);
+  };
+  const toggleIns = (call: LiveCall) => {
+    const on = open.id === call.id && open.ins;
+    setOpen((current) => ({ id: call.id, rec: current.id === call.id && current.rec, ins: !on, play: false }));
+    if (!on) loadDetail(call);
   };
 
   const agents = useMemo(() => Array.from(new Set(calls.map((call) => call.agent_name).filter(Boolean))) as string[], [calls]);
@@ -176,28 +194,6 @@ export default function CallLogsPage({ agentOnly = false }: { agentOnly?: boolea
     // Re-observe as the list grows: if the sentinel is still on screen, the next page follows straight away.
   }, [loading, shownDays, days.length]);
 
-  const togglePlayer = async (call: LiveCall) => {
-    const recording = call.recording;
-    if (!recording || !answered(call) || recording.upload_status !== "uploaded") return;
-    if (expandedId === call.id) {
-      setExpandedId(null);
-      return;
-    }
-    setExpandedId(call.id);
-    if ((audioUrls[call.id]?.expiresAt ?? 0) > Date.now()) return;
-    setAudioLoading(call.id);
-    setError(null);
-    try {
-      const url = await createSignedRecordingUrl(recording.storage_path, SIGNED_URL_SECONDS);
-      setAudioUrls((current) => ({ ...current, [call.id]: { url, expiresAt: Date.now() + (SIGNED_URL_SECONDS - 60) * 1000 } }));
-    } catch (err) {
-      setExpandedId(null);
-      setError(err instanceof Error ? err.message : "Unable to prepare the recording");
-    } finally {
-      setAudioLoading(null);
-    }
-  };
-
   const retryAnalysis = async (recordingId: string, force = false) => {
     setRetryingAnalysisId(recordingId);
     setError(null);
@@ -210,88 +206,160 @@ export default function CallLogsPage({ agentOnly = false }: { agentOnly?: boolea
     }
   };
 
+  const callBack = (call: LiveCall) => {
+    const number = call.direction === "outbound" ? call.called_number : call.caller_number;
+    if (!number) return;
+    void dial(number);
+    if (agentOnly) navigate("/agent");
+  };
+  const canCall = phoneState === "registered";
+
+  const exportCsv = () => {
+    const rows = [["Time", "Caller", "Source", "Agent", "Outcome", "Talk (s)"], ...filtered.map((call) => [call.started_at ?? "", call.caller_number ?? "", sourceOf(call), call.agent_name ?? "", OUTCOME[outcomeOf(call)].label, String(call.billable_seconds ?? 0)])];
+    const csv = rows.map((row) => row.map((cell) => `"${cell.replaceAll('"', '""')}"`).join(",")).join("\r\n");
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+    link.download = "call-logs.csv";
+    link.click();
+    URL.revokeObjectURL(link.href);
+  };
+
+  const pct = (n: number) => (calls.length ? `${((n / calls.length) * 100).toFixed(1)}%` : "—");
+  const talkSub = totalTalkTime >= 3600 ? `${Math.floor(totalTalkTime / 3600)} h ${Math.floor((totalTalkTime % 3600) / 60)} m` : `${Math.round(totalTalkTime / 60)} min`;
+  const refresh = () => { setError(null); void callsQuery.refetch(); };
+  const statusOptions = [{ value: "all" as const, label: "All" }, { value: "answered" as const, label: "Answered" }, { value: "missed" as const, label: "Missed" }, { value: "failed" as const, label: "Failed" }];
+
   return (
     <>
-      <div className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
-        <div><p className="text-sm text-secondary">A focused view of every customer call.</p><p className="mt-1 text-xs text-muted">Caller identity, route, outcome, and recording in one place.</p></div>
-        <button onClick={() => { setError(null); void callsQuery.refetch(); }} className="mt-3 inline-flex w-fit items-center gap-2 rounded-xl border border-line bg-panel px-3.5 py-2.5 text-sm font-medium text-secondary transition hover:bg-subtle sm:mt-0"><RefreshCw size={15} className={callsQuery.isFetching ? "animate-spin" : ""} /> Refresh</button>
+      {desktop ? <header style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", marginBottom: 30 }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: agentOnly ? 8 : 6 }}><MonoLabel style={{ letterSpacing: ".04em" }}>Caller, route, outcome and recording in one place</MonoLabel><h1 style={{ margin: 0, fontSize: 34, fontWeight: 600, letterSpacing: "-0.025em" }}>Call logs</h1></div>
+        <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+          {agentOnly ? user?.presence === "available" && <StatusChip>Available</StatusChip> : <Button variant="outline" size={34} onClick={exportCsv}><DownloadSimple size={15} />Export CSV</Button>}
+          <Button size={34} onClick={refresh}>{agentOnly ? <CloudArrowUp size={15} /> : <ArrowsClockwise size={15} />}Refresh</Button>
+        </div>
+      </header> : <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", marginBottom: 20 }}>
+        <h1 style={{ margin: 0, fontSize: 28, fontWeight: 600, letterSpacing: "-0.025em" }}>Call logs</h1>
+        <button type="button" aria-label="Refresh" onClick={refresh} style={{ width: 42, height: 42, border: "1px solid var(--border)", borderRadius: "50%", display: "grid", placeItems: "center", background: "transparent", color: "var(--ink)", cursor: "pointer", padding: 0 }}><ArrowsClockwise size={17} /></button>
+      </div>}
+
+      {desktop ? <Kpi items={[
+        { label: "All calls", value: calls.length, sub: agentOnly ? "your calls" : `${days.length} day${days.length === 1 ? "" : "s"} loaded` },
+        { label: "Answered", value: answeredCount, sub: pct(answeredCount) },
+        { label: "Missed", value: missedCount, sub: pct(missedCount), accent: true },
+        { label: "Failed", value: failedCount, sub: pct(failedCount) },
+        { label: "Talk time", value: formatDuration(totalTalkTime), sub: talkSub },
+        { label: "Analyzed", value: analyzedCount, sub: answeredCount ? `${((analyzedCount / answeredCount) * 100).toFixed(1)}% of answered` : "—" },
+      ]} /> : <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", borderTop: "1px solid var(--hairline)", borderBottom: "1px solid var(--hairline)" }}>
+        {[["All", calls.length], ["Answered", answeredCount], ["Missed", missedCount], ["Failed", failedCount]].map(([label, value], i) => <div key={label} style={{ padding: i ? "14px 0 14px 10px" : "14px 0", borderLeft: i ? "1px solid var(--hairline)" : undefined, display: "flex", flexDirection: "column", gap: 2 }}><span style={{ fontSize: 11.5, color: "var(--l-muted)" }}>{label}</span><span style={{ fontSize: 20, fontWeight: 500, color: label === "Missed" ? "var(--accent-text)" : undefined }}>{value}</span></div>)}
+      </div>}
+
+      <div className="cl-toolbar" style={{ marginTop: desktop ? 30 : 20 }}>
+        <SearchInput value={query} onChange={(event) => setQuery(event.target.value)} aria-label="Search call logs" placeholder={desktop ? (agentOnly ? "Search by caller, number or source" : "Search by caller, number, source or agent") : "Search caller, number, agent"} icon={<MagnifyingGlass size={17} />} />
+        <Segmented label="Call status" options={statusOptions} value={status} onChange={setStatus} />
+        {!agentOnly && <FilterSelect value={agent} onChange={setAgent} ariaLabel="Sales agent" label={agent === "all" ? "All agents" : agent}><option value="all">All agents</option>{agents.map((name) => <option key={name} value={name}>{name}</option>)}</FilterSelect>}
+        <div className="cl-pills" role="tablist" aria-label="Call status">{statusOptions.map((o) => <button key={o.value} type="button" role="tab" aria-selected={status === o.value} onClick={() => setStatus(o.value)}>{o.label}</button>)}</div>
       </div>
 
-      <div className="surface-card mt-4 flex flex-wrap items-center gap-x-5 gap-y-3 rounded-xl border border-line bg-panel px-4 py-3"><SummaryCard label="All calls" value={calls.length} icon={<PhoneCall size={17} />} /><SummaryCard label="Answered" value={answeredCount} icon={<CheckCircle2 size={17} />} tone="green" /><SummaryCard label="Missed" value={missedCount} icon={<PhoneMissed size={17} />} tone="red" /><SummaryCard label="Failed" value={failedCount} icon={<AlertTriangle size={17} />} tone="red" /><SummaryCard label="Talk time" value={formatDuration(totalTalkTime)} icon={<Clock3 size={17} />} /><SummaryCard label="Analyzed" value={analyzedCount} icon={<Sparkles size={17} />} tone="violet" /></div>
+      {error && <div role="alert" style={{ marginTop: 20, padding: "12px 16px", borderRadius: 10, background: "var(--danger-bg)", border: "1px solid var(--danger-border)", color: "var(--l-danger)", fontSize: 13 }}>{error}</div>}
 
-      <div className="mt-5 rounded-xl border border-line bg-panel p-3 sm:p-3.5"><div className="flex flex-col gap-3 lg:flex-row"><div className="relative min-w-0 flex-1"><Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted" /><input value={query} onChange={(event) => setQuery(event.target.value)} aria-label="Search call logs" placeholder="Search by caller, number, source or agent" className="w-full rounded-xl border border-line bg-subtle/70 py-2.5 pl-9 pr-3 text-sm outline-none transition focus:border-brand focus:bg-panel focus:ring-2 focus:ring-cobalt/10" /></div><div className="flex gap-2"><FilterSelect value={status} onChange={setStatus} ariaLabel="Call status"><option value="all">All calls</option><option value="answered">Answered</option><option value="missed">Missed</option><option value="failed">Failed</option></FilterSelect><FilterSelect value={agent} onChange={setAgent} ariaLabel="Sales agent"><option value="all">All agents</option>{agents.map((name) => <option key={name} value={name}>{name}</option>)}</FilterSelect></div></div></div>
+      {loading && <p style={{ margin: "30px 0", fontSize: 13, color: "var(--l-muted)" }}>Loading call history…</p>}
+      {!loading && filtered.length === 0 && <div style={{ margin: "30px 0", textAlign: "center", padding: "48px 0", color: "var(--l-muted)", fontSize: 13 }}><PhoneCall size={25} /><p style={{ margin: "12px 0 0", fontWeight: 600 }}>No calls found</p><p style={{ margin: "4px 0 0" }}>Try a different search or filter.</p></div>}
 
-      {error && <div className="mt-4 rounded-xl border border-danger/20 bg-danger-soft px-4 py-3 text-sm text-danger">{error}</div>}
-      <div className="mt-5 flex items-center justify-between"><p className="text-sm font-medium text-secondary">{visibleCount} {visibleCount === 1 ? "call" : "calls"}</p><p className="hidden text-xs text-muted sm:block">Recordings appear for answered calls</p></div>
-
-      {loading && <div className="mt-3 rounded-2xl border border-line bg-panel py-16 text-center text-sm text-muted">Loading call history…</div>}
-      {!loading && filtered.length === 0 && <div className="mt-3 rounded-2xl border border-dashed border-line bg-panel py-16 text-center"><PhoneCall size={25} className="mx-auto text-faint" /><p className="mt-3 text-sm font-semibold text-secondary">No calls found</p><p className="mt-1 text-xs text-muted">Try a different search or filter.</p></div>}
-
-      {!loading && grouped.map(([group, groupCalls]) => <section key={group} className="mt-6"><div className="mb-2 flex items-center gap-3"><span className="text-xs font-bold uppercase tracking-[0.14em] text-muted">{group}</span><div className="h-px flex-1 bg-line" /></div><div className="overflow-hidden rounded-2xl border border-line bg-panel shadow-sm">{groupCalls.map((call, index) => <Fragment key={call.id}><CallCard call={withDetail(call)} expanded={expandedId === call.id} analysisExpanded={analysisId === call.id} audioUrl={audioUrls[call.id]?.url} audioLoading={audioLoading === call.id} onToggle={() => void togglePlayer(call)} onAnalysis={() => openAnalysis(call)} onRetryAnalysis={(recordingId, force) => void retryAnalysis(recordingId, force)} retryingAnalysis={retryingAnalysisId === call.recording?.id} first={index === 0} zoho={zohoByKey[zohoKey(call) ?? ""] ?? null} zohoExpanded={zohoId === call.id} onZoho={() => setZohoId(zohoId === call.id ? null : call.id)} onZohoChanged={() => void queryClient.invalidateQueries({ queryKey: ["zohoCalls"] })} /></Fragment>)}</div></section>)}
-      {!loading && (moreDays || !isCallHistoryComplete(agentName)) && <div ref={sentinel}><button disabled={olderLoading} onClick={() => void showMore()} className="mt-5 w-full rounded-xl border border-line bg-panel py-3 text-xs font-semibold text-secondary disabled:opacity-50">{olderLoading ? "Loading older calls…" : filtering ? "Search the previous day too" : "Show previous day"}</button></div>}
+      {!loading && grouped.map(([group, groupCalls]) => <section key={group} style={{ display: "flex", flexDirection: "column", marginTop: desktop ? 30 : 20 }}>
+        <div className="cl-dayhead"><span className="t">{group}<span className="n">{desktop ? `${groupCalls.length} calls` : groupCalls.length}</span></span><span className="h">Recordings appear for answered calls</span></div>
+        {desktop && <div className="cl-cols" data-agent={agentOnly}><span>TIME</span><span /><span>CALLER</span><span>{agentOnly ? "SOURCE" : "AGENT"}</span><span style={{ textAlign: "right" }}>TALK</span><span>AVAILABLE</span><span>OUTCOME</span><span /></div>}
+        {groupCalls.map((call) => {
+          const c = withDetail(call);
+          const rowProps = { call: c, agentOnly, shown: open.id === call.id, isOpen: isOpen(call), rec: open.id === call.id && open.rec, ins: open.id === call.id && open.ins, autoPlay: open.id === call.id && open.play, audioUrl: audioUrls[call.id]?.url, hasRec: hasRecording(call), hasIns: hasInsights(call), confirm: confirmId === call.id, retrying: retryingAnalysisId === call.recording?.id, zoho: zohoByKey[zohoKey(call) ?? ""] ?? null, zohoOpen: zohoId === call.id, canCall };
+          const handlers = { onRow: () => toggleRow(call), onRec: () => toggleRec(call), onIns: () => toggleIns(call), onConfirm: () => setConfirmId(confirmId === call.id ? null : call.id), onReanalyze: (force: boolean) => { setConfirmId(null); if (call.recording?.id) void retryAnalysis(call.recording.id, force); }, onZoho: () => setZohoId(zohoId === call.id ? null : call.id), onZohoChanged: () => void queryClient.invalidateQueries({ queryKey: ["zohoCalls"] }), onCall: () => callBack(call) };
+          return <Fragment key={call.id}>{desktop ? <DesktopRow {...rowProps} {...handlers} /> : <MobileRow {...rowProps} {...handlers} />}</Fragment>;
+        })}
+      </section>)}
+      {!loading && (moreDays || !isCallHistoryComplete(agentName)) && <div ref={sentinel} className="cl-more"><span>Showing {visibleCount} {visibleCount === 1 ? "call" : "calls"}</span><Button variant="outline" size={34} disabled={olderLoading} onClick={() => void showMore()}>{olderLoading ? "Loading…" : "Load more"}</Button></div>}
     </>
   );
 }
 
-function CallCard({ call, expanded, analysisExpanded, audioUrl, audioLoading, onToggle, onAnalysis, onRetryAnalysis, retryingAnalysis, first, zoho, zohoExpanded, onZoho, onZohoChanged }: { call: LiveCall; expanded: boolean; analysisExpanded: boolean; audioUrl?: string; audioLoading: boolean; onToggle: () => void; onAnalysis: () => void; onRetryAnalysis: (recordingId: string, force?: boolean) => void; retryingAnalysis: boolean; first: boolean; zoho: ZohoCallSync | null; zohoExpanded: boolean; onZoho: () => void; onZohoChanged: () => void }) {
-  const [confirmReanalyze, setConfirmReanalyze] = useState(false);
-  const isAnswered = answered(call);
-  const isFailed = failed(call);
-  const outbound = call.direction === "outbound";
-  const ready = isAnswered && call.recording?.upload_status === "uploaded";
+type RowProps = {
+  call: LiveCall; agentOnly: boolean; shown: boolean; isOpen: boolean; rec: boolean; ins: boolean; autoPlay: boolean; audioUrl?: string; hasRec: boolean; hasIns: boolean; confirm: boolean; retrying: boolean;
+  zoho: ZohoCallSync | null; zohoOpen: boolean; canCall: boolean;
+  onRow: () => void; onRec: () => void; onIns: () => void; onConfirm: () => void; onReanalyze: (force: boolean) => void; onZoho: () => void; onZohoChanged: () => void; onCall: () => void;
+};
+
+function Direction({ call, size }: { call: LiveCall; size: number }) {
+  const outcome = outcomeOf(call);
+  const Icon = outcome === "missed" ? PhoneX : outcome === "failed" ? PhoneSlash : call.direction === "outbound" ? PhoneOutgoing : PhoneIncoming;
+  return <Icon size={size} color={outcome === "answered" ? "var(--ink)" : outcome === "missed" ? "var(--accent-text)" : "var(--l-muted)"} />;
+}
+
+function Analysis({ call, onRetry }: { call: LiveCall; onRetry?: (force: boolean) => void }) {
+  const analysis = call.analysis!;
+  if (analysis.analyzed_by === "CallingFlow MoM" && call.recording?.id) return <div style={{ marginBottom: 20 }}><MinutesPanel recordingId={call.recording.id} /></div>;
+  return <CallIntelligence analysis={analysis} duration={formatDuration(call.billable_seconds)} onReanalyze={onRetry ? () => onRetry(true) : undefined} />;
+}
+
+function DesktopRow({ call, agentOnly, shown, isOpen, rec, ins, autoPlay, audioUrl, hasRec, hasIns, confirm, retrying, zoho, zohoOpen, canCall, onRow, onRec, onIns, onConfirm, onReanalyze, onZoho, onZohoChanged, onCall }: RowProps) {
+  const outcome = outcomeOf(call);
+  const o = OUTCOME[outcome];
   const name = cleanCallerName(call.client_name) ?? cleanCallerName(call.caller_name);
-  const number = formatPhone(call.caller_number);
-  const identity = callerLabel(name, call.caller_number);
-  const initials = callerInitials(name, call.caller_number);
-  const tone = avatarTone(call.caller_number);
-  return <div className={`call-row ${!first ? "border-t border-soft" : ""} transition-colors hover:bg-subtle/70 ${expanded ? "bg-cobalt/[0.025]" : ""}`}>
-    <div className="flex gap-3 px-4 py-3 sm:gap-4 sm:px-5 sm:py-3.5">
-      <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-xs font-semibold ${tone}`}>{initials}</div>
-      <div className="min-w-0 flex-1">
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between"><div className="min-w-0"><p className="truncate text-sm font-semibold text-primary">{identity}</p>{name && <p className="mt-0.5 text-sm text-secondary">{number}</p>}</div><div className="flex items-center gap-2 sm:pl-3"><span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs font-semibold ${isAnswered ? "bg-success-soft text-success" : isFailed ? "bg-warning-soft text-warning" : "bg-danger-soft text-danger"}`}>{isAnswered ? <CheckCircle2 size={13} /> : isFailed ? <XCircle size={13} /> : <PhoneMissed size={13} />}{isAnswered ? "Answered" : isFailed ? (call.failure_code ?? call.disposition ?? "Failed") : "Missed"}</span>{outbound ? <ArrowUpRight size={15} className={isAnswered ? "text-brand" : "text-danger"} /> : <ArrowDownLeft size={15} className={isAnswered ? "text-success" : "text-danger"} />}</div></div>
-        <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted"><span className="font-medium text-secondary">{call.context === "mobile-import" ? "Mobile sync" : outbound ? "Outbound" : formatPhone(call.did_e164 ?? call.called_number)}</span><span>{outbound ? `From ${formatPhone(call.did_e164)}` : (call.source_name ?? "Direct line")}</span><span>{call.agent_name ?? "Unassigned"}</span><span>{dateLabel(call.started_at)}</span></div>
-        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-3"><div className="flex items-center gap-4 text-xs">{isAnswered && <span><span className="text-muted">Talk time </span><strong className="font-semibold text-primary">{formatDuration(call.billable_seconds)}</strong></span>}{isFailed && <span className="inline-flex items-center gap-1 text-warning"><AlertTriangle size={13} /> {call.failure_message ?? "The call leg failed"}</span>}{ready && <span className="inline-flex items-center gap-1.5 text-brand"><Headphones size={13} /> Recording ready</span>}{call.analysis?.analysis_status === "completed" && <span className="inline-flex items-center gap-1.5 text-insight"><Sparkles size={13} /> Insights ready</span>}{call.analysis && call.analysis.analysis_status !== "completed" && <span className="text-warning">Analysis {call.analysis.analysis_status}</span>}</div><div className="flex min-w-0 flex-wrap items-center gap-4">{zoho && <button onClick={onZoho} aria-expanded={zohoExpanded} className="rounded-full transition hover:opacity-80"><ZohoStatusBadge sync={zoho} /></button>}{call.analysis && <button aria-expanded={analysisExpanded} onClick={onAnalysis} className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${analysisExpanded ? "bg-violet-600 text-white" : "border border-insight/20 bg-insight-soft text-insight hover:bg-insight-soft"}`}><BarChart3 size={13} />{analysisExpanded ? "Hide insights" : "Insights"}</button>}{call.analysis?.analysis_status === "failed" && call.recording?.id && <button disabled={retryingAnalysis} onClick={() => onRetryAnalysis(call.recording!.id)} className="inline-flex items-center gap-1.5 rounded-xl border border-warning/20 bg-warning-soft px-3 py-1.5 text-xs font-semibold text-warning hover:bg-warning-soft disabled:opacity-50">{retryingAnalysis ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />} Retry analysis</button>}{call.analysis?.analysis_status === "completed" && call.recording?.id && <>{confirmReanalyze && <span className="order-last flex w-full flex-wrap items-center gap-2 rounded-xl border border-warning/20 bg-warning-soft px-3 py-2"><span className="min-w-0 flex-1 basis-40 text-xs text-warning">Re-run analysis for this call only? Current insights will be replaced.</span><button onClick={() => setConfirmReanalyze(false)} className="whitespace-nowrap rounded-lg border border-line bg-panel px-3 py-1.5 text-xs font-semibold text-secondary">Cancel</button><button disabled={retryingAnalysis} onClick={() => { setConfirmReanalyze(false); onRetryAnalysis(call.recording!.id, true); }} className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-warning px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50"><RefreshCw size={13} /> Reanalyze</button></span>}<button disabled={retryingAnalysis} aria-expanded={confirmReanalyze} aria-label="Reanalyze this call" onClick={() => setConfirmReanalyze((open) => !open)} title="Re-run the AI analysis for this call only" className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-panel px-3 py-1.5 text-xs font-semibold text-secondary hover:bg-subtle disabled:opacity-50">{retryingAnalysis ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />}<span className="hidden sm:inline">Reanalyze</span></button></>}{ready && <button aria-expanded={expanded} disabled={audioLoading} onClick={onToggle} className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${expanded ? "bg-cobalt text-white" : "bg-action text-white hover:bg-navy-800"} disabled:cursor-not-allowed disabled:opacity-50`}>{audioLoading ? <Loader2 size={13} className="animate-spin" /> : <Headphones size={13} />}{audioLoading ? "Loading" : expanded ? "Hide recording" : "Listen"}{expanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}</button>}</div></div>
+  const clickable = hasRec || hasIns;
+  const analysisState = call.analysis && !hasIns ? call.analysis.analysis_status : null;
+  const sub = name ? `${name} · ${sourceOf(call)}` : sourceOf(call);
+  const none = !hasRec && !hasIns && !analysisState;
+  return <div className="cl-row" data-desk="true" data-open={isOpen}>
+    <div className="cl-line" data-agent={agentOnly} data-click={clickable} onClick={clickable ? onRow : undefined}>
+      <span className="cl-time">{call.started_at ? timeFormat.format(new Date(call.started_at)).toLowerCase() : "—"}</span>
+      <Direction call={call} size={18} />
+      <div style={{ display: "flex", flexDirection: "column", minWidth: 0 }}><span className="cl-num">{groupPhone(call.caller_number)}</span><span className="cl-sub">{sub}</span></div>
+      <span style={{ color: "var(--text-2)", fontSize: agentOnly ? 13 : 14, minWidth: 0 }}>{agentOnly ? (call.context === "mobile-import" ? "Mobile handset" : call.source_name ?? "Direct line") : call.agent_name ?? "Unassigned"}</span>
+      <span className="cl-time" style={{ textAlign: "right", color: "var(--ink)" }}>{talkOf(call)}</span>
+      <div className="cl-avail" data-agent={agentOnly}>
+        {hasRec && <span><Waveform size={15} />Recording</span>}
+        {hasIns && <span><Sparkle size={15} color="var(--accent-text)" />Insights</span>}
+        {analysisState && <span style={{ color: analysisState === "failed" ? "var(--l-danger)" : "var(--accent-text)" }}>Analysis {analysisState === "failed" ? "failed" : "running"}</span>}
+        {none && <span style={{ color: "var(--disabled)" }}>—</span>}
+      </div>
+      <span className="cl-outcome" style={{ color: o.text, paddingLeft: agentOnly ? 4 : 0 }} title={outcome === "failed" ? call.failure_message ?? call.failure_code ?? undefined : undefined}><i style={{ background: o.dot }} />{o.label}</span>
+      <div className="cl-actions" onClick={(event) => event.stopPropagation()}>
+        {zoho && <button type="button" onClick={onZoho} aria-expanded={zohoOpen} style={{ border: 0, background: "transparent", padding: 0, cursor: "pointer" }}><ZohoStatusBadge sync={zoho} /></button>}
+        {hasIns && <Button variant="outline" sm aria-expanded={ins} onClick={onIns}><ChartBar size={14} />{ins ? "Hide insights" : "Insights"}</Button>}
+        {hasIns && call.recording?.id && <Button variant="outline" sm aria-expanded={confirm} disabled={retrying} onClick={onConfirm} title="Re-run the AI analysis for this call only"><ArrowsClockwise size={14} />Reanalyze</Button>}
+        {analysisState === "failed" && call.recording?.id && <Button variant="outline" sm disabled={retrying} onClick={() => onReanalyze(false)}><ArrowsClockwise size={14} />Retry analysis</Button>}
+        {hasRec && <Button sm aria-expanded={rec} onClick={onRec} style={{ padding: "6px 11px", fontWeight: 400 }}>{rec ? <><CaretUp size={12} />Hide recording</> : <><Play size={12} weight="fill" />Listen</>}</Button>}
+        {!hasRec && !hasIns && outcome !== "answered" && <Button variant="accent-outline" sm disabled={!canCall} title={canCall ? undefined : "Browser phone is not active"} onClick={onCall} style={{ padding: "6px 11px" }}><PhoneCall size={14} />Call back</Button>}
       </div>
     </div>
-    {expanded && audioUrl && <div className="border-t border-brand/10 bg-cobalt/[0.025] px-4 pb-5 pt-4 sm:px-5"><div className="rounded-2xl border border-brand/15 bg-panel p-4"><div className="mb-3 flex items-center gap-3"><span className="rounded-xl bg-cobalt/10 p-2 text-brand"><Headphones size={16} /></span><div><p className="text-sm font-semibold text-primary">Call recording</p><p className="text-xs text-muted">{number} · {formatDuration(call.billable_seconds)} talk time</p></div></div><audio className="h-10 w-full" controls autoPlay preload="metadata" src={audioUrl} /></div></div>}
-    {analysisExpanded && call.analysis && (call.analysis.analyzed_by === "CallingFlow MoM" && call.recording?.id ? <MinutesPanel recordingId={call.recording.id} /> : <AnalysisPanel analysis={call.analysis} />)}
-    {zohoExpanded && zoho && <div className="border-t border-warning/20 bg-warning-soft/30 px-4 pb-5 pt-4 sm:px-5"><ZohoCallPanel sync={zoho} onChanged={onZohoChanged} /></div>}
+    {confirm && <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "10px 14px", margin: "0 0 14px", background: "var(--warn-bg)", color: "var(--warn-text)", borderRadius: 10, fontSize: 12.5 }}><span style={{ flex: 1 }}>Re-run analysis for this call only? Current insights will be replaced.</span><Button variant="outline" sm onClick={onConfirm}>Cancel</Button><Button sm disabled={retrying} onClick={() => onReanalyze(true)}><ArrowsClockwise size={14} />Reanalyze</Button></div>}
+    {hasRec && shown && <Collapse open={rec}>{audioUrl ? <CallPlayer url={audioUrl} fallbackSeconds={call.billable_seconds ?? 0} autoPlay={autoPlay} filename={call.recording?.filename} /> : <p style={{ margin: 0, padding: "0 0 16px 120px", fontSize: 12.5, color: "var(--l-muted)" }}>Preparing recording…</p>}</Collapse>}
+    {hasIns && shown && call.analysis && <Collapse open={ins}><Analysis call={call} /></Collapse>}
+    {zohoOpen && zoho && <div style={{ padding: "0 0 20px" }}><ZohoCallPanel sync={zoho} onChanged={onZohoChanged} /></div>}
   </div>;
 }
 
-function AnalysisPanel({ analysis }: { analysis: NonNullable<LiveCall["analysis"]> }) {
-  const [tab, setTab] = useState<"details" | "transcript" | "summary" | "lead" | "efficacy" | "actions">("lead");
-  const fields = [
-    ["Customer name", analysis.customer_name], ["Company name", analysis.company_name], ["Phone number", analysis.phone_number],
-    ["Product/service requirement", analysis.product_requirement], ["Budget range", analysis.budget_range], ["Timeline for purchase", analysis.timeline_for_purchase],
-    ["Decision maker status", analysis.decision_maker_status], ["Key objections", analysis.key_objections], ["Next follow-up date", analysis.next_follow_up_date],
-    ["Next action required", analysis.next_action_required],
-  ];
-  const tabs = [["lead", "Lead score"], ["efficacy", "Call efficacy"], ["actions", "Coaching"], ["details", "Call details"], ["transcript", "Transcript"], ["summary", "Summary"]] as const;
-  const temperature = analysis.lead_temperature ?? "unknown";
-  const temperatureClass = temperature === "hot" ? "bg-danger-soft text-danger" : temperature === "warm" ? "bg-warning-soft text-warning" : temperature === "cold" ? "bg-info-soft text-info" : "bg-raised text-secondary";
-  const metricStatusClass = (status: string) => status === "hit" ? "bg-success-soft text-success" : status === "missed" ? "bg-warning-soft text-warning" : status === "negative" ? "bg-danger-soft text-danger" : "bg-raised text-secondary";
-  return <div className="border-t border-insight/20 bg-insight-soft/40 px-4 pb-5 pt-4 sm:px-5"><div className="rounded-2xl border border-insight/20 bg-panel p-4"><div className="flex flex-col gap-3"><div className="flex items-start justify-between gap-3"><div><p className="text-sm font-semibold text-primary">Call intelligence</p><p className="mt-0.5 text-xs text-muted">Lead quality, sales performance, and next actions from this recording</p></div><span className="inline-flex items-center gap-1.5 rounded-full bg-insight-soft px-2.5 py-1.5 text-xs font-semibold text-insight"><Sparkles size={13} /> AI processed</span></div><div role="tablist" aria-label="Call insight sections" className="insight-tabs flex max-w-full gap-1 overflow-x-auto rounded-xl bg-subtle p-1">{tabs.map(([key, label]) => <button key={key} type="button" role="tab" aria-selected={tab === key} onClick={() => setTab(key)} className={`shrink-0 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${tab === key ? "bg-panel text-primary shadow-sm" : "text-secondary hover:text-primary"}`}>{label}</button>)}</div></div>{tab === "lead" && <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4"><div className="rounded-xl border border-soft bg-subtle/70 p-4 sm:col-span-2 lg:col-span-1"><p className="text-[11px] font-semibold uppercase tracking-wide text-muted">Lead temperature</p><div className="mt-2 flex items-center gap-2"><Flame size={18} className={temperature === "hot" ? "text-danger" : temperature === "warm" ? "text-warning" : "text-info"} /><span className={`rounded-full px-2.5 py-1 text-sm font-bold capitalize ${temperatureClass}`}>{temperature}</span></div><p className="mt-2 text-xs leading-5 text-secondary">{analysis.lead_score_reason || "Lead temperature is not available yet."}</p></div><ScoreTile label="Lead score" value={analysis.lead_score ?? "—"} suffix="/100" icon={<Gauge size={16} />} /><ScoreTile label="Buying urgency" value={prettyLabel(analysis.buying_urgency)} icon={<Clock3 size={16} />} /><ScoreTile label="Potential revenue" value={prettyLabel(analysis.potential_revenue_band)} icon={<TrendingIcon />} /><div className="rounded-xl border border-soft bg-panel p-4 sm:col-span-2 lg:col-span-4"><div className="flex items-center justify-between"><p className="text-xs font-semibold uppercase tracking-wide text-muted">Revenue and follow-up signal</p><span className="text-xs font-semibold capitalize text-secondary">{prettyLabel(analysis.revenue_category)}</span></div><p className="mt-2 text-sm leading-6 text-primary">{analysis.next_action_required || analysis.summary || "No follow-up signal was detected."}</p></div></div>}{tab === "efficacy" && <div className="mt-4"><div className="grid grid-cols-2 gap-3 sm:grid-cols-5"><ScoreTile label="Composite" value={analysis.efficacy_composite_score ?? "—"} suffix="/100" icon={<Gauge size={16} />} /><ScoreTile label="Mandatory" value={analysis.mandatory_subscore ?? "—"} suffix="%" icon={<ListChecks size={16} />} /><ScoreTile label="Optional" value={analysis.optional_subscore ?? "—"} suffix="%" icon={<CheckCircle2 size={16} />} /><ScoreTile label="Penalty" value={analysis.penalty_applied ?? "—"} icon={<XCircle size={16} />} /><ScoreTile label="Gate" value={analysis.passed_gate === null ? "—" : analysis.passed_gate ? "Pass" : "Review"} icon={analysis.passed_gate ? <CheckCircle2 size={16} /> : <AlertTriangle size={16} />} /></div><div className="mt-4 flex flex-wrap items-center gap-2"><span className={`rounded-full px-2.5 py-1 text-xs font-semibold capitalize ${analysis.passed_gate ? "bg-success-soft text-success" : "bg-warning-soft text-warning"}`}>{prettyLabel(analysis.efficacy_status ?? "not scored")}</span><span className="text-xs text-secondary">Optional hit rate {analysis.optional_hit_rate === null ? "—" : `${Math.round(analysis.optional_hit_rate * 100)}%`}</span><span className="text-xs text-secondary">Negative flags {analysis.negative_flag_count ?? 0}</span></div><p className="mt-3 rounded-xl bg-subtle p-3 text-xs leading-5 text-secondary">{analysis.gate_reasoning || "Gate reasoning is not available."}</p><div className="mt-4 space-y-2">{(analysis.metric_evaluations ?? []).map((metric) => <div key={metric.metricId} className="rounded-xl border border-soft bg-panel p-3"><div className="flex flex-wrap items-center justify-between gap-2"><div><span className="text-sm font-semibold text-primary">{metric.label || prettyLabel(metric.metricId)}</span>{metric.prefix && <span className="ml-2 text-[10px] font-bold uppercase tracking-wide text-muted">{metric.prefix}</span>}</div><span className={`rounded-full px-2 py-1 text-[11px] font-semibold ${metricStatusClass(metric.status)}`}>{prettyLabel(metric.status)}</span></div>{(metric.evidence || metric.reasoning) && <p className="mt-2 text-xs leading-5 text-secondary">{metric.evidence || metric.reasoning}</p>}</div>)}</div></div>}{tab === "actions" && <div className="mt-4 grid gap-3 lg:grid-cols-2"><div className="rounded-xl border border-soft bg-subtle/70 p-4"><div className="flex items-center gap-2"><MessageCircleMore size={16} className="text-insight" /><p className="text-xs font-semibold uppercase tracking-wide text-muted">Coaching summary</p></div><p className="mt-2 text-sm leading-6 text-primary">{analysis.coaching_summary || "No coaching summary is available."}</p></div><div className="rounded-xl border border-soft bg-subtle/70 p-4"><div className="flex items-center gap-2"><ListChecks size={16} className="text-insight" /><p className="text-xs font-semibold uppercase tracking-wide text-muted">Recommended actionables</p></div><div className="mt-3 flex flex-wrap gap-2">{(analysis.recommended_actionables ?? []).length ? analysis.recommended_actionables!.map((action) => <span key={action} className="rounded-full bg-insight-soft px-2.5 py-1.5 text-xs font-semibold capitalize text-insight">{prettyLabel(action)}</span>) : <span className="text-sm text-muted">No actionables detected.</span>}</div></div><div className="rounded-xl border border-soft bg-panel p-4 lg:col-span-2"><p className="text-xs font-semibold uppercase tracking-wide text-muted">Improvement areas</p><ul className="mt-3 space-y-2">{(analysis.improvement_areas ?? []).length ? analysis.improvement_areas!.map((area) => <li key={area} className="flex gap-2 text-sm leading-6 text-primary"><span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-violet-500" />{area}</li>) : <li className="text-sm text-muted">No specific improvement area was detected.</li>}</ul></div></div>}{tab === "details" && <div className="mt-4 grid gap-3 sm:grid-cols-2">{fields.map(([label, value]) => <div key={label} className="rounded-xl border border-soft bg-subtle/70 p-3"><p className="text-[11px] font-semibold uppercase tracking-wide text-muted">{label}</p><p className={`mt-1 text-sm leading-5 ${value ? "text-primary" : "italic text-muted"}`}>{value || "Not detected"}</p></div>)}</div>}{tab === "transcript" && <div className="mt-4"><div className="mb-2 flex items-center justify-between"><p className="text-xs font-semibold uppercase tracking-wide text-muted">{analysis.transcript_language ? `Language · ${analysis.transcript_language}` : "Transcript"}</p><span className="text-xs text-muted">{analysis.transcript ? "Transcribed" : "Not available"}</span></div><p className="max-h-96 overflow-y-auto whitespace-pre-wrap rounded-xl bg-subtle p-4 text-sm leading-6 text-primary">{analysis.transcript || "Transcript not available for this recording."}</p></div>}{tab === "summary" && <div className="mt-4"><p className="rounded-xl bg-subtle p-4 text-sm leading-6 text-primary">{analysis.summary || "Summary not available for this recording."}</p></div>}</div></div>;
+function MobileRow({ call, shown, isOpen, rec, ins, autoPlay, audioUrl, hasRec, hasIns, zoho, zohoOpen, canCall, onRow, onRec, onReanalyze, onZoho, onZohoChanged, onCall }: RowProps) {
+  const outcome = outcomeOf(call);
+  const o = OUTCOME[outcome];
+  const clickable = hasRec || hasIns;
+  const time = call.started_at ? timeFormat.format(new Date(call.started_at)).toLowerCase() : "—";
+  const meta = [call.agent_name, sourceOf(call), time].filter(Boolean).join(" · ");
+  return <div className="cl-mrow">
+    <div className="cl-mline" data-click={clickable} onClick={clickable ? onRow : undefined}>
+      <span className="cl-mico"><Direction call={call} size={17} /></span>
+      <span className="cl-num">{groupPhone(call.caller_number)}</span>
+      <span style={{ fontSize: 13, color: o.text }}>{o.label}</span>
+      <span className="cl-mmeta">{meta}</span>
+      {hasRec ? <span className="cl-mplay" onClick={(event) => event.stopPropagation()}><span style={{ fontFamily: "var(--font-mono)", fontSize: 12 }}>{talkOf(call)}</span><button type="button" className="cl-mbtn" aria-label={rec ? "Hide recording" : "Play recording"} aria-expanded={rec} onClick={onRec}><Play size={11} weight="fill" /></button></span>
+        : outcome !== "answered" ? <button type="button" className="cl-mbtn" data-v="call" aria-label="Call back" disabled={!canCall} onClick={(event) => { event.stopPropagation(); onCall(); }} style={{ justifySelf: "end" }}><PhoneCall size={14} /></button> : <span />}
+    </div>
+    {(hasRec || hasIns) && shown && <Collapse open={isOpen}><div className="cl-mbody">
+      {hasRec && rec && (audioUrl ? <CallPlayer compact url={audioUrl} fallbackSeconds={call.billable_seconds ?? 0} autoPlay={autoPlay} filename={call.recording?.filename} /> : <p style={{ margin: 0, fontSize: 12.5, color: "var(--l-muted)" }}>Preparing recording…</p>)}
+      {hasIns && ins && call.analysis && <Analysis call={call} onRetry={call.recording?.id ? onReanalyze : undefined} />}
+      {zoho && <button type="button" onClick={onZoho} aria-expanded={zohoOpen} style={{ border: 0, background: "transparent", padding: 0, textAlign: "left" }}><ZohoStatusBadge sync={zoho} /></button>}
+      {zohoOpen && zoho && <ZohoCallPanel sync={zoho} onChanged={onZohoChanged} />}
+    </div></Collapse>}
+  </div>;
 }
 
-function prettyLabel(value: string | null | undefined) {
-  if (!value) return "Not detected";
-  return value.replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
-}
-
-function ScoreTile({ label, value, suffix, icon }: { label: string; value: string | number; suffix?: string; icon: ReactNode }) {
-  return <div className="rounded-xl border border-soft bg-subtle/70 p-3"><div className="flex items-center justify-between"><p className="text-[11px] font-semibold uppercase tracking-wide text-muted">{label}</p><span className="text-insight">{icon}</span></div><p className="mt-2 text-xl font-semibold tracking-tight text-primary">{value}{suffix && <span className="ml-0.5 text-xs font-medium text-muted">{suffix}</span>}</p></div>;
-}
-
-function TrendingIcon() {
-  return <span className="text-sm font-bold text-insight">₹</span>;
-}
-
-function SummaryCard({ label, value, icon, tone = "blue" }: { label: string; value: string | number; icon: ReactNode; tone?: "blue" | "green" | "red" | "violet" }) {
-  const colors = { blue: "bg-cobalt/10 text-brand", green: "bg-success-soft text-success", red: "bg-danger-soft text-danger", violet: "bg-insight-soft text-insight" };
-  return <div className="flex items-center gap-2"><span className={`rounded-lg p-1.5 ${colors[tone]}`}>{icon}</span><span className="text-xs text-secondary">{label}</span><strong className="text-sm font-semibold text-primary">{value}</strong></div>;
-}
-
-function FilterSelect({ value, onChange, ariaLabel, children }: { value: string; onChange: (value: string) => void; ariaLabel: string; children: ReactNode }) {
-  return <select aria-label={ariaLabel} value={value} onChange={(event) => onChange(event.target.value)} className="min-w-0 rounded-xl border border-line bg-panel px-3 py-2.5 text-sm font-medium text-secondary outline-none focus:border-brand">{children}</select>;
+function FilterSelect({ value, onChange, ariaLabel, label, children }: { value: string; onChange: (value: string) => void; ariaLabel: string; label: string; children: ReactNode }) {
+  return <label className="cl-selbox"><Headset size={16} />{label}<CaretDown size={13} color="var(--l-faint)" /><select aria-label={ariaLabel} value={value} onChange={(event) => onChange(event.target.value)}>{children}</select></label>;
 }

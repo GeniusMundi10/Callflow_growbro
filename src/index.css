@@ -1,6 +1,7 @@
 @import "./ledger/fonts.css";
 @import "./ledger/tokens.css";
 @import "./ledger/ledger.css";
+@import "./ledger/callLogs.css";
 @tailwind base;
 @tailwind components;
 @tailwind utilities;

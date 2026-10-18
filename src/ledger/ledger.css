@@ -36,7 +36,7 @@
 .lg-toggle::after { content: ""; position: absolute; left: 2px; top: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--surface); transition: left 200ms var(--ease), background 200ms var(--ease); }
 .lg-toggle[aria-checked="true"] { background: var(--ink); }
 .lg-toggle[aria-checked="true"]::after { left: 16px; background: var(--accent); }
-.lg-input { display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 14px; background: var(--surface); border: 1px solid var(--hairline); border-radius: var(--r-input); color: var(--l-faint); font-size: 14px; }
+.lg-input { display: flex; align-items: center; gap: 10px; height: 42px; padding: 0 14px; background: var(--surface); border: 1px solid var(--hairline); border-radius: var(--r-input); color: var(--l-faint); font-size: 14px; }
 .lg-input input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--ink); font: inherit; }
 .lg-input:focus-within { border-color: var(--ink); box-shadow: 0 0 0 3px var(--focus-ring); }
 .lg-select { height: 40px; padding: 0 12px; border: 1px solid var(--border); border-radius: var(--r-input); background: transparent; color: var(--ink); font-size: 13px; }

@@ -1,0 +1,49 @@
+import type { LiveCall } from "../../lib/telephony";
+
+// Dev-only sample data for the harness (rows mirror the reference call-log artboards). Never imported by the app.
+const day = new Date(Date.now() - 24 * 3600 * 1000);
+const at = (h: number, m: number) => { const d = new Date(day); d.setHours(h, m, 0, 0); return d.toISOString(); };
+
+const METRICS: [string, string, string, boolean][] = [
+  ["Knowledge impartation", "KI", "knowledge_impartation", false], ["Price justification handling", "PJ", "price_justification", false], ["Negotiations", "NEG", "negotiations", false],
+  ["Existing client references", "ECR", "existing_client_references", false], ["Similar products served", "SPS", "similar_products", false], ["Similar state/city served", "SSS", "similar_state_city", false],
+  ["Similar industry served", "SIS", "similar_industry", false], ["Relevant upselling", "UP", "upselling", false], ["Relevant achievements/case studies", "CS", "case_studies", false],
+  ["Subtle expansion of fear", "SEF", "subtle_fear", false], ["Legal padded benefits", "LPB", "legal_benefits", false], ["Language matching", "LM", "language_matching", true],
+  ["Confidence inducement", "CI", "confidence_inducement", true], ["Dead air and senior help", "DASH", "dead_air", true], ["Documentation assurance", "DA", "documentation", true], ["Impatient or rude tone", "IT", "tone", true],
+];
+const metric_evaluations = METRICS.map(([label, prefix, metricId, hit]) => ({ metricId, label, prefix, mandatory: false, weight: 1, triggerPresent: null, status: hit ? "hit" : "not_applicable", evidence: null, reasoning: null, confidence: 1 }));
+
+const analysis = {
+  id: "an-2", recording_id: "rec-2", call_identity_id: null, transcript_status: "completed", analysis_status: "completed", analysis_error: null,
+  transcript: ["Agent: Hello, this is Bhavya.", "Customer: Hi, it is me. Are you free right now?", "Agent: Yes, tell me.", "Customer: Nothing much, I just wanted to check in. How is everything on your side?", "Agent: All good here, just finishing some work.", "Customer: Okay. Did you see the message I sent earlier?", "Agent: Not yet, I will check it after this call.", "Customer: Fine. Call me back in the evening then."].join("\n"),
+  transcript_language: "hi", customer_name: null, company_name: null, phone_number: "+919355700143", product_requirement: null, budget_range: null, timeline_for_purchase: null,
+  decision_maker_status: null, key_objections: null, next_follow_up_date: null, next_action_required: "callback",
+  summary: "The call was informal and did not focus on any business-related topics. The conversation was primarily personal and casual, with no clear sales discussion.",
+  sentiment: "neutral", lead_score: 0, estimated_revenue: null, revenue_category: "no_conversation", buying_signals: null, pain_points: null, competitor_mentions: null, compliance_or_risk_flags: null,
+  call_quality_score: null, buying_urgency: "unknown", potential_revenue_band: "unknown", lead_temperature: "unknown", lead_score_reason: "Buying urgency or potential revenue was not detected.",
+  metric_evaluations, efficacy_composite_score: 100, mandatory_subscore: 100, optional_subscore: 100, penalty_applied: 0, passed_gate: true, mandatory_all_hit: true, optional_hit_rate: 1,
+  negative_flag_count: 0, gate_reasoning: "Passed: mandatory metrics were handled, no negative flags were detected, and optional performance met the threshold.", efficacy_status: "excellent",
+  coaching_summary: null, improvement_areas: null, recommended_actionables: null, analyzed_by: "CallingFlow", analyzed_at: null, created_at: "", updated_at: "",
+};
+
+type Row = [string, string, string, string, string, number, string, boolean, boolean];
+const ROWS: Row[] = [
+  ["c1", "+919905850209", "Mobile sync", "Bhavya", "ANSWERED", 59, "18:20", true, true],
+  ["c2", "+917353833131", "Mobile sync", "Bhavya", "ANSWERED", 605, "17:44", true, true],
+  ["c3", "+916006758883", "Mobile sync", "Deepak Prasad", "ANSWERED", 27, "17:41", true, true],
+  ["c4", "+919811022734", "AEO Website", "Jatin", "NO ANSWER", 0, "17:12", false, false],
+  ["c5", "+918826510933", "MDR Google PPC", "Saiansh Arora", "ANSWERED", 221, "16:58", true, false],
+  ["c6", "+917042051876", "Youtube Legal Reg", "Himanshu Dubey", "FAILED", 0, "16:30", false, false],
+  ["c7", "+919311240568", "MDR Website", "Saiansh Arora", "ANSWERED", 378, "16:07", true, true],
+];
+
+export const sampleCalls = (agentOnlyName?: string): LiveCall[] => ROWS.map(([id, num, src, agent, disposition, secs, hm, rec, ins]) => {
+  const [h, m] = hm.split(":").map(Number);
+  return {
+    id, record_key: id, call_identity_id: null, started_at: at(h, m), answered_at: null, ended_at: null, duration_seconds: secs, billable_seconds: secs, disposition, caller_name: null, caller_number: num, called_number: null,
+    context: src === "Mobile sync" ? "mobile-import" : null, channel: null, destination_channel: null, last_app: null, last_data: null, unique_id: id, linked_id: id, direction: "inbound", did_e164: null,
+    source_name: src, agent_name: agentOnlyName ?? agent, client_name: null,
+    recording: rec ? { id: `rec-${id}`, upload_status: "uploaded", storage_path: `p/${id}.wav`, filename: `${id}.wav`, size_bytes: 9000 } : null,
+    analysis: ins ? { ...analysis, id: `an-${id}`, recording_id: `rec-${id}`, ...(id === "c2" ? {} : { metric_evaluations }) } : null,
+  } as unknown as LiveCall;
+});

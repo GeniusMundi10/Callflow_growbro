@@ -45,7 +45,8 @@ export default {
         surface: "rgb(var(--subtle) / <alpha-value>)",
       },
       fontFamily: {
-        sans: ["Inter", "-apple-system", "Segoe UI", "sans-serif"],
+        sans: ["Geist", "system-ui", "sans-serif"],
+        mono: ["Geist Mono", "ui-monospace", "monospace"],
       },
     },
   },

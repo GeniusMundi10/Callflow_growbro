@@ -23,6 +23,7 @@ describe("workspace appearance", () => {
     expect(classes.dark).toBe(true);
     expect(root.style.colorScheme).toBe("dark");
     expect(root.dataset.appearance).toBe("dark");
+    expect(root.dataset.theme).toBe("dark");
     applyAppearance(root as unknown as HTMLElement, "light");
     expect(classes.dark).toBe(false);
   });

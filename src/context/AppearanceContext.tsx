@@ -8,7 +8,7 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     applyAppearance(document.documentElement, appearance);
     saveAppearance(window.localStorage, appearance);
-    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", appearance === "dark" ? "#0b101b" : "#f5f7fb");
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", appearance === "dark" ? "#141311" : "#F6F4EF");
   }, [appearance]);
   useEffect(() => {
     const sync = (event: StorageEvent) => { if (event.key === APPEARANCE_KEY) setAppearance(event.newValue === "dark" ? "dark" : "light"); };

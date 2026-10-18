@@ -21,6 +21,7 @@ const CallLogsPage = lazy(() => import("./pages/admin/CallLogsPage"));
 const ClientsPage = lazy(() => import("./pages/admin/ClientsPage"));
 const ZohoSyncPage = lazy(() => import("./pages/admin/ZohoSyncPage"));
 const AgentDashboard = lazy(() => import("./pages/agent/AgentDashboard"));
+const TokensPage = lazy(() => import("./pages/dev/TokensPage"));
 const ContactsPage = lazy(() => import("./pages/agent/ContactsPage"));
 import { captureZohoDialFromUrl } from "./lib/zohoSync";
 
@@ -39,6 +40,7 @@ function AppRoutes() {
         <Route path="/" element={<RootRedirect />} />
         <Route path="/login" element={<Login />} />
         <Route path="/home" element={<HomePage />} />
+        {import.meta.env.DEV && <Route path="/dev/tokens" element={<TokensPage />} />}
 
         <Route element={<ProtectedRoute role="admin"><DashboardLayout /></ProtectedRoute>}>
           <Route path="/admin" element={<AdminDashboard />} />

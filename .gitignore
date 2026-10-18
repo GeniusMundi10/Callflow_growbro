@@ -13,3 +13,6 @@ docs/fixes/
 
 # Built Android packages
 *.apk
+
+# Ledger design handoff (reference only, used while building)
+design_handoff_callingflow_ledger/

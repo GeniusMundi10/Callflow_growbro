@@ -1,0 +1,29 @@
+/* Verbatim from the handoff, except --muted/--faint/--success/--danger are renamed --l-* to avoid clashing with the legacy RGB-triplet tokens in index.css. */
+:root{
+ --bg:#F6F4EF;--surface:#FFFFFF;--chip:#ECE9E2;--hairline:#E4E0D8;--border:#DAD6CD;
+ --ink:#161513;--text-2:#4A4741;--l-muted:#6B675F;--l-faint:#8A857B;--disabled:#B9B4A9;
+ --accent:#F5901E;--accent-text:#B85E00;--accent-hover:#E07B12;--accent-soft:#FBF1E0;
+ --l-success:#3E7A50;--success-dot:#3E9A5B;--success-bg:#E7F2EA;--success-text:#2F6B43;--answer:#2E9456;
+ --warn-bg:#FBF1E0;--warn-text:#6B4A12;--l-danger:#B3353B;--danger-bg:#FBEDEC;--danger-border:#F0C9C6;
+ --wave:#C9C4BA;--scrim:rgba(22,21,19,.5);
+ --font-ui:'Geist',system-ui,sans-serif;--font-mono:'Geist Mono',ui-monospace,monospace;
+ --r-btn:8px;--r-input:9px;--r-card:12px;--r-panel:14px;--r-modal:20px;--r-pill:99px;
+ --shadow-pill:0 14px 34px rgba(22,21,19,.3);--shadow-modal:0 30px 80px rgba(0,0,0,.34);
+ --ease:cubic-bezier(.4,0,.2,1);
+ --sync-amber:#B85E00;--sync-red:#B3402A;--sync-red-bg:#FBEAE5;--sync-track:#E4E0D8;
+ --bar-bg:#161513;--bar-border:#161513;--bar-icon:#CFCAC0;
+ --ring-green:rgba(62,154,91,.2);--focus-ring:rgba(22,21,19,.06);
+ --dur-expand:380ms;--dur-height:320ms;--dur-nav:320ms;--dur-ring:2.4s;--dur-shake:1.8s;--dur-dot:1.2s;--dur-shimmer:1.4s;--dur-sync-loop:12s;
+}
+[data-theme="dark"]{
+ --bg:#141311;--surface:#1D1C19;--chip:#26241f;--hairline:#2f2d28;--border:#3a3832;
+ --ink:#F2EFE8;--text-2:#cfcac0;--l-muted:#a8a398;--l-faint:#8A857B;--disabled:#8A857B;
+ --accent:#F5901E;--accent-text:#f5a04a;--accent-hover:#E07B12;--accent-soft:#2e2414;
+ --l-success:#6fbf8a;--success-dot:#3E9A5B;--success-bg:#17291d;--success-text:#7fcb98;--answer:#2E9456;
+ --warn-bg:#2e2414;--warn-text:#e8c98a;--l-danger:#ff8a8f;--danger-bg:#2d1a1b;--danger-border:#5a2f31;
+ --wave:#4A473F;--scrim:rgba(8,7,6,.68);
+ --shadow-pill:0 14px 34px rgba(0,0,0,.5);
+ --sync-amber:#F5901E;--sync-red:#E58A78;--sync-red-bg:#2a1a16;--sync-track:#2f2d28;
+ --bar-bg:#26241f;--bar-border:#3a3832;--bar-icon:#a8a398;
+ --ring-green:rgba(111,191,138,.2);--focus-ring:rgba(0,0,0,.4);
+}

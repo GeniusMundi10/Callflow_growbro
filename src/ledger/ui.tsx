@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type HTMLAttributes, type InputHTMLAttributes, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type HTMLAttributes, type InputHTMLAttributes, type ReactNode } from "react";
 
 type BtnVariant = "ink" | "outline" | "accent" | "accent-outline" | "danger-soft" | "answer";
 
@@ -51,7 +51,16 @@ export function ThinScroll({ className = "", ...p }: HTMLAttributes<HTMLDivEleme
 
 /** Expand/collapse: grid-template-rows 0fr<->1fr plus opacity. Children stay mounted. */
 export function Collapse({ open, children }: { open: boolean; children: ReactNode }) {
-  return <div className="lg-collapse" data-open={open} aria-hidden={!open}><div>{children}</div></div>;
+  // A Collapse that mounts already open would just appear. Commit it closed, force a style flush, then open it before paint, so the transition runs.
+  const box = useRef<HTMLDivElement>(null);
+  const [armed, setArmed] = useState(!open);
+  useLayoutEffect(() => {
+    if (armed) return;
+    void box.current?.offsetHeight;
+    setArmed(true);
+  }, [armed]);
+  const on = open && armed;
+  return <div ref={box} className="lg-collapse" data-open={on} aria-hidden={!on}><div>{children}</div></div>;
 }
 
 /** Animates its height to the content height (ResizeObserver), capped at `max` and scrolling past it. */

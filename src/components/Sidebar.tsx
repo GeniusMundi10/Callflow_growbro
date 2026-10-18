@@ -1,8 +1,9 @@
 import { NavLink } from "react-router-dom";
 import { AddressBook, Headset, PhoneList, PlugsConnected, Signpost, SquaresFour } from "@phosphor-icons/react";
 import type { Icon } from "@phosphor-icons/react";
+import { SignOut } from "@phosphor-icons/react";
 import { useAuth } from "../context/AuthContext";
-import { Avatar } from "../ledger/ui";
+import { Avatar, IconButton } from "../ledger/ui";
 import { AccountActions } from "./AccountActions";
 import logo from "../assets/elt-logo.png";
 
@@ -26,7 +27,7 @@ export function BrandLogo({ height }: { height: number }) {
 }
 
 export function Sidebar() {
-  const { user } = useAuth();
+  const { user, logout } = useAuth();
   if (!user) return null;
   const admin = user.role === "admin";
   return <aside className="hidden md:flex" style={{ width: 232, flex: "none", flexDirection: "column", gap: 28, padding: "26px 18px", borderRight: "1px solid var(--hairline)", background: "var(--bg)", color: "var(--ink)" }}>
@@ -39,11 +40,12 @@ export function Sidebar() {
         <NavLink key={to} to={to} end={end}>{({ isActive }) => <><I size={18} weight={isActive ? "fill" : "regular"} />{label}{to === "/admin/zoho" && <span aria-hidden style={{ marginLeft: "auto", width: 6, height: 6, borderRadius: "50%", background: "var(--success-dot)" }} />}</>}</NavLink>
       ))}
     </nav>
-    <div style={{ marginTop: "auto" }}>
-      <AccountActions up menuAvatar={<div style={{ display: "flex", alignItems: "center", gap: 10, padding: "0 6px" }}>
+    <div style={{ marginTop: "auto", display: "flex", alignItems: "center", gap: 6 }}>
+      <div style={{ flex: 1, minWidth: 0 }}><AccountActions up menuAvatar={<div style={{ display: "flex", alignItems: "center", gap: 10, padding: "0 6px" }}>
         <Avatar name={user.name} />
         <div style={{ display: "flex", flexDirection: "column", minWidth: 0 }}><span style={{ fontSize: 13, fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{user.name}</span><span style={{ fontSize: 11, color: "var(--l-faint)" }}>Powered by growbro.ai</span></div>
-      </div>} />
+      </div>} /></div>
+      <IconButton label="Log out" onClick={() => void logout()}><SignOut size={16} /></IconButton>
     </div>
   </aside>;
 }

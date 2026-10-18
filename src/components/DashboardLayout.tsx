@@ -39,7 +39,7 @@ export function DashboardLayout() {
   useEffect(() => { main.current?.scrollTo(0, 0); }, [path]);
 
   return (
-    <div className="flex h-screen overflow-hidden" style={{ background: "var(--bg)", color: "var(--ink)" }}>
+    <div className="relative flex h-screen overflow-hidden" style={{ background: "var(--bg)", color: "var(--ink)" }}>
       <Sidebar />
       <div className="flex min-w-0 flex-1 flex-col">
         <Topbar />

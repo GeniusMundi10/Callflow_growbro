@@ -87,6 +87,18 @@ export default function CallLogsPage({ agentOnly = false }: { agentOnly?: boolea
   const [audioUrls, setAudioUrls] = useState<Record<string, { url: string; expiresAt: number }>>({});
   const [zohoId, setZohoId] = useState<string | null>(null);
   const [confirmId, setConfirmId] = useState<string | null>(null);
+  // The row that was open stays mounted while it collapses, instead of vanishing the moment another row opens.
+  const [closingId, setClosingId] = useState<string | null>(null);
+  const lastOpenId = useRef<string | null>(null);
+  useEffect(() => {
+    const previous = lastOpenId.current;
+    lastOpenId.current = open.id;
+    if (!previous || previous === open.id) return;
+    const t = window.setTimeout(() => setClosingId((c) => (c === previous ? null : c)), 600);
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setClosingId(previous);
+    return () => window.clearTimeout(t);
+  }, [open.id]);
   const [retryingAnalysisId, setRetryingAnalysisId] = useState<string | null>(null);
 
   // Transcript and per-metric evidence are not in the list payload (egress); fetch them when a panel opens.
@@ -270,7 +282,7 @@ export default function CallLogsPage({ agentOnly = false }: { agentOnly?: boolea
         {desktop && <div className="cl-cols" data-agent={agentOnly}><span>TIME</span><span /><span>CALLER</span><span>{agentOnly ? "SOURCE" : "AGENT"}</span><span style={{ textAlign: "right" }}>TALK</span><span>AVAILABLE</span><span>OUTCOME</span><span /></div>}
         {groupCalls.map((call) => {
           const c = withDetail(call);
-          const rowProps = { call: c, agentOnly, shown: open.id === call.id, isOpen: isOpen(call), rec: open.id === call.id && open.rec, ins: open.id === call.id && open.ins, autoPlay: open.id === call.id && open.play, audioUrl: audioUrls[call.id]?.url, hasRec: hasRecording(call), hasIns: hasInsights(call), confirm: confirmId === call.id, retrying: retryingAnalysisId === call.recording?.id, zoho: zohoByKey[zohoKey(call) ?? ""] ?? null, zohoOpen: zohoId === call.id, canCall };
+          const rowProps = { call: c, agentOnly, shown: open.id === call.id || closingId === call.id, isOpen: isOpen(call), rec: open.id === call.id && open.rec, ins: open.id === call.id && open.ins, autoPlay: open.id === call.id && open.play, audioUrl: audioUrls[call.id]?.url, hasRec: hasRecording(call), hasIns: hasInsights(call), confirm: confirmId === call.id, retrying: retryingAnalysisId === call.recording?.id, zoho: zohoByKey[zohoKey(call) ?? ""] ?? null, zohoOpen: zohoId === call.id, canCall };
           const handlers = { onRow: () => toggleRow(call), onRec: () => toggleRec(call), onIns: () => toggleIns(call), onConfirm: () => setConfirmId(confirmId === call.id ? null : call.id), onReanalyze: (force: boolean) => { setConfirmId(null); if (call.recording?.id) void retryAnalysis(call.recording.id, force); }, onZoho: () => setZohoId(zohoId === call.id ? null : call.id), onZohoChanged: () => void queryClient.invalidateQueries({ queryKey: ["zohoCalls"] }), onCall: () => callBack(call) };
           return <Fragment key={call.id}>{desktop ? <DesktopRow {...rowProps} {...handlers} /> : <MobileRow {...rowProps} {...handlers} />}</Fragment>;
         })}
@@ -330,13 +342,13 @@ function DesktopRow({ call, agentOnly, shown, isOpen, rec, ins, autoPlay, audioU
       </div>
     </div>
     {confirm && <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "10px 14px", margin: "0 0 14px", background: "var(--warn-bg)", color: "var(--warn-text)", borderRadius: 10, fontSize: 12.5 }}><span style={{ flex: 1 }}>Re-run analysis for this call only? Current insights will be replaced.</span><Button variant="outline" sm onClick={onConfirm}>Cancel</Button><Button sm disabled={retrying} onClick={() => onReanalyze(true)}><ArrowsClockwise size={14} />Reanalyze</Button></div>}
-    {hasRec && shown && <Collapse open={rec}>{audioUrl ? <CallPlayer url={audioUrl} fallbackSeconds={call.billable_seconds ?? 0} autoPlay={autoPlay} filename={call.recording?.filename} /> : <p style={{ margin: 0, padding: "0 0 16px 120px", fontSize: 12.5, color: "var(--l-muted)" }}>Preparing recording…</p>}</Collapse>}
+    {hasRec && shown && <Collapse open={rec}>{audioUrl ? <CallPlayer url={audioUrl} fallbackSeconds={call.billable_seconds ?? 0} autoPlay={autoPlay} filename={call.recording?.filename} /> : <p style={{ margin: 0, height: 44, boxSizing: "border-box", padding: "0 0 16px 120px", fontSize: 12.5, color: "var(--l-muted)" }}>Preparing recording…</p>}</Collapse>}
     {hasIns && shown && call.analysis && <Collapse open={ins}><Analysis call={call} /></Collapse>}
     {zohoOpen && zoho && <div style={{ padding: "0 0 20px" }}><ZohoCallPanel sync={zoho} onChanged={onZohoChanged} /></div>}
   </div>;
 }
 
-function MobileRow({ call, shown, isOpen, rec, ins, autoPlay, audioUrl, hasRec, hasIns, zoho, zohoOpen, canCall, onRow, onRec, onReanalyze, onZoho, onZohoChanged, onCall }: RowProps) {
+function MobileRow({ call, shown, rec, ins, autoPlay, audioUrl, hasRec, hasIns, zoho, zohoOpen, canCall, onRow, onRec, onReanalyze, onZoho, onZohoChanged, onCall }: RowProps) {
   const outcome = outcomeOf(call);
   const o = OUTCOME[outcome];
   const clickable = hasRec || hasIns;
@@ -351,12 +363,12 @@ function MobileRow({ call, shown, isOpen, rec, ins, autoPlay, audioUrl, hasRec, 
       {hasRec ? <span className="cl-mplay" onClick={(event) => event.stopPropagation()}><span style={{ fontFamily: "var(--font-mono)", fontSize: 12 }}>{talkOf(call)}</span><button type="button" className="cl-mbtn" aria-label={rec ? "Hide recording" : "Play recording"} aria-expanded={rec} onClick={onRec}><Play size={11} weight="fill" /></button></span>
         : outcome !== "answered" ? <button type="button" className="cl-mbtn" data-v="call" aria-label="Call back" disabled={!canCall} onClick={(event) => { event.stopPropagation(); onCall(); }} style={{ justifySelf: "end" }}><PhoneCall size={14} /></button> : <span />}
     </div>
-    {(hasRec || hasIns) && shown && <Collapse open={isOpen}><div className="cl-mbody">
-      {hasRec && rec && (audioUrl ? <CallPlayer compact url={audioUrl} fallbackSeconds={call.billable_seconds ?? 0} autoPlay={autoPlay} filename={call.recording?.filename} /> : <p style={{ margin: 0, fontSize: 12.5, color: "var(--l-muted)" }}>Preparing recording…</p>)}
-      {hasIns && ins && call.analysis && <Analysis call={call} onRetry={call.recording?.id ? onReanalyze : undefined} />}
-      {zoho && <button type="button" onClick={onZoho} aria-expanded={zohoOpen} style={{ border: 0, background: "transparent", padding: 0, textAlign: "left" }}><ZohoStatusBadge sync={zoho} /></button>}
-      {zohoOpen && zoho && <ZohoCallPanel sync={zoho} onChanged={onZohoChanged} />}
-    </div></Collapse>}
+    {hasRec && shown && <Collapse open={rec}><div style={{ padding: "2px 0 14px" }}>{audioUrl ? <CallPlayer compact url={audioUrl} fallbackSeconds={call.billable_seconds ?? 0} autoPlay={autoPlay} filename={call.recording?.filename} /> : <p style={{ margin: 0, height: 30, fontSize: 12.5, color: "var(--l-muted)" }}>Preparing recording…</p>}</div></Collapse>}
+    {hasIns && shown && call.analysis && <Collapse open={ins}><div style={{ padding: "2px 0 16px" }}><Analysis call={call} onRetry={call.recording?.id ? onReanalyze : undefined} /></div></Collapse>}
+    {shown && (zoho || zohoOpen) && zoho && <div className="cl-mbody">
+      <button type="button" onClick={onZoho} aria-expanded={zohoOpen} style={{ border: 0, background: "transparent", padding: 0, textAlign: "left" }}><ZohoStatusBadge sync={zoho} /></button>
+      {zohoOpen && <ZohoCallPanel sync={zoho} onChanged={onZohoChanged} />}
+    </div>}
   </div>;
 }
 

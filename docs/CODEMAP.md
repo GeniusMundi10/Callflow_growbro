@@ -2,7 +2,7 @@
 
 > Read this first. 10-minute orientation. Source of truth for *where things live*.
 > Keep it current: run `npm run map:check` after any pull/merge/new file (see "Keeping this fresh").
-> Last full audit: 2026-10-17 (per-call Reanalyze on /api/analytics/retry; 5 s mobile sync, unified recording names, folder-driven import; username login added; HR/Ops teams + Minutes of Meeting analysis) @ `origin/main` (v1.8.0, Play release prep) merged with the performance pass (shared layout, query hooks, code splitting, day-wise call paging) (branch `Rumman/fixes`).
+> Ledger revamp steps 1-3 (tokens, primitives, shell) 2026-10-19. Last full audit: 2026-10-17 (per-call Reanalyze on /api/analytics/retry; 5 s mobile sync, unified recording names, folder-driven import; username login added; HR/Ops teams + Minutes of Meeting analysis) @ `origin/main` (v1.8.0, Play release prep) merged with the performance pass (shared layout, query hooks, code splitting, day-wise call paging) (branch `Rumman/fixes`).
 
 ## 1. What it is
 A browser + Android softphone and call-ops console for ELT Corporate sales agents.
@@ -205,6 +205,8 @@ Front-end uses only the **publishable key** (hardcoded fallback in `lib/auth.ts`
 | `lib/callProgress.ts`, `routing.ts`, `contacts.ts`, `registration.ts`, `registerAccount.ts`, `appearance.ts`, `apiUrl.ts` | small pure helpers (most have `*.test.ts`); `apiUrl` prefixes API base for native app |
 | `data/mockData.ts` | `AVATAR_COLORS` for auth (rest is legacy seed data) |
 | `components/` | `MinutesPanel` (MoM view for HR/Ops calls), `DashboardLayout`, `PageFallback`, `Sidebar`, `Topbar`, `MobileNav`, `CorporateFooter`, `Logo`, `AppearanceToggle`, `Modal`, `ui.tsx` (shared primitives), `DashboardPhone` (dial pad), `ZohoCallPanel`, `ZohoDialBanner`, `MobileCallSyncPanel` |
+| `ledger/` | **Ledger design layer** (revamp, `docs/revamp-plan.md`): `tokens.css` (handoff tokens; `--muted/--faint/--success/--danger` renamed `--l-*` to avoid legacy clashes), `fonts.css` (self-hosted Geist), `ledger.css` + `ui.tsx` (Button, IconButton, StatusChip, OutcomeDot, MonoLabel, Segmented, Toggle, SearchInput, Avatar, Kpi, ThinScroll, Collapse, AutoHeight). Legacy RGB-triplet vars in `index.css` are remapped to the Ledger palette, so unrebuilt pages already use it. `AccountActions.tsx` = theme/password/logout shared by Sidebar + mobile Topbar |
+| `pages/dev/` | dev-only: `/dev/tokens` swatches/primitives page (route only when `import.meta.env.DEV`); `dev-shell.html` + `shell-main.tsx` render the shell with a stub user (`/dev-shell.html?role=admin|agent&at=/admin/calls`) |
 | `routes/ProtectedRoute.tsx` | role guard |
 | `index.css`, `tailwind.config.js` | theme tokens (CSS vars, light/dark), Tailwind 3 |
 

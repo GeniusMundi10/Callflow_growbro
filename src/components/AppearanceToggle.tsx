@@ -1,10 +1,11 @@
-import { Moon, Sun } from "lucide-react";
+import { Moon, Sun } from "@phosphor-icons/react";
 import { useAppearance } from "../context/AppearanceContext";
+import { IconButton } from "../ledger/ui";
 
 export function AppearanceToggle() {
   const { appearance, toggleAppearance } = useAppearance();
   const dark = appearance === "dark";
-  return <button type="button" onClick={toggleAppearance} aria-label={dark ? "Switch to light mode" : "Switch to dark mode"} title={dark ? "Switch to light mode" : "Switch to dark mode"} aria-pressed={dark} className="appearance-toggle inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-line bg-panel text-muted transition hover:border-cobalt/40 hover:text-cobalt">{dark ? <Sun size={16} /> : <Moon size={16} />}</button>;
+  return <IconButton label={dark ? "Switch to light mode" : "Switch to dark mode"} aria-pressed={dark} onClick={toggleAppearance} className="appearance-toggle">{dark ? <Sun size={16} /> : <Moon size={16} />}</IconButton>;
 }
 
 export function PoweredBy() {

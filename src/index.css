@@ -1,5 +1,6 @@
 @import "./ledger/fonts.css";
 @import "./ledger/tokens.css";
+@import "./ledger/ledger.css";
 @tailwind base;
 @tailwind components;
 @tailwind utilities;

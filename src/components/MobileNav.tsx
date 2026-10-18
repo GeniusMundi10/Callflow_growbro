@@ -1,48 +1,45 @@
-import { NavLink } from "react-router-dom";
-import { Hash, History, LayoutDashboard, UserRound, Users, Workflow } from "lucide-react";
+import { useLayoutEffect, useRef, useState } from "react";
+import { Link, matchPath, useLocation } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
+import { adminLinks, agentLinks } from "./Sidebar";
 
-const adminLinks = [
-  { to: "/admin", label: "Dashboard", icon: LayoutDashboard, end: true },
-  { to: "/admin/numbers", label: "Numbers", icon: Hash },
-  { to: "/admin/agents", label: "Agents", icon: Users },
-  { to: "/admin/calls", label: "Call logs", icon: History },
-  { to: "/admin/clients", label: "Clients", icon: UserRound },
-  { to: "/admin/zoho", label: "Zoho", icon: Workflow },
-];
-
-const agentLinks = [
-  { to: "/agent", label: "Calling desk", icon: LayoutDashboard, end: true },
-  { to: "/agent/calls", label: "Call logs", icon: History },
-  { to: "/agent/contacts", label: "Contacts", icon: UserRound },
-];
-
+/** Floating pill bar (option 1c): one orange pill slides under the active item; its label expands. Maths in docs/03-mobile-nav-spec.md. */
 export function MobileNav() {
   const { user } = useAuth();
-  if (!user) return null;
-  const links = user.role === "admin" ? adminLinks : agentLinks;
+  const { pathname } = useLocation();
+  const bar = useRef<HTMLElement>(null);
+  const labels = useRef<(HTMLSpanElement | null)[]>([]);
+  const [m, setM] = useState({ w: 0, tw: [] as number[] });
+  const links = user?.role === "admin" ? adminLinks : agentLinks;
+  const active = Math.max(0, links.findIndex((l) => matchPath({ path: l.to, end: !!l.end }, pathname)));
 
-  return (
-    <nav className={`mobile-bottom-nav fixed inset-x-0 bottom-0 z-40 grid border-t border-line bg-panel/95 shadow-lg backdrop-blur md:hidden ${user.role === "admin" ? "grid-cols-6" : "grid-cols-3"}`}>
-      {links.map(({ to, label, icon: Icon, end }) => (
-        <NavLink
-          key={to}
-          to={to}
-          end={end}
-          className={({ isActive }) =>
-            `flex min-h-16 flex-col items-center justify-center gap-1 px-1 text-[10px] font-medium transition-colors ${
-              isActive ? "text-brand" : "text-muted"
-            }`
-          }
-        >
-          {({ isActive }) => (
-            <>
-              <Icon size={19} strokeWidth={isActive ? 2.5 : 1.8} />
-              <span className="truncate">{label}</span>
-            </>
-          )}
-        </NavLink>
-      ))}
+  useLayoutEffect(() => {
+    const el = bar.current;
+    if (!el) return;
+    const measure = () => setM({ w: el.clientWidth, tw: labels.current.map((l) => l?.scrollWidth ?? 0) });
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    void document.fonts?.ready.then(measure);
+    return () => ro.disconnect();
+  }, [links.length]);
+
+  if (!user) return null;
+  const widths = links.map((_, i) => (i === active ? 32 + 19 + 7 + (m.tw[i] ?? 0) : 42));
+  const sum = widths.reduce((a, b) => a + b, 0);
+  const gap = links.length > 1 ? Math.max(0, (m.w - 16 - sum) / (links.length - 1)) : 0;
+  const left = 8 + widths.slice(0, active).reduce((a, b) => a + b, 0) + gap * active;
+
+  return <div className="fixed inset-x-0 bottom-0 z-40 md:hidden" style={{ padding: "10px 16px calc(22px + env(safe-area-inset-bottom))", background: "var(--bg)" }}>
+    <nav ref={bar} aria-label="Workspace navigation" className="lg-pillbar">
+      <span aria-hidden className="lg-pill" style={{ left, width: widths[active] }} />
+      {links.map(({ to, label, short, icon: I }, i) => {
+        const on = i === active;
+        return <Link key={to} to={to} aria-current={on ? "page" : undefined} aria-label={label} className="lg-pillitem" style={{ width: widths[i] }}>
+          <I size={on ? 19 : 21} weight={on ? "fill" : "regular"} />
+          <span ref={(el) => { labels.current[i] = el; }} style={{ maxWidth: on ? m.tw[i] : 0, marginLeft: on ? 7 : 0, opacity: on ? 1 : 0 }}>{short ?? label}</span>
+        </Link>;
+      })}
     </nav>
-  );
+  </div>;
 }

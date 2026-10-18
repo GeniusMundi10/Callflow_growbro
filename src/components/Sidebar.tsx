@@ -39,12 +39,11 @@ export function Sidebar() {
         <NavLink key={to} to={to} end={end}>{({ isActive }) => <><I size={18} weight={isActive ? "fill" : "regular"} />{label}{to === "/admin/zoho" && <span aria-hidden style={{ marginLeft: "auto", width: 6, height: 6, borderRadius: "50%", background: "var(--success-dot)" }} />}</>}</NavLink>
       ))}
     </nav>
-    <div style={{ marginTop: "auto", display: "flex", flexDirection: "column", gap: 12 }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "0 6px" }}>
+    <div style={{ marginTop: "auto" }}>
+      <AccountActions up menuAvatar={<div style={{ display: "flex", alignItems: "center", gap: 10, padding: "0 6px" }}>
         <Avatar name={user.name} />
-        <div style={{ display: "flex", flexDirection: "column", minWidth: 0 }}><span style={{ fontSize: 13, fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{user.name}</span><a href="https://growbro.ai" target="_blank" rel="noreferrer" style={{ fontSize: 11, color: "var(--l-faint)", textDecoration: "none" }}>Powered by growbro.ai</a></div>
-      </div>
-      <div style={{ padding: "0 6px" }}><AccountActions /></div>
+        <div style={{ display: "flex", flexDirection: "column", minWidth: 0 }}><span style={{ fontSize: 13, fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{user.name}</span><span style={{ fontSize: 11, color: "var(--l-faint)" }}>Powered by growbro.ai</span></div>
+      </div>} />
     </div>
   </aside>;
 }

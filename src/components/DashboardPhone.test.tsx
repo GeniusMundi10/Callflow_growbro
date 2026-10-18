@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { DashboardPhone } from "./DashboardPhone";
+import { IncomingCallOverlay } from "./IncomingCallOverlay";
 
 const { phone } = vi.hoisted(() => ({ phone: { state: "registered", message: "Ready for calls", mediaMessage: "", callPhase: "idle", remoteName: "+919000000000", incoming: null as object | null, destination: "+919000000000", setDestination: vi.fn(), dial: vi.fn(), answer: vi.fn(), reject: vi.fn(), hangup: vi.fn(), reconnect: vi.fn() } }));
 vi.mock("../context/WebCallContext", () => ({ useWebCall: () => phone, useDialDestination: () => phone }));
@@ -24,11 +25,10 @@ describe("calling desk visual states", () => {
     const html = renderToStaticMarkup(<DashboardPhone />);
     expect(html).toContain("End call"); expect(html).toContain('role="alert"'); expect(html).toContain(phone.mediaMessage);
   });
-  it("retains incoming answer and decline actions", () => {
+  it("leaves incoming calls to the full-screen overlay", () => {
     phone.state = "incoming"; phone.incoming = {};
-    const html = renderToStaticMarkup(<DashboardPhone />);
-    expect(html).toContain("Incoming call"); expect(html).toContain("Answer"); expect(html).toContain("Decline");
-    expect(phone.answer).not.toHaveBeenCalled();
+    expect(renderToStaticMarkup(<DashboardPhone />)).not.toContain("Answer");
+    expect(renderToStaticMarkup(<IncomingCallOverlay caller="+919000000000" onAnswer={phone.answer} onDecline={phone.reject} />)).toContain("Answer call");
   });
   it("does not portray offline calling as ready", () => {
     const html = markup("offline");

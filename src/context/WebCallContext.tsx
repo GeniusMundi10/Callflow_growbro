@@ -1,3 +1,4 @@
+import { IncomingCallOverlay } from "../components/IncomingCallOverlay";
 import { apiUrl } from "../lib/apiUrl";
 import {
   createContext,
@@ -9,11 +10,6 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import {
-  BellRing,
-  Phone,
-  PhoneOff,
-} from "lucide-react";
 import type { Invitation, Registerer, RegistererState, Session, TransportState, UserAgent } from "sip.js";
 import { useAuth } from "./AuthContext";
 import { useLiveReload } from "../lib/liveData";
@@ -61,9 +57,9 @@ interface WebCallContextValue {
   hangup: () => Promise<void>;
 }
 
-const WebCallContext = createContext<WebCallContextValue | null>(null);
+export const WebCallContext = createContext<WebCallContextValue | null>(null);
 /** The dial-pad text changes on every keystroke, so it lives in its own context: typing re-renders only the dial pad. */
-const DestinationContext = createContext<{ destination: string; setDestination: (value: string) => void } | null>(null);
+export const DestinationContext = createContext<{ destination: string; setDestination: (value: string) => void } | null>(null);
 const WSS_SERVER = "wss://telephone.eltcorporate.com:8089/ws";
 const SIP_DOMAIN = "telephone.eltcorporate.com";
 const WEBRTC_LOCK_TTL_MS = 15000;
@@ -826,31 +822,7 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
     <WebCallContext.Provider value={value}>
       <DestinationContext.Provider value={destinationValue}>
       {children}
-      {incoming && (
-        <div
-          className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-[2px]"
-          role="alertdialog"
-          aria-live="assertive"
-          aria-label="Incoming browser call"
-        >
-          <div className="w-full max-w-md rounded-3xl border border-red-200 bg-white p-6 text-center shadow-2xl shadow-red-950/25 ring-8 ring-red-100/70 sm:p-8">
-            <div className="live-dot mx-auto flex h-20 w-20 items-center justify-center rounded-full bg-red-50 text-red-600">
-              <BellRing size={36} />
-            </div>
-            <p className="mt-5 text-xs font-bold uppercase tracking-[0.2em] text-red-500">Incoming browser call</p>
-            <p className="mt-2 truncate text-2xl font-semibold text-ink">{remoteName || "Incoming caller"}</p>
-            <p className="mt-2 text-sm leading-relaxed text-slate-500">Your browser phone is ringing. Answer to speak or decline the call.</p>
-            <div className="mt-7 grid grid-cols-2 gap-3">
-              <button onClick={() => void reject()} className="inline-flex items-center justify-center gap-2 rounded-2xl bg-red-50 px-4 py-3.5 text-sm font-semibold text-red-700 hover:bg-red-100">
-                <PhoneOff size={18} /> Decline
-              </button>
-              <button onClick={() => void answer()} className="inline-flex items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-4 py-3.5 text-sm font-semibold text-white hover:bg-emerald-700">
-                <Phone size={18} /> Answer
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {incoming && <IncomingCallOverlay caller={remoteName} onAnswer={() => void answer()} onDecline={() => void reject()} />}
       <audio ref={audioRef} autoPlay className="hidden" />
       </DestinationContext.Provider>
     </WebCallContext.Provider>

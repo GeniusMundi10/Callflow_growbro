@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { BatteryCharging, CheckCircle2, FolderOpen, Loader2, PhoneCall, RefreshCw, ShieldCheck, Smartphone } from "lucide-react";
+import { BatteryCharging, CheckCircle, CloudArrowUp, FolderOpen, ShieldCheck } from "@phosphor-icons/react";
 import { useAuth } from "../context/AuthContext";
 import { agentIdOf, ensureBackgroundSync } from "../lib/mobileBackground";
 import { isMobileCallSyncAvailable, mobileCallSync, type SetupStatus } from "../lib/mobileCallSync";
+import { Button, MonoLabel } from "../ledger/ui";
 
+// Android-only section of the Calling desk (docs/04-call-sync-lifecycle.md). The native worker reports setup state and its last run,
+// not a per-call queue, so the Queued/Uploading/Uploaded counters and rows are not shown (nothing real to drive them).
 export function MobileCallSyncPanel({ onSynced }: { onSynced?: () => void }) {
   const { user } = useAuth();
   const [status, setStatus] = useState<SetupStatus | null>(null);
@@ -51,39 +54,44 @@ export function MobileCallSyncPanel({ onSynced }: { onSynced?: () => void }) {
     }
   };
 
-  const ready = !!status?.callLogGranted && !!status?.recordingFolderSelected && !!status?.tokenSaved;
-  const lastRunText = status?.lastRunMs ? new Date(status.lastRunMs).toLocaleString() : "not yet";
-  return (
-    <section className="rounded-2xl border border-line bg-panel p-5 sm:p-6">
-      <div className="flex items-start justify-between gap-4">
-        <div className="flex items-start gap-3">
-          <span className="rounded-xl bg-cobalt/10 p-2.5 text-brand"><Smartphone size={18} /></span>
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-[0.16em] text-muted">Mobile call sync</p>
-            <h2 className="mt-1.5 text-lg font-semibold text-primary">Automatic background sync</h2>
-            <p className="mt-1.5 max-w-2xl text-sm leading-6 text-secondary">{status?.syncAll ? "Calls on this company phone upload shortly after each call ends, even when the app is closed, and are sent for AI analysis." : "Calls made or received on ELT numbers upload shortly after each call ends, even when the app is closed, and are sent for AI analysis. Other calls never leave your phone."}</p>
-          </div>
-        </div>
-        <ShieldCheck className="shrink-0 text-success" size={20} />
-      </div>
-      <div className="mt-5 grid gap-3 sm:grid-cols-2">
-        <Row icon={<PhoneCall size={15} />} label="Phone and call log" ready={!!status?.callLogGranted} />
-        <Row icon={<FolderOpen size={15} />} label="Recording folder" ready={!!status?.recordingFolderSelected} />
-        <Row icon={<ShieldCheck size={15} />} label="Background sync signed in" ready={!!status?.tokenSaved} />
-        <Row icon={<BatteryCharging size={15} />} label="Unrestricted battery" ready={!!status?.batteryExempt} />
-      </div>
-      <div className="mt-5 flex flex-wrap gap-2">
-        <button onClick={() => void run("folder")} disabled={busy !== null} className="inline-flex items-center gap-2 rounded-xl border border-line bg-panel px-3.5 py-2.5 text-sm font-semibold text-secondary hover:text-brand disabled:opacity-50">{busy === "folder" ? <Loader2 size={15} className="animate-spin" /> : <FolderOpen size={15} />} {status?.recordingFolderSelected ? "Change recording folder" : "Choose recording folder"}</button>
-        {!status?.batteryExempt && <button onClick={() => void run("battery")} disabled={busy !== null} className="inline-flex items-center gap-2 rounded-xl border border-line bg-panel px-3.5 py-2.5 text-sm font-semibold text-secondary hover:text-brand disabled:opacity-50">{busy === "battery" ? <Loader2 size={15} className="animate-spin" /> : <BatteryCharging size={15} />} Open battery settings</button>}
-        <button onClick={() => void run("sync")} disabled={busy !== null || !ready} className="inline-flex items-center gap-2 rounded-xl bg-cobalt px-3.5 py-2.5 text-sm font-semibold text-white disabled:opacity-50">{busy === "sync" ? <Loader2 size={15} className="animate-spin" /> : <RefreshCw size={15} />} Sync now</button>
-      </div>
-      {ready && <div className="mt-4 flex items-center gap-2 rounded-xl border border-success/20 bg-success-soft/70 px-3.5 py-2.5 text-xs font-medium text-success"><CheckCircle2 size={15} /> Background sync is active · last run {lastRunText}</div>}
-      {status?.lastSummary && <p className="mt-3 text-xs font-medium text-success">{status.lastSummary}</p>}
-      {(error || status?.lastError) && <p className="mt-3 whitespace-pre-line rounded-xl border border-warning/20 bg-warning-soft px-3.5 py-2.5 text-xs leading-5 text-warning">{error || status?.lastError}</p>}
-    </section>
-  );
+  return <SyncView status={status} busy={busy} error={error} onRun={(kind) => void run(kind)} />;
 }
 
-function Row({ icon, label, ready }: { icon: React.ReactNode; label: string; ready: boolean }) {
-  return <div className={`flex items-center gap-3 rounded-xl border px-3.5 py-3 ${ready ? "border-success/20 bg-success-soft/60" : "border-line bg-subtle"}`}><span className={ready ? "text-success" : "text-muted"}>{ready ? <CheckCircle2 size={16} /> : icon}</span><p className="text-sm font-semibold text-primary">{label}</p><p className={`ml-auto text-xs ${ready ? "text-success" : "text-muted"}`}>{ready ? "Ready" : "Needed"}</p></div>;
+export function SyncView({ status, busy, error, onRun }: { status: SetupStatus | null; busy: "folder" | "sync" | "battery" | null; error: string | null; onRun: (kind: "folder" | "sync" | "battery") => void }) {
+  const checks = [
+    { label: "Call log", ok: !!status?.callLogGranted },
+    { label: "Folder", ok: !!status?.recordingFolderSelected },
+    { label: "Sign-in", ok: !!status?.tokenSaved },
+    { label: "Battery", ok: !!status?.batteryExempt },
+  ];
+  const okCount = checks.filter((c) => c.ok).length;
+  const ready = !!status?.callLogGranted && !!status?.recordingFolderSelected && !!status?.tokenSaved;
+  const lastRunText = status?.lastRunMs ? new Date(status.lastRunMs).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" }) : "not yet";
+  const message = error || status?.lastError;
+  const btn = { flex: 1, height: 46, borderRadius: 12, fontSize: 14, gap: 8 } as const;
+
+  return <section style={{ display: "flex", flexDirection: "column", gap: 12, marginTop: 6 }}>
+    <div className="lg-sec-head">
+      <div style={{ display: "flex", flexDirection: "column", gap: 6 }}><MonoLabel style={{ fontSize: 10.5, letterSpacing: ".1em" }}>Mobile call sync</MonoLabel><span style={{ fontSize: 20, fontWeight: 600, letterSpacing: "-0.02em" }}>Automatic background sync</span></div>
+      <span style={{ flex: "none", width: 36, height: 36, border: "1px solid var(--border)", borderRadius: 10, display: "grid", placeItems: "center" }}><ShieldCheck size={19} color="var(--l-success)" /></span>
+    </div>
+    <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.55, color: "var(--l-muted)" }}>{status?.syncAll ? "Calls on this company phone upload shortly after each call ends, even when the app is closed, and are sent for AI analysis." : "Calls made or received on ELT numbers upload shortly after each call ends, even when the app is closed, and are sent for AI analysis. Other calls never leave your phone."}</p>
+    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "12px 14px", background: "var(--surface)", border: "1px solid var(--hairline)", borderRadius: 10, fontSize: 13 }}>
+      <span style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 500, flex: "none", whiteSpace: "nowrap" }}><CheckCircle size={17} weight={okCount === 4 ? "fill" : "regular"} color={okCount === 4 ? "var(--l-success)" : "var(--l-faint)"} />{okCount === 4 ? "All 4 checks ready" : `${okCount} of 4 checks ready`}</span>
+      <span style={{ fontSize: 12, color: "var(--l-faint)", textAlign: "right", minWidth: 0, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{okCount === 4 ? checks.map((c) => c.label).join(" · ") : `Needed: ${checks.filter((c) => !c.ok).map((c) => c.label).join(" · ")}`}</span>
+    </div>
+    <div style={{ display: "flex", gap: 10 }}>
+      <Button variant="outline" onClick={() => onRun("folder")} disabled={busy !== null} style={{ ...btn, background: "var(--surface)", fontWeight: 500 }}><FolderOpen size={18} />{status?.recordingFolderSelected ? "Change folder" : "Choose folder"}</Button>
+      <Button variant="accent" onClick={() => onRun("sync")} disabled={busy !== null || !ready} style={btn}><CloudArrowUp size={18} />{busy === "sync" ? "Syncing…" : "Sync now"}</Button>
+    </div>
+    {!status?.batteryExempt && <Button variant="outline" onClick={() => onRun("battery")} disabled={busy !== null} style={{ ...btn, flex: "none", background: "var(--surface)", fontWeight: 500 }}><BatteryCharging size={18} />Open battery settings</Button>}
+    {ready && <div style={{ marginTop: 4 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 9, paddingBottom: 10, borderBottom: "1px solid var(--rule)", fontSize: 13, fontWeight: 600 }}>
+        <span className="lg-livedot" style={busy === "sync" ? { ["--dot" as string]: "var(--sync-amber)" } : undefined} />{busy === "sync" ? "Syncing now" : "Background sync is active"}
+        <span style={{ marginLeft: "auto", fontWeight: 400, fontSize: 12, color: "var(--l-faint)" }}>last run {lastRunText}</span>
+      </div>
+      {status?.lastSummary && <p style={{ margin: "10px 0 0", fontSize: 12, color: "var(--l-faint)" }}>{status.lastSummary}</p>}
+    </div>}
+    {message && <p role="alert" style={{ margin: 0, whiteSpace: "pre-line", padding: "9px 12px", borderRadius: 8, background: "var(--sync-red-bg)", color: "var(--sync-red)", fontSize: 12, lineHeight: 1.5 }}>{message}</p>}
+  </section>;
 }

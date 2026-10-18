@@ -115,7 +115,7 @@ input:not([type=checkbox]):not([type=radio]), select, textarea { transition: bor
 
 @media (max-width: 767px) {
   html, body { overflow-x: hidden; }
-  .mobile-app-main { padding-top: 1rem; padding-bottom: calc(5.5rem + env(safe-area-inset-bottom)); }
+  .mobile-app-main { padding-top: 22px; padding-bottom: calc(110px + env(safe-area-inset-bottom)); }
   .mobile-app-main table { display: none; }
   .dial-display { min-height: 148px; }
 }

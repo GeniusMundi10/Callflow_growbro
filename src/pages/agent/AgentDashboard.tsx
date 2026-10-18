@@ -1,23 +1,29 @@
 import { useCallback, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowRight, Check, RefreshCw, ShieldCheck, ToggleLeft, ToggleRight } from "lucide-react";
+import { ArrowRight, Broadcast, CheckCircle, CloudArrowUp, WifiHigh, PhoneCall, PhoneIncoming, PhoneOutgoing, PhoneX, WarningCircle } from "@phosphor-icons/react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
 import { useWebCall } from "../../context/WebCallContext";
 import { Modal } from "../../components/Modal";
-import { DashboardPhone } from "../../components/DashboardPhone";
+import { DashboardPhone, STATUS } from "../../components/DashboardPhone";
 import { MobileCallSyncPanel } from "../../components/MobileCallSyncPanel";
 import { ZohoDialBanner } from "../../components/ZohoDialBanner";
+import { Button, MonoLabel, StatusChip } from "../../ledger/ui";
 import { patchQuery } from "../../lib/liveData";
-import { callPreferenceQuery, createAgentDeliveryRefreshRequests, formatPhone, routesQuery, setAgentCallPreference, type AgentCallPreference } from "../../lib/telephony";
+import { groupPhone } from "../../ledger/format";
+import { useCalls } from "../../lib/queries";
+import { callPreferenceQuery, createAgentDeliveryRefreshRequests, formatDuration, formatPhone, routesQuery, setAgentCallPreference, type AgentCallPreference } from "../../lib/telephony";
+
+const link = { fontSize: 12.5, color: "var(--accent-text)", display: "flex", alignItems: "center", gap: 5, textDecoration: "none" } as const;
 
 export default function AgentDashboard() {
   const { user } = useAuth();
-  const { refresh: refreshWebCall } = useWebCall();
+  const { refresh: refreshWebCall, dial, state: phoneState } = useWebCall();
   const agentName = user?.name ?? "";
   const routesResult = useQuery(routesQuery);
   const preferenceOptions = callPreferenceQuery(agentName);
   const preferenceResult = useQuery({ ...preferenceOptions, enabled: Boolean(user) });
+  const callsResult = useCalls(agentName);
   const routes = useMemo(() => (routesResult.data ?? []).filter((route) => route.agent_name === agentName), [routesResult.data, agentName]);
   const preference = preferenceResult.data ?? null;
   const loading = routesResult.isFetching || preferenceResult.isFetching;
@@ -78,39 +84,76 @@ export default function AgentDashboard() {
 
   if (!user) return null;
 
+  const recent = (callsResult.data ?? []).slice(0, 4);
+  const switchLabel = pendingMode ? `Applying ${pendingMode === "web" ? "WebRTC" : "mobile"} pickup…` : preference?.web_only ? (deliveryMismatch ? "Web pickup applying…" : "Web pickup selected") : "Mobile pickup selected";
+  const switchHint = pendingMode ? "Please wait for the server to finish switching the route." : deliveryMismatch ? "The saved preference and server route differ — the next refresh will reconcile them." : preference?.web_only ? "Incoming calls will target your WebRTC endpoint" : "Incoming calls will target your mobile route";
+  const noteTitle = pendingMode ? "Applying route:" : preference?.web_only ? (deliveryMismatch ? "Route update needed:" : "Web pickup enabled:") : "Want to answer from the web?";
+  const noteBody = pendingMode ? "The browser phone will connect automatically once the route is verified." : preference?.web_only ? (deliveryMismatch ? "The server route is being aligned with your saved Web pickup preference." : "Incoming calls ring across the app. Keep this browser open and allow microphone access.") : "Turn on Web pickup to confirm and reveal the browser phone controls.";
+  const first = routes[0];
+
   return (
     <>
       <Modal open={confirmWebPickup} onClose={() => setConfirmWebPickup(false)} title="Use browser calling?">
         <div className="space-y-4">
-          <div className="rounded-xl border border-brand/15 bg-cobalt/[0.04] p-4">
-            <p className="text-sm font-semibold text-primary">Calls will ring in this browser</p>
-            <p className="mt-1 text-sm leading-relaxed text-secondary">
-              Your assigned website numbers will be switched from mobile delivery to WebRTC. The administrator-managed browser credential will be applied automatically; you will not need to enter a password.
-            </p>
+          <div style={{ padding: 16, background: "var(--warn-bg)", borderRadius: 10, color: "var(--warn-text)" }}>
+            <p className="text-sm font-semibold">Calls will ring in this browser</p>
+            <p className="mt-1 text-sm leading-relaxed">Your assigned website numbers will be switched from mobile delivery to WebRTC. The administrator-managed browser credential will be applied automatically; you will not need to enter a password.</p>
           </div>
-          <p className="text-xs leading-relaxed text-secondary">
-            Keep this browser tab signed in and allow microphone access. The setting stays active until you switch Web pickup off.
-          </p>
+          <p className="text-xs leading-relaxed text-secondary">Keep this browser tab signed in and allow microphone access. The setting stays active until you switch Web pickup off.</p>
           <div className="flex justify-end gap-2">
-            <button onClick={() => setConfirmWebPickup(false)} className="rounded-lg border border-line px-4 py-2 text-sm font-medium text-secondary hover:bg-subtle">Cancel</button>
-            <button disabled={savingPreference} onClick={() => void applyWebPickup(true)} className="rounded-lg bg-cobalt px-4 py-2 text-sm font-semibold text-white hover:bg-cobalt/90 disabled:opacity-50">{savingPreference ? "Enabling…" : "Enable Web pickup"}</button>
+            <Button variant="outline" onClick={() => setConfirmWebPickup(false)}>Cancel</Button>
+            <Button variant="accent" disabled={savingPreference} onClick={() => void applyWebPickup(true)}>{savingPreference ? "Enabling…" : "Enable Web pickup"}</Button>
           </div>
         </div>
       </Modal>
 
-      {error && <div className="mb-5 rounded-xl border border-danger/20 bg-danger-soft px-4 py-3 text-sm text-danger">{error}</div>}
-      <div className="flex items-center justify-between gap-3"><div><p className="text-sm text-secondary">Your calling workspace</p><p className="mt-1 text-xs text-muted">Dial customers, revisit conversations, and keep your next action clear.</p></div><button onClick={() => void load()} className="inline-flex items-center gap-2 rounded-lg border border-line bg-panel px-3 py-2 text-sm text-secondary hover:bg-subtle"><RefreshCw size={14} className={loading ? "animate-spin" : ""} /> Refresh</button></div>
-      <div className="mt-4 flex items-center gap-3 text-xs"><Link to="/agent/calls" className="inline-flex items-center gap-2 rounded-lg border border-brand/15 bg-brand/[.06] px-3 py-2 font-semibold text-brand">Call logs & insights <ArrowRight size={13} /></Link><Link to="/agent/contacts" className="font-medium text-secondary hover:text-brand">Contacts</Link></div>
-      <div className="mt-5"><ZohoDialBanner /></div>
-      <div className="mt-4 grid items-start gap-5 xl:grid-cols-[minmax(0,1.35fr)_minmax(300px,1fr)]">
-        <DashboardPhone />
-        <div className="space-y-5">
-        <section className="rounded-2xl border border-line bg-panel p-5 surface-card"><div className="flex items-start justify-between gap-4"><div><p className="text-xs font-semibold uppercase tracking-[0.16em] text-muted">Browser pickup</p><h2 className="mt-2 text-lg font-semibold text-primary">Receive calls on the web</h2><p className="mt-2 text-sm leading-relaxed text-secondary">Choose where your assigned website calls should ring. Your saved choice applies to your assigned numbers.</p></div><ShieldCheck className="shrink-0 text-success" size={20} /></div><button disabled={savingPreference || !!pendingMode || !preference} onClick={toggleWebOnly} className={`mt-5 flex w-full items-center justify-between rounded-xl border px-4 py-3 text-left transition ${preference?.web_only ? "border-brand/30 bg-cobalt/[0.06]" : "border-line bg-subtle"}`}><span><span className="block text-sm font-semibold text-primary">{pendingMode ? `Applying ${pendingMode === "web" ? "WebRTC" : "mobile"} pickup…` : preference?.web_only ? (deliveryMismatch ? "Web pickup applying…" : "Web pickup selected") : "Mobile pickup selected"}</span><span className="mt-0.5 block text-xs text-muted">{pendingMode ? "Please wait for the server to finish switching the route." : deliveryMismatch ? "The saved preference and server route differ — the next refresh will reconcile them." : preference?.web_only ? "Incoming calls will target your WebRTC endpoint" : "Incoming calls will target your mobile route"}</span></span>{preference?.web_only ? <ToggleRight className="text-brand" size={30} /> : <ToggleLeft className="text-muted" size={30} />}</button><div className="mt-4 rounded-xl bg-warning-soft px-3 py-2.5 text-xs leading-relaxed text-warning"><strong>{pendingMode ? "Applying route:" : preference?.web_only ? (deliveryMismatch ? "Route update needed:" : "Web pickup enabled:") : "Want to answer from the web?"}</strong> {pendingMode ? "The browser phone will connect automatically once the route is verified." : preference?.web_only ? (deliveryMismatch ? "The server route is being aligned with your saved Web pickup preference." : "Incoming calls ring across the app. Keep this browser open and allow microphone access.") : "Turn on Web pickup to confirm and reveal the browser phone controls."}</div></section>
-        <section className="rounded-2xl border border-line bg-panel p-5 surface-card"><div className="flex items-center justify-between"><div><h2 className="text-sm font-semibold text-primary">Your website numbers</h2><p className="mt-1 text-xs text-muted">Current routes assigned to you</p></div><Link to="/agent/calls" className="inline-flex items-center gap-1 text-xs font-semibold text-brand">View calls <ArrowRight size={13} /></Link></div><div className="mt-4 space-y-2">{routes.map((route) => <div key={route.id} className="flex items-center justify-between gap-3 rounded-xl border border-soft px-4 py-3"><div className="min-w-0"><p className="font-semibold text-primary">{formatPhone(route.did_e164)}</p><p className="truncate text-xs text-muted">{route.source_name}</p></div><span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-success-soft px-2 py-1 text-xs text-success"><Check size={12} /> Active</span></div>)}{!loading && routes.length === 0 && <p className="rounded-xl bg-subtle px-4 py-8 text-center text-sm text-muted">No website numbers are currently routed to you.</p>}</div></section>
+      {error && <div role="alert" style={{ marginBottom: 20, padding: "12px 16px", borderRadius: 10, background: "var(--danger-bg)", border: "1px solid var(--danger-border)", color: "var(--l-danger)", fontSize: 13 }}>{error}</div>}
+      <div className="lg-m-only" style={{ justifyContent: "space-between", alignItems: "center", marginBottom: 20 }}><span style={{ fontSize: 13, color: "var(--l-muted)" }}>Welcome back, {user.name.split(" ")[0]}</span><span style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 12, color: "var(--l-success)" }}><WifiHigh size={14} />{STATUS[phoneState] ?? "Offline"}</span></div>
+      <div className="lg-d-only" style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: 12, marginBottom: 30 }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}><MonoLabel style={{ letterSpacing: ".04em" }}>Your calling workspace</MonoLabel><h1 style={{ margin: 0, fontSize: 34, fontWeight: 600, letterSpacing: "-0.025em" }}>Calling desk</h1></div>
+        <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+          {user.presence === "available" && <StatusChip>Available</StatusChip>}
+          <Button size={34} onClick={() => void load()} disabled={loading}><CloudArrowUp size={15} />{loading ? "Refreshing…" : "Refresh"}</Button>
         </div>
       </div>
-      <div className="mt-5"><MobileCallSyncPanel onSynced={handleMobileSynced} /></div>
-
+      <ZohoDialBanner />
+      <div className="lg-desk">
+        <DashboardPhone callingFrom={first ? { number: groupPhone(first.did_e164), name: first.source_name ?? "" } : null} />
+        <aside className="lg-aside">
+          <section className="lg-pickup">
+            <div className="lg-sec-head lg-d-only"><span style={{ fontSize: 14, fontWeight: 600 }}>Receive calls on the web</span><Broadcast size={20} color="var(--accent-text)" /></div>
+            <div className="lg-sec-head lg-m-only"><div style={{ display: "flex", flexDirection: "column", gap: 6 }}><MonoLabel style={{ fontSize: 10.5, letterSpacing: ".1em" }}>Browser pickup</MonoLabel><span style={{ fontSize: 20, fontWeight: 600, letterSpacing: "-0.02em" }}>Receive calls on the web</span></div><span style={{ flex: "none", width: 36, height: 36, border: "1px solid var(--border)", borderRadius: 10, display: "grid", placeItems: "center" }}><Broadcast size={19} color="var(--accent-text)" /></span></div>
+            <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.55, color: "var(--text-2)" }}>Choose where your assigned website calls should ring. Your saved choice applies to your assigned numbers.</p>
+            <button type="button" role="switch" className="lg-pickup-card" aria-checked={!!preference?.web_only} disabled={savingPreference || !!pendingMode || !preference} onClick={toggleWebOnly} style={{ font: "inherit", color: "inherit", textAlign: "left", cursor: "pointer", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 16, background: "var(--surface)", border: `1px solid ${preference?.web_only ? "var(--rule)" : "var(--hairline)"}`, borderRadius: 12 }}>
+              <span style={{ display: "flex", flexDirection: "column", gap: 3 }}><span style={{ fontSize: 14.5, fontWeight: 500 }}>{switchLabel}</span><span className="lg-hint">{switchHint}</span></span>
+              <span aria-hidden style={{ flex: "none", position: "relative", width: 34, height: 20, borderRadius: 99, background: preference?.web_only ? "var(--ink)" : "var(--border)" }}><span style={{ position: "absolute", top: 2, left: preference?.web_only ? 16 : 2, width: 16, height: 16, borderRadius: "50%", background: preference?.web_only ? "var(--accent)" : "var(--surface)", transition: "left 200ms var(--ease)" }} /></span>
+            </button>
+            <div style={{ display: "flex", gap: 10, padding: "14px 16px", background: "var(--warn-bg)", borderRadius: 10, fontSize: 12.5, lineHeight: 1.5, color: "var(--warn-text)" }}><WarningCircle size={17} style={{ flex: "none", marginTop: 1 }} /><span><b style={{ fontWeight: 600 }}>{noteTitle}</b> {noteBody}</span></div>
+          </section>
+          <section className="lg-nums" style={{ display: "flex", flexDirection: "column" }}>
+            <div className="lg-sec-head"><span style={{ fontSize: 14, fontWeight: 600 }}>Your website numbers</span><Link to="/agent/calls" style={link}>View calls<ArrowRight size={13} /></Link></div>
+            {routes.map((route) => <div key={route.id} className="lg-row lg-numrow" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "16px 0" }}><div style={{ display: "flex", flexDirection: "column", gap: 3 }}><span style={{ fontFamily: "var(--font-mono)", fontSize: 14, fontWeight: 500 }}>{formatPhone(route.did_e164)}</span><span style={{ fontSize: 12.5, color: "var(--l-muted)" }}>{route.source_name}</span></div><span style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, color: "var(--success-text)" }}><CheckCircle size={16} />Active</span></div>)}
+            {!loading && routes.length === 0 && <p style={{ margin: 0, padding: "24px 0", fontSize: 13, color: "var(--l-muted)" }}>No website numbers are currently routed to you.</p>}
+          </section>
+          <section className="lg-d-only" style={{ display: "flex", flexDirection: "column" }}>
+            <div className="lg-sec-head"><span style={{ fontSize: 14, fontWeight: 600 }}>Recent calls</span><Link to="/agent/calls" style={link}>View all<ArrowRight size={13} /></Link></div>
+            {recent.map((call) => {
+              const ok = (call.disposition ?? "").toUpperCase() === "ANSWERED";
+              const out = (call.direction ?? "").toLowerCase().startsWith("out");
+              const number = call.caller_number ?? call.called_number;
+              const time = call.started_at ? new Date(call.started_at).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" }) : "";
+              const Icon = !ok ? PhoneX : out ? PhoneOutgoing : PhoneIncoming;
+              return <div key={call.id} className="lg-callrow">
+                <Icon size={18} color={ok ? "var(--ink)" : "var(--accent-text)"} />
+                <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}><span style={{ fontFamily: "var(--font-mono)", fontSize: 14, fontWeight: 500 }}>{groupPhone(number)}</span><span style={{ fontSize: 12.5, color: "var(--l-muted)" }}>{ok ? `Answered · ${formatDuration(call.duration_seconds)} · ${time}` : `Missed · ${time}`}</span></div>
+                <Button variant={ok ? "outline" : "accent-outline"} sm disabled={!number} onClick={() => void dial(number ?? undefined)}><PhoneCall size={14} />{ok ? "Call" : "Call back"}</Button>
+              </div>;
+            })}
+            {!callsResult.isLoading && recent.length === 0 && <p style={{ margin: 0, padding: "24px 0", fontSize: 13, color: "var(--l-muted)" }}>No calls yet.</p>}
+          </section>
+        </aside>
+      </div>
+      <div className="lg-sync" style={{ marginTop: 30 }}><MobileCallSyncPanel onSynced={handleMobileSynced} /></div>
     </>
   );
 }

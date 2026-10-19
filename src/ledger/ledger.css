@@ -88,6 +88,15 @@
 .lg-shake { display: inline-block; transform-origin: 50% 60%; animation: cfShake var(--dur-shake) ease-in-out infinite; }
 .lg-blink { animation: cfDot var(--dur-dot) ease-in-out infinite; }
 .lg-shimmer { display: block; width: 40%; height: 100%; background: rgba(255,255,255,.5); animation: cfSlide var(--dur-shimmer) ease-in-out infinite; }
+/* Call sync activity (docs/04-call-sync-lifecycle.md): row grow-in .36s, collapse-out 1.2s, counter pop */
+@keyframes cfRowIn { 0% { max-height: 0; opacity: 0; } 100% { max-height: 140px; opacity: 1; } }
+@keyframes cfPop { 0% { transform: scale(1.45); } 100% { transform: none; } }
+.lg-syncrow { overflow: hidden; max-height: 140px; opacity: 1; animation: cfRowIn .36s ease-in-out; transition: max-height 1.2s ease-in-out, opacity 1.2s ease-in-out; }
+.lg-syncrow.leaving { max-height: 0; opacity: 0; }
+.lg-pop { display: inline-block; transform-origin: 0 60%; animation: cfPop .38s var(--ease); }
+.lg-syncfill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px; background: var(--accent); overflow: hidden; transition: width .3s linear; }
+.lg-syncfill.done { background: var(--l-success); }
+@media (prefers-reduced-motion: reduce) { .lg-syncrow, .lg-pop { animation: none !important; transition: none !important; } .lg-syncfill { transition: none; } }
 /* Incoming call overlay */
 .lg-scrim { position: fixed; inset: 0; z-index: 120; display: grid; place-items: center; padding: 20px; background: var(--scrim); backdrop-filter: blur(4px); }
 .lg-incoming { --r1: 136px; --r2: 104px; --r3: 72px; --ic: 32px; --num: 40px; --copy: 14.5px; --top: 40px 36px 26px; --topgap: 12px; --act: 22px 28px 28px; width: 500px; max-width: 100%; box-sizing: border-box; background: var(--surface); border: 1px solid var(--hairline); border-radius: var(--r-modal); box-shadow: var(--shadow-modal); overflow: hidden; color: var(--ink); }

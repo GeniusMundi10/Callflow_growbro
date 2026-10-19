@@ -151,6 +151,90 @@ final class SyncStore {
         prefs(context).edit().putInt("retry_step", 0).apply();
     }
 
+    // ---- per-call activity shown in the app's "Automatic background sync" section --------------------------------
+    // Items: {id, number, direction, durationSeconds, startedMs, state: queued|uploading|uploaded|failed, progress 0-100,
+    // error, retryAtMs}. Uploaded items are kept ~30 s (so the app can animate them out), failed ones for a day.
+
+    private static final long UPLOADED_KEEP_MS = 30_000;
+    private static final long FAILED_KEEP_MS = 24L * 60 * 60 * 1000;
+    private static final Object QUEUE_LOCK = new Object();
+
+    static JSONArray queue(Context context) {
+        synchronized (QUEUE_LOCK) { return readQueue(context); }
+    }
+
+    private static JSONArray readQueue(Context context) {
+        try {
+            return new JSONArray(prefs(context).getString("sync_queue", "[]"));
+        } catch (Exception corrupt) {
+            return new JSONArray();
+        }
+    }
+
+    /** Inserts or updates one item. Pass the call's fields on every update; the stored item is replaced. */
+    static void setItem(Context context, String id, String number, String direction, long startedMs, long durationSeconds,
+                        String state, int progress, String error, long retryAtMs) {
+        synchronized (QUEUE_LOCK) {
+            try {
+                long now = System.currentTimeMillis();
+                JSONArray old = readQueue(context);
+                JSONArray next = new JSONArray();
+                for (int i = 0; i < old.length(); i++) {
+                    org.json.JSONObject item = old.getJSONObject(i);
+                    if (id.equals(item.optString("id"))) continue;
+                    String s = item.optString("state");
+                    long at = item.optLong("updatedMs", 0);
+                    if ("uploaded".equals(s) && now - at > UPLOADED_KEEP_MS) continue;
+                    if ("failed".equals(s) && now - at > FAILED_KEEP_MS) continue;
+                    next.put(item);
+                }
+                next.put(new org.json.JSONObject()
+                    .put("id", id).put("number", number == null ? "" : number).put("direction", direction == null ? "" : direction)
+                    .put("startedMs", startedMs).put("durationSeconds", durationSeconds).put("state", state)
+                    .put("progress", Math.max(0, Math.min(100, progress))).put("error", error == null ? "" : error)
+                    .put("retryAtMs", retryAtMs).put("updatedMs", now));
+                SharedPreferences.Editor editor = prefs(context).edit().putString("sync_queue", next.toString());
+                if ("uploaded".equals(state)) editor.putLong("uploaded_total", prefs(context).getLong("uploaded_total", 0) + 1);
+                editor.apply();
+            } catch (Exception ignored) {
+                // The activity list is cosmetic; it must never stop a sync.
+            }
+        }
+    }
+
+    /** Drops an item without counting it as uploaded (e.g. the call was already on the PBX). */
+    static void removeItem(Context context, String id, boolean onPbx) {
+        synchronized (QUEUE_LOCK) {
+            try {
+                JSONArray old = readQueue(context);
+                JSONArray next = new JSONArray();
+                for (int i = 0; i < old.length(); i++) if (!id.equals(old.getJSONObject(i).optString("id"))) next.put(old.get(i));
+                SharedPreferences.Editor editor = prefs(context).edit().putString("sync_queue", next.toString());
+                if (onPbx) editor.putLong("pbx_total", prefs(context).getLong("pbx_total", 0) + 1);
+                editor.apply();
+            } catch (Exception ignored) {
+                // Cosmetic only.
+            }
+        }
+    }
+
+    /** Whatever was mid-upload when the process died is queued again (the next run retries it). */
+    static void requeueInterrupted(Context context) {
+        synchronized (QUEUE_LOCK) {
+            try {
+                JSONArray old = readQueue(context);
+                boolean changed = false;
+                for (int i = 0; i < old.length(); i++) {
+                    org.json.JSONObject item = old.getJSONObject(i);
+                    if ("uploading".equals(item.optString("state"))) { item.put("state", "queued").put("progress", 0); changed = true; }
+                }
+                if (changed) prefs(context).edit().putString("sync_queue", old.toString()).apply();
+            } catch (Exception ignored) {
+                // Cosmetic only.
+            }
+        }
+    }
+
     static void recordRun(Context context, String summary, String error) {
         prefs(context).edit()
             .putLong("last_run_ms", System.currentTimeMillis())

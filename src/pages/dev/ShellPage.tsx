@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { AuthContext } from "../../context/AuthContext";
@@ -6,6 +6,7 @@ import { DestinationContext, WebCallContext } from "../../context/WebCallContext
 import { DashboardLayout } from "../../components/DashboardLayout";
 import { IncomingCallOverlay } from "../../components/IncomingCallOverlay";
 import { SyncView } from "../../components/MobileCallSyncPanel";
+import type { SetupStatus, SyncItem } from "../../lib/mobileCallSync";
 import AgentDashboard from "../agent/AgentDashboard";
 import { queryClient } from "../../lib/liveData";
 import { callPreferenceQuery, routesQuery, type LiveRoute } from "../../lib/telephony";
@@ -32,8 +33,34 @@ queryClient.setQueryData(opsHealthQuery.queryKey, { healthy: false, agents: { ac
 queryClient.setQueryData(callsKey(stub.name), role === "sales_agent" && q.get("at") === "/agent/calls" ? sampleCalls(stub.name) : [call("c1", "ANSWERED", "+918252314860", 125, "2026-10-18T16:18:00Z"), call("c2", "NO ANSWER", "+919304780181", 0, "2026-10-18T15:21:00Z")]);
 
 const noop = async () => {};
+
+// ?only=sync&sim=1: plays the native worker's queue (queued 2 s -> uploading 5 s -> uploaded) every 12 s, plus one failed item, to check the sync animations.
+function SyncSim() {
+  const [status, setStatus] = useState<SetupStatus>(() => ({ micGranted: true, callLogGranted: true, notificationsGranted: true, recordingFolderSelected: true, batteryExempt: true, tokenSaved: true, syncAll: true, agentId: "a", lastRunMs: Date.now(), lastSummary: "", lastError: "", uploadedTotal: 12, pbxTotal: 0,
+    queue: [{ id: "f1", number: "+919873261450", direction: "outgoing", startedMs: Date.now() - 14 * 60000, durationSeconds: 390, state: "failed", progress: 0, error: "network timed out", retryAtMs: Date.now() + 2 * 60000 }] }));
+  useEffect(() => {
+    const patch = (fn: (s: SetupStatus) => SetupStatus) => setStatus((s) => fn({ ...s, lastRunMs: Date.now() }));
+    const item = (id: string, state: SyncItem["state"], progress: number): SyncItem => ({ id, number: "+919810022418", direction: "outgoing", startedMs: Date.now() - 20000, durationSeconds: 252, state, progress, error: "", retryAtMs: 0 });
+    let n = 0;
+    const cycle = () => {
+      const id = `c${n++}`;
+      const rest = (s: SetupStatus) => (s.queue ?? []).filter((i) => i.id !== id);
+      patch((s) => ({ ...s, queue: [...rest(s), item(id, "queued", 0)] }));
+      const timers = [window.setTimeout(() => patch((s) => ({ ...s, queue: [...rest(s), item(id, "uploading", 0)] })), 2000)];
+      for (let p = 1; p <= 10; p++) timers.push(window.setTimeout(() => patch((s) => ({ ...s, queue: [...rest(s), item(id, "uploading", p * 10)] })), 2000 + p * 450));
+      timers.push(window.setTimeout(() => patch((s) => ({ ...s, uploadedTotal: (s.uploadedTotal ?? 0) + 1, queue: [...rest(s), item(id, "uploaded", 100)] })), 7000));
+      timers.push(window.setTimeout(() => patch((s) => ({ ...s, queue: rest(s) })), 37000));
+      return timers;
+    };
+    cycle();
+    const loop = window.setInterval(cycle, 12000);
+    return () => window.clearInterval(loop);
+  }, []);
+  return <div style={{ padding: 20, background: "var(--bg)", color: "var(--ink)", fontFamily: "var(--font-ui)", minHeight: "100vh", maxWidth: 390 }}><SyncView status={status} busy={null} error={null} onRun={() => {}} /></div>;
+}
 export default function ShellPage() {
   const [destination, setDestination] = useState(q.get("num") ?? "");
+  if (q.get("only") === "sync" && q.get("sim") === "1") return <SyncSim />;
   if (q.get("only") === "sync") {
     const status = { micGranted: true, callLogGranted: true, notificationsGranted: true, recordingFolderSelected: true, batteryExempt: true, tokenSaved: true, syncAll: true, agentId: "a", lastRunMs: Date.UTC(2026, 9, 18, 20, 28), lastSummary: "", lastError: "" };
     return <div style={{ padding: 20, background: "var(--bg)", color: "var(--ink)", fontFamily: "var(--font-ui)", minHeight: "100vh" }}><SyncView status={status} busy={null} error={null} onRun={() => {}} /></div>;

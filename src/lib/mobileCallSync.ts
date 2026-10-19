@@ -18,7 +18,23 @@ export type MobileRecordingFile = {
   content_type: string;
 };
 
+/** One call in the background worker's pipeline (docs/04-call-sync-lifecycle.md). Uploaded items linger ~30 s natively, then drop. */
+export type SyncItem = {
+  id: string;
+  number: string;
+  direction: "incoming" | "outgoing" | "";
+  startedMs: number;
+  durationSeconds: number;
+  state: "queued" | "uploading" | "uploaded" | "failed";
+  progress: number;
+  error: string;
+  retryAtMs: number;
+};
+
 export type SetupStatus = {
+  queue?: SyncItem[];
+  uploadedTotal?: number;
+  pbxTotal?: number;
   micGranted: boolean;
   callLogGranted: boolean;
   notificationsGranted: boolean;

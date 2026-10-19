@@ -109,6 +109,13 @@ public class MobileCallSyncPlugin extends Plugin {
         result.put("lastRunMs", p.getLong("last_run_ms", 0));
         result.put("lastSummary", p.getString("last_summary", ""));
         result.put("lastError", p.getString("last_error", ""));
+        try {
+            result.put("queue", new JSArray(SyncStore.queue(context).toString()));
+        } catch (Exception ignored) {
+            result.put("queue", new JSArray());
+        }
+        result.put("uploadedTotal", p.getLong("uploaded_total", 0));
+        result.put("pbxTotal", p.getLong("pbx_total", 0));
         return result;
     }
 

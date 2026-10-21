@@ -1,4 +1,4 @@
-import { Capacitor, registerPlugin } from "@capacitor/core";
+import { Capacitor, registerPlugin, type PluginListenerHandle } from "@capacitor/core";
 
 export type MobileCall = {
   external_id: string;
@@ -48,6 +48,18 @@ export type SetupStatus = {
   lastError: string;
 };
 
+/** Embedded WhatsApp call recorder (android/recorder). `ready` = a WhatsApp call would be recorded right now. */
+export type RecorderStatus = {
+  supported: boolean;
+  paired: boolean;
+  daemonRunning: boolean;
+  usbDebugging: boolean;
+  loopbackArmed: boolean;
+  whatsappEnabled: boolean;
+  folderWritable: boolean;
+  ready: boolean;
+};
+
 export type PermissionGroup = "microphone" | "callLog" | "notifications";
 
 type MobileCallSyncPlugin = {
@@ -62,6 +74,11 @@ type MobileCallSyncPlugin = {
   requestPermissions(): Promise<{ callLogGranted: boolean; recordingFolderSelected: boolean }>;
   pickRecordingFolder(): Promise<{ recordingFolderSelected: boolean; recordingFolderUri: string }>;
   clearRecordingFolder(): Promise<void>;
+  addListener(eventName: "syncChanged", listener: () => void): Promise<PluginListenerHandle>;
+  getRecorderStatus(): Promise<RecorderStatus>;
+  getRecorderLog(): Promise<{ log: string }>;
+  startRecorderPairing(): Promise<void>;
+  ensureRecorder(): Promise<RecorderStatus>;
   getCallLog(options?: { limit?: number }): Promise<{ calls: MobileCall[] }>;
   listRecordingFiles(options?: { limit?: number }): Promise<{ files: MobileRecordingFile[]; folderName?: string }>;
   readRecordingFile(options: { uri: string; size_bytes?: number }): Promise<{ base64: string; content_type: string }>;

@@ -32,6 +32,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import com.baba.callvault.RecorderSetup;
 
 @CapacitorPlugin(
     name = "MobileCallSync",
@@ -58,6 +59,17 @@ public class MobileCallSyncPlugin extends Plugin {
 
     static {
         Collections.addAll(AUDIO_EXTENSIONS, "wav", "mp3", "m4a", "aac", "amr", "3gp", "ogg", "opus", "mka");
+    }
+
+    @Override
+    public void load() {
+        // Real-time progress: the worker reports every change of the activity list and the screen reads it straight away.
+        SyncStore.changeListener = () -> notifyListeners("syncChanged", new JSObject());
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        SyncStore.changeListener = null;
     }
 
     private SharedPreferences prefs() {
@@ -211,7 +223,7 @@ public class MobileCallSyncPlugin extends Plugin {
     @PluginMethod
     public void pickRecordingFolder(PluginCall call) {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION); // write: the WhatsApp recorder saves here
         intent.addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
         intent.addFlags(Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
         startActivityForResult(call, intent, "folderPickerResult");
@@ -225,11 +237,12 @@ public class MobileCallSyncPlugin extends Plugin {
         }
         Uri uri = result.getData().getData();
         try {
-            getContext().getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            getContext().getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
         } catch (SecurityException ignored) {
             // Some document providers do not offer persistable permission; the current session still works.
         }
         prefs().edit().putString(FOLDER_URI, uri.toString()).apply();
+        RecorderSetup.configure(getContext(), uri.toString());
         JSObject response = new JSObject();
         response.put("recordingFolderSelected", true);
         response.put("recordingFolderUri", uri.toString());
@@ -241,7 +254,7 @@ public class MobileCallSyncPlugin extends Plugin {
         String saved = prefs().getString(FOLDER_URI, null);
         if (saved != null) {
             try {
-                getContext().getContentResolver().releasePersistableUriPermission(Uri.parse(saved), Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                getContext().getContentResolver().releasePersistableUriPermission(Uri.parse(saved), Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
             } catch (SecurityException ignored) {
                 // Permission may already have been revoked by Android.
             }
@@ -384,5 +397,63 @@ public class MobileCallSyncPlugin extends Plugin {
         } catch (Exception error) {
             call.reject(error.getMessage() == null ? "Unable to read the recording file." : error.getMessage(), error);
         }
+    }
+
+    // ---- WhatsApp call recorder (embedded CallVault, see android/recorder) ----------------------------------------
+
+    private boolean folderWritable() {
+        String saved = prefs().getString(FOLDER_URI, null);
+        if (saved == null) return false;
+        for (android.content.UriPermission permission : getContext().getContentResolver().getPersistedUriPermissions()) {
+            if (permission.getUri().toString().equals(saved) && permission.isWritePermission()) return true;
+        }
+        return false;
+    }
+
+    private JSObject recorderStatus() {
+        JSObject result = new JSObject();
+        for (java.util.Map.Entry<String, Object> entry : RecorderSetup.status(getContext()).entrySet()) {
+            result.put(entry.getKey(), entry.getValue());
+        }
+        result.put("folderWritable", folderWritable());
+        return result;
+    }
+
+    /** Tail of the recorder's own log, so a failed setup can be diagnosed from the app without adb. */
+    @PluginMethod
+    public void getRecorderLog(PluginCall call) {
+        new Thread(() -> {
+            JSObject result = new JSObject();
+            result.put("log", RecorderSetup.logTail(60));
+            call.resolve(result);
+        }, "salesflow-recorder-log").start();
+    }
+
+    @PluginMethod
+    public void getRecorderStatus(PluginCall call) {
+        call.resolve(recorderStatus());
+    }
+
+    /** Opens the notification where the agent types the wireless-debugging pairing code (needs Android 11+). */
+    @PluginMethod
+    public void startRecorderPairing(PluginCall call) {
+        if (!RecorderSetup.isSupported()) {
+            call.reject("WhatsApp recording needs Android 11 or newer.");
+            return;
+        }
+        RecorderSetup.configure(getContext(), prefs().getString(FOLDER_URI, null));
+        RecorderSetup.startPairing(getContext());
+        call.resolve();
+    }
+
+    /** Brings the recorder up (daemon, offline listener, USB default). Blocking ADB work, so off the main thread. */
+    @PluginMethod
+    public void ensureRecorder(PluginCall call) {
+        final Context context = getContext().getApplicationContext();
+        new Thread(() -> {
+            RecorderSetup.configure(context, prefs().getString(FOLDER_URI, null));
+            RecorderSetup.ensure(context);
+            call.resolve(recorderStatus());
+        }, "salesflow-recorder-ensure").start();
     }
 }

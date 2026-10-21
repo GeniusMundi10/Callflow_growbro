@@ -12,8 +12,8 @@ android {
         applicationId "com.geniusmundi10.salesflow"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 16
-        versionName "1.8.0"
+        versionCode 17
+        versionName "1.9.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -63,6 +63,7 @@ dependencies {
     implementation project(':capacitor-cordova-android-plugins')
     implementation "androidx.documentfile:documentfile:1.0.1"
     implementation "androidx.work:work-runtime:2.10.0"
+    implementation project(':recorder')
 }
 
 apply from: 'capacitor.build.gradle'

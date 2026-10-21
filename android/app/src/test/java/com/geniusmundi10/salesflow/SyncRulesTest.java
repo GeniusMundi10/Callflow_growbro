@@ -30,6 +30,18 @@ public class SyncRulesTest {
     }
 
     @Test
+    public void firstSignInOnAFreshInstallStartsAtTheSignInMomentNotThreeDaysBack() {
+        assertTrue(SyncRules.startsFreshWindow("", "agent-a"));
+        assertTrue(SyncRules.startsFreshWindow(null, "agent-a"));
+    }
+
+    @Test
+    public void anotherAgentStartsFreshButTheSameAgentKeepsTheirWindow() {
+        assertTrue(SyncRules.startsFreshWindow("agent-a", "agent-b"));
+        assertFalse(SyncRules.startsFreshWindow("agent-a", "agent-a"));
+    }
+
+    @Test
     public void ledgerKeysDoNotDependOnTheAgentAndIgnoreNumberFormatting() {
         assertEquals(SyncRules.callKey(1_700_000_123_456L, "+91 98765 43210"), SyncRules.callKey(1_700_000_123_999L, "09876543210"));
         assertNotEquals(SyncRules.callKey(1_700_000_123_456L, "9876543210"), SyncRules.callKey(1_700_000_125_000L, "9876543210"));

@@ -35,7 +35,7 @@ final class SyncStore {
      */
     static void saveConfig(Context context, String deviceToken, long expiresAtMs, String apiBase, String agentId) {
         SharedPreferences p = prefs(context);
-        boolean switched = agentSwitched(p.getString("agent_id", ""), agentId, !p.getString("device_token", "").isEmpty());
+        boolean switched = SyncRules.startsFreshWindow(p.getString("agent_id", ""), agentId);
         SharedPreferences.Editor editor = p.edit()
             .putString("device_token", deviceToken)
             .putLong("device_token_expires_ms", expiresAtMs)

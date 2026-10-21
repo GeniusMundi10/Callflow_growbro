@@ -15,6 +15,16 @@ final class SyncRules {
         return Math.max(since, floorMs);
     }
 
+    /**
+     * Whether signing in starts a brand-new sync window at the sign-in moment (nothing older is ever uploaded for this login).
+     * True for a different agent, an upgrade with an unknown owner, AND the very first sign-in on a fresh install: that last case
+     * used to fall through to the default 3-day look-back, so a newly installed phone re-uploaded the previous days' calls.
+     */
+    static boolean startsFreshWindow(String previousAgentId, String incomingAgentId) {
+        if (previousAgentId == null || previousAgentId.isEmpty()) return true;
+        return !previousAgentId.equals(incomingAgentId);
+    }
+
     /** Identity of a call-log row that does not depend on who is signed in (the ledger key). */
     static String callKey(long startedMs, String number) {
         return "c:" + (startedMs / 1000) + ":" + RecordingMatcher.digits(number);

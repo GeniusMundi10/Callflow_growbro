@@ -89,9 +89,10 @@ final class RecordingMatcher {
         return t > 0 ? t : file.modifiedMs;
     }
 
-    /** "whatsapp", "phone" (native recorder) or "other". */
+    /** "whatsappbusiness", "whatsapp", "phone" (native recorder) or "other". One token, no underscore, so the stored name keeps its 5 parts. */
     static String source(String filename) {
         String lower = filename == null ? "" : filename.toLowerCase(Locale.US);
+        if (lower.contains("whatsappbusiness") || lower.contains("whatsapp business") || lower.contains("w4b")) return "whatsappbusiness";
         if (lower.contains("whatsapp")) return "whatsapp";
         if (lower.startsWith("call recording") || lower.startsWith("call_")) return "phone";
         return "other";

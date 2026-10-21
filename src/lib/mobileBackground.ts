@@ -1,4 +1,4 @@
-import { currentAccessToken, restoreSession } from "./auth";
+import { currentAccessToken, ensureFreshSession } from "./auth";
 import { isMobileCallSyncAvailable, mobileCallSync, type SetupStatus } from "./mobileCallSync";
 import type { User } from "../types";
 
@@ -16,13 +16,23 @@ export function agentIdOf(user: Pick<User, "id" | "role"> | null | undefined) {
  * session) and makes sure the sync jobs are scheduled. The token is re-issued whenever a different agent is signed in,
  * so calls are always filed under whoever is logged in. Safe to call on every app start.
  */
-export async function ensureBackgroundSync(agentId: string, force = false): Promise<SetupStatus | null> {
+let syncInFlight: { agentId: string; promise: Promise<SetupStatus | null> } | null = null;
+
+export function ensureBackgroundSync(agentId: string, force = false): Promise<SetupStatus | null> {
+  // App.tsx and the sync panel both call this on start: share one run so the device token is requested once.
+  if (!force && syncInFlight?.agentId === agentId) return syncInFlight.promise;
+  const promise = runEnsureBackgroundSync(agentId, force).finally(() => { if (syncInFlight?.promise === promise) syncInFlight = null; });
+  syncInFlight = { agentId, promise };
+  return promise;
+}
+
+async function runEnsureBackgroundSync(agentId: string, force: boolean): Promise<SetupStatus | null> {
   if (!isMobileCallSyncAvailable() || !agentId) return null;
   const status = await mobileCallSync.getSetupStatus();
   const refreshedAt = Number(localStorage.getItem(REFRESHED_KEY) ?? 0);
   const wrongOwner = status.agentId !== agentId;
   if (force || wrongOwner || !status.tokenSaved || Date.now() - refreshedAt > REFRESH_EVERY_MS) {
-    await restoreSession();
+    await ensureFreshSession(); // refreshes only when the login is about to expire; restoreSession re-checked the account every time
     const accessToken = currentAccessToken();
     if (!accessToken) return status;
     const response = await fetch(`${API_BASE}/api/mobile/device-token`, { method: "POST", headers: { Authorization: `Bearer ${accessToken}` } });

@@ -54,6 +54,30 @@ export async function pbxAlreadyHasCall(agent: { full_name: string; mobile: stri
   return false;
 }
 
+const EXISTS_WINDOW_MS = 120_000;
+
+/**
+ * True when this exact recording is already stored under a DIFFERENT record_key: the same phone recording uploaded by another
+ * agent who used the same handset, or by this agent through the other route (call-log row vs file-only). Same size in bytes
+ * plus a start time within two minutes. Checked before anything is written, so a duplicate never reaches the database.
+ * Fails open (a lookup error means "not found") so a Supabase hiccup cannot block a real upload.
+ */
+export async function recordingAlreadyStored(recordKey: string, startedAtIso: string, sizeBytes: number) {
+  if (!Number.isFinite(sizeBytes) || sizeBytes <= 44) return false;
+  const started = new Date(startedAtIso).getTime();
+  const from = new Date(started - EXISTS_WINDOW_MS).toISOString();
+  const to = new Date(started + EXISTS_WINDOW_MS).toISOString();
+  const rows = await supabaseJson<Array<{ linked_id: string | null }>>(
+    `/rest/v1/call_recordings?select=linked_id&upload_status=eq.uploaded&size_bytes=eq.${Math.round(sizeBytes)}&started_at=gte.${encodeURIComponent(from)}&started_at=lte.${encodeURIComponent(to)}&limit=5`,
+  ).catch(() => []);
+  return rows.some((row) => row.linked_id !== recordKey);
+}
+
+function isDuplicateError(error: unknown) {
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  return /duplicate key|already exists|unique constraint/i.test(message);
+}
+
 function uploadState(body: any) {
   return body.recording_status === "failed" ? "failed" : "uploaded";
 }
@@ -94,6 +118,10 @@ export default async function handler(req: any, res: any) {
     const endedAt = new Date(new Date(startedAt).getTime() + durationSeconds * 1000).toISOString();
     const answered = answeredFor({ call_type: body.call_type, duration_seconds: durationSeconds });
     const disposition = answered ? "ANSWERED" : "NO ANSWER";
+    // Early rejection: if this recording is already stored (any agent, any route) say so before any row or signed URL is created.
+    if (hasRecording && body.finalize_recording !== true && await recordingAlreadyStored(recordKey, startedAt, Number(body.recording?.size_bytes))) {
+      return res.status(200).json({ ok: true, record_key: recordKey, recording: "exists" });
+    }
     if (answered && body.finalize_recording !== true && await pbxAlreadyHasCall(agent, startedAt, durationSeconds)) {
       return res.status(200).json({ ok: true, record_key: recordKey, recording: "skipped_pbx" });
     }
@@ -182,11 +210,17 @@ export default async function handler(req: any, res: any) {
         body: JSON.stringify(recordingPayload),
       });
     } else {
-      await supabaseJson("/rest/v1/call_recordings", {
-      method: "POST",
-        headers: { Prefer: "return=minimal" },
-        body: JSON.stringify({ id: recordingId, created_at: now, ...recordingPayload }),
-      });
+      try {
+        await supabaseJson("/rest/v1/call_recordings", {
+          method: "POST",
+          headers: { Prefer: "return=minimal" },
+          body: JSON.stringify({ id: recordingId, created_at: now, ...recordingPayload }),
+        });
+      } catch (error) {
+        // A parallel run (or a retry after a lost response) already inserted it: that is "exists", not a failure.
+        if (isDuplicateError(error)) return res.status(200).json({ ok: true, record_key: recordKey, recording: "exists" });
+        throw error;
+      }
     }
 
     if (body.finalize_recording === true) {

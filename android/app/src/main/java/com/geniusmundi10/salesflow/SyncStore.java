@@ -42,8 +42,14 @@ final class SyncStore {
             .putString("api_base", apiBase == null || apiBase.isEmpty() ? DEFAULT_API_BASE : apiBase)
             .putString("agent_id", agentId);
         if (switched) {
-            editor.putLong("last_sync_ms", System.currentTimeMillis())
-                .putString("done_ids", "[]")
+            // Another agent is signing in on this phone. Their window starts NOW (floor_ms is a hard lower bound for every
+            // read, including the "company phone" rewind), the previous agent's list/queue/counters are dropped, and the
+            // epoch changes so a run still in flight for the previous agent stops before it writes anything.
+            long now = System.currentTimeMillis();
+            editor.putLong("last_sync_ms", now).putLong("floor_ms", now)
+                .putString("done_ids", "[]").putString("sync_queue", "[]")
+                .putLong("uploaded_total", 0).putLong("pbx_total", 0)
+                .putLong("epoch", epoch(context) + 1)
                 .remove("work_numbers").remove("work_numbers_at").putBoolean("sync_all", false);
         }
         editor.apply();
@@ -51,7 +57,49 @@ final class SyncStore {
 
     /** Logout: stop uploading immediately. The agent id and sync window are kept so the same agent resumes where they left off. */
     static void clearToken(Context context) {
-        prefs(context).edit().remove("device_token").remove("device_token_expires_ms").apply();
+        prefs(context).edit().remove("device_token").remove("device_token_expires_ms").putLong("epoch", epoch(context) + 1).apply();
+    }
+
+    /** Changes on logout and on an agent switch; a sync run that started under an older epoch must not write anything. */
+    static long epoch(Context context) {
+        return prefs(context).getLong("epoch", 0);
+    }
+
+    /** The moment the current agent signed in on this phone (0 = never switched): nothing older is ever read. */
+    static long floorMs(Context context) {
+        return prefs(context).getLong("floor_ms", 0);
+    }
+
+    // ---- phone-level ledger: calls/recordings already handled on THIS phone, whoever was signed in -----------------
+    // Kept in its own file and never cleared on logout or an agent switch, so one agent's calls can never be uploaded again
+    // under another agent (see SyncRules.callKey / fileKey).
+
+    private static final int MAX_SEEN = 4000;
+
+    private static SharedPreferences ledger(Context context) {
+        return context.getApplicationContext().getSharedPreferences("salesflow_seen_ledger", Context.MODE_PRIVATE);
+    }
+
+    static Set<String> seen(Context context) {
+        Set<String> keys = new LinkedHashSet<>();
+        try {
+            JSONArray array = new JSONArray(ledger(context).getString("keys", "[]"));
+            for (int i = 0; i < array.length(); i++) keys.add(array.getString(i));
+        } catch (Exception ignored) {
+            // A corrupt ledger only means the floor and the server's duplicate check carry the load.
+        }
+        return keys;
+    }
+
+    static void markSeen(Context context, Set<String> newKeys) {
+        if (newKeys.isEmpty()) return;
+        Set<String> keys = seen(context);
+        keys.addAll(newKeys);
+        JSONArray array = new JSONArray();
+        int skip = Math.max(0, keys.size() - MAX_SEEN);
+        int index = 0;
+        for (String key : keys) if (index++ >= skip) array.put(key);
+        ledger(context).edit().putString("keys", array.toString()).apply();
     }
 
     static String agentId(Context context) {
@@ -155,6 +203,16 @@ final class SyncStore {
     // Items: {id, number, direction, durationSeconds, startedMs, state: queued|uploading|uploaded|failed, progress 0-100,
     // error, retryAtMs}. Uploaded items are kept ~30 s (so the app can animate them out), failed ones for a day.
 
+    /** Set by the plugin while the WebView is alive: told whenever the activity list changes, so the screen shows real progress at once instead of polling. */
+    static volatile Runnable changeListener;
+
+    private static void changed() {
+        Runnable listener = changeListener;
+        if (listener != null) {
+            try { listener.run(); } catch (Exception ignored) { /* cosmetic */ }
+        }
+    }
+
     private static final long UPLOADED_KEEP_MS = 30_000;
     private static final long FAILED_KEEP_MS = 24L * 60 * 60 * 1000;
     private static final Object QUEUE_LOCK = new Object();
@@ -196,6 +254,7 @@ final class SyncStore {
                 SharedPreferences.Editor editor = prefs(context).edit().putString("sync_queue", next.toString());
                 if ("uploaded".equals(state)) editor.putLong("uploaded_total", prefs(context).getLong("uploaded_total", 0) + 1);
                 editor.apply();
+                changed();
             } catch (Exception ignored) {
                 // The activity list is cosmetic; it must never stop a sync.
             }
@@ -212,6 +271,7 @@ final class SyncStore {
                 SharedPreferences.Editor editor = prefs(context).edit().putString("sync_queue", next.toString());
                 if (onPbx) editor.putLong("pbx_total", prefs(context).getLong("pbx_total", 0) + 1);
                 editor.apply();
+                changed();
             } catch (Exception ignored) {
                 // Cosmetic only.
             }

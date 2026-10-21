@@ -57,12 +57,12 @@ public class CallSyncWorker extends Worker {
         boolean haveCache = !SyncStore.workNumbers(context).isEmpty() || SyncStore.syncAll(context);
         if (haveCache && SyncStore.workNumbersAgeMs(context) < 15L * 60 * 1000) return;
         try {
-            JSONObject response = getJson(SyncStore.apiBase(context) + "/api/mobile/work-numbers", SyncStore.token(context));
+            JSONObject response = getJson(SyncStore.apiBase(context) + "/api/mobile/work-numbers", runToken);
             org.json.JSONArray array = response.optJSONArray("numbers");
             Set<String> fresh = new HashSet<>();
             if (array != null) for (int i = 0; i < array.length(); i++) fresh.add(array.optString(i));
             fresh.remove("");
-            SyncStore.savePolicy(context, fresh, response.optBoolean("sync_all", false));
+            if (SyncStore.epoch(context) == runEpoch) SyncStore.savePolicy(context, fresh, response.optBoolean("sync_all", false)); // not for an agent who just signed out
         } catch (AuthException auth) {
             throw auth;
         } catch (Exception ignored) {
@@ -87,7 +87,22 @@ public class CallSyncWorker extends Worker {
         }
     }
 
-    private enum Outcome { UPLOADED, SKIPPED_PBX, SAVED }
+    private enum Outcome { UPLOADED, SKIPPED_PBX, EXISTS, SAVED }
+
+    /** The server (or storage) says this recording is already stored: that is "done", never a failure. */
+    private static final class DuplicateException extends IOException {
+        DuplicateException(String message) { super(message); }
+    }
+
+    /** A different agent signed in (or this one signed out) while this run was going: stop without writing anything. */
+    private static final class SwitchedException extends Exception {}
+
+    private long runEpoch;
+    private String runToken = "";
+
+    private void checkSession(Context context) throws SwitchedException {
+        if (SyncStore.epoch(context) != runEpoch) throw new SwitchedException();
+    }
 
     private static final class AuthException extends IOException {
         AuthException(String message) { super(message); }
@@ -105,6 +120,7 @@ public class CallSyncWorker extends Worker {
     private long lastPctAt;
 
     private void track(Call call, String state, int progress, String error, long retryAtMs) {
+        if (SyncStore.epoch(getApplicationContext()) != runEpoch) return; // a previous agent's run must not touch the new agent's list
         SyncStore.setItem(getApplicationContext(), call.id, call.number, call.direction, call.startedMs, call.durationSeconds, state, progress, error, retryAtMs);
     }
 
@@ -130,6 +146,8 @@ public class CallSyncWorker extends Worker {
         }
         try {
             return run(context);
+        } catch (SwitchedException switched) {
+            return Result.success(); // the new agent's own run is queued by their sign-in
         } catch (AuthException error) {
             SyncStore.recordRun(context, "", "Open Salesflow once to refresh sign-in for background sync.");
             return Result.success();
@@ -143,6 +161,8 @@ public class CallSyncWorker extends Worker {
     }
 
     private Result run(Context context) throws Exception {
+        runEpoch = SyncStore.epoch(context);
+        runToken = SyncStore.token(context);
         if (!SyncStore.tokenValid(context)) {
             SyncStore.recordRun(context, "", "Open Salesflow and sign in to enable background sync.");
             return Result.success();
@@ -159,13 +179,16 @@ public class CallSyncWorker extends Worker {
         // the ELT-number / company-phone rule; if the rules could not be loaded, such calls stay on the phone (fail closed).
         long runStart = System.currentTimeMillis();
         long last = SyncStore.lastSyncMs(context);
-        long since = last <= 0 ? runStart - FIRST_RUN_LOOKBACK_MS : Math.max(last - OVERLAP_MS, runStart - FIRST_RUN_LOOKBACK_MS);
+        // Never earlier than the moment this agent signed in on this phone (see SyncRules.since / SyncStore floor_ms).
+        long since = SyncRules.since(last, runStart, FIRST_RUN_LOOKBACK_MS, OVERLAP_MS, SyncStore.floorMs(context));
 
         Set<String> done = SyncStore.doneIds(context);
+        Set<String> seen = SyncStore.seen(context); // handled on this phone already, by anyone
+        Set<String> newlySeen = new HashSet<>();
         List<Call> allCalls = readCallLog(context, since);
         List<Call> pending = new ArrayList<>();
         for (Call call : allCalls) {
-            if (!done.contains(call.id) && call.durationSeconds >= MIN_CALL_SECONDS) pending.add(call);
+            if (!done.contains(call.id) && !seen.contains(SyncRules.callKey(call.startedMs, call.number)) && call.durationSeconds >= MIN_CALL_SECONDS) pending.add(call);
         }
 
         List<RecordingMatcher.RecordingFile> files = new ArrayList<>();
@@ -189,6 +212,7 @@ public class CallSyncWorker extends Worker {
 
         for (Call call : pending) {
             if (isStopped()) break;
+            checkSession(context);
             long age = runStart - call.endMs();
             if (age < SETTLE_MS) { waiting++; earliestUnfinished = Math.min(earliestUnfinished, call.startedMs); continue; }
             boolean allowedWithoutFile = syncAll || workNumbers.contains(RecordingMatcher.digits(call.number));
@@ -214,9 +238,14 @@ public class CallSyncWorker extends Worker {
                 if (file == null && !allowedWithoutFile) { newlyDone.add(call.id); continue; }
                 track(call, "uploading", 0, "", 0);
                 Outcome outcome = importCall(context, call, file);
+                checkSession(context);
                 newlyDone.add(call.id);
-                if (outcome == Outcome.SKIPPED_PBX) SyncStore.removeItem(context, call.id, true); else track(call, "uploaded", 100, "", 0);
-                if (outcome == Outcome.UPLOADED) uploaded++; else if (outcome == Outcome.SKIPPED_PBX) skipped++; else saved++;
+                newlySeen.add(SyncRules.callKey(call.startedMs, call.number));
+                if (file != null) newlySeen.add(SyncRules.fileKey(file.size, RecordingMatcher.effectiveTimeMs(file)));
+                if (outcome == Outcome.SKIPPED_PBX || outcome == Outcome.EXISTS) SyncStore.removeItem(context, call.id, outcome == Outcome.SKIPPED_PBX); else track(call, "uploaded", 100, "", 0);
+                if (outcome == Outcome.UPLOADED) uploaded++; else if (outcome == Outcome.SKIPPED_PBX || outcome == Outcome.EXISTS) skipped++; else saved++;
+            } catch (SwitchedException switched) {
+                throw switched;
             } catch (AuthException auth) {
                 track(call, "queued", 0, "", 0);
                 throw auth;
@@ -232,9 +261,11 @@ public class CallSyncWorker extends Worker {
         for (RecordingMatcher.RecordingFile file : files) {
             if (isStopped()) break;
             if (claimedFiles.contains(file.uri)) continue;
+            checkSession(context);
             String key = fileKey(file);
             long startedMs = RecordingMatcher.effectiveTimeMs(file);
-            if (done.contains(key) || startedMs < since) continue;
+            String ledgerKey = SyncRules.fileKey(file.size, startedMs);
+            if (done.contains(key) || seen.contains(ledgerKey) || startedMs < since) continue;
             // The native recorder's file always has a call-log row; give that row time to appear before treating the file as standalone.
             if ("phone".equals(RecordingMatcher.source(file.name)) && runStart - startedMs < GIVE_UP_WAIT_MS) { waiting++; earliestUnfinished = Math.min(earliestUnfinished, startedMs); continue; }
             if (runStart - file.modifiedMs < FILE_STABLE_MS) { waiting++; earliestUnfinished = Math.min(earliestUnfinished, startedMs); continue; }
@@ -247,9 +278,13 @@ public class CallSyncWorker extends Worker {
             try {
                 track(call, "uploading", 0, "", 0);
                 Outcome outcome = importCall(context, call, file);
+                checkSession(context);
                 newlyDone.add(key);
-                if (outcome == Outcome.SKIPPED_PBX) SyncStore.removeItem(context, call.id, true); else track(call, "uploaded", 100, "", 0);
-                if (outcome == Outcome.UPLOADED) uploaded++; else if (outcome == Outcome.SKIPPED_PBX) skipped++; else saved++;
+                newlySeen.add(ledgerKey);
+                if (outcome == Outcome.SKIPPED_PBX || outcome == Outcome.EXISTS) SyncStore.removeItem(context, call.id, outcome == Outcome.SKIPPED_PBX); else track(call, "uploaded", 100, "", 0);
+                if (outcome == Outcome.UPLOADED) uploaded++; else if (outcome == Outcome.SKIPPED_PBX || outcome == Outcome.EXISTS) skipped++; else saved++;
+            } catch (SwitchedException switched) {
+                throw switched;
             } catch (AuthException auth) {
                 track(call, "queued", 0, "", 0);
                 throw auth;
@@ -261,11 +296,13 @@ public class CallSyncWorker extends Worker {
             }
         }
 
+        checkSession(context); // nothing below may be written for an agent who is no longer signed in
         if (!newlyDone.isEmpty()) SyncStore.addDone(context, newlyDone);
+        SyncStore.markSeen(context, newlySeen);
         // Never move the window past a call that still needs work, so it is retried on the next run.
         SyncStore.setLastSyncMs(context, earliestUnfinished == Long.MAX_VALUE ? runStart : Math.min(runStart, earliestUnfinished));
         SyncStore.recordRun(context,
-            String.format(Locale.US, "%d recording%s uploaded, %d call%s saved, %d already on PBX%s%s",
+            String.format(Locale.US, "%d recording%s uploaded, %d call%s saved, %d already on server or PBX%s%s",
                 uploaded, uploaded == 1 ? "" : "s", saved, saved == 1 ? "" : "s", skipped,
                 waiting > 0 ? ", " + waiting + " waiting for the recording" : "",
                 failed > 0 ? ", " + failed + " will retry" : ""),
@@ -350,7 +387,7 @@ public class CallSyncWorker extends Worker {
     private Outcome importCall(Context context, Call call, RecordingMatcher.RecordingFile file) throws Exception {
         progressCall = call; lastPct = -1; lastPctAt = 0;
         String base = SyncStore.apiBase(context);
-        String token = SyncStore.token(context);
+        String token = runToken;
         JSONObject body = new JSONObject()
             .put("external_id", call.id)
             .put("remote_number", call.number == null ? JSONObject.NULL : call.number)
@@ -367,9 +404,15 @@ public class CallSyncWorker extends Worker {
                 .put("content_type", file.type).put("size_bytes", file.size);
             body.put("recording", meta);
         }
-        JSONObject prepared = postJson(base + "/api/mobile/import", token, body);
+        JSONObject prepared;
+        try {
+            prepared = postJson(base + "/api/mobile/import", token, body);
+        } catch (DuplicateException duplicate) {
+            return Outcome.EXISTS;
+        }
         String state = prepared.optString("recording", "");
         if ("skipped_pbx".equals(state)) return Outcome.SKIPPED_PBX;
+        if ("exists".equals(state)) return Outcome.EXISTS;
         if ("uploaded".equals(state)) return Outcome.UPLOADED;
         if (file == null || !"ready".equals(state)) return Outcome.SAVED;
 
@@ -386,7 +429,11 @@ public class CallSyncWorker extends Worker {
             }
             throw uploadError;
         }
-        postJson(base + "/api/mobile/import", token, new JSONObject(body.toString()).put("finalize_recording", true).put("recording_status", "uploaded"));
+        try {
+            postJson(base + "/api/mobile/import", token, new JSONObject(body.toString()).put("finalize_recording", true).put("recording_status", "uploaded"));
+        } catch (DuplicateException duplicate) {
+            return Outcome.EXISTS;
+        }
         return Outcome.UPLOADED;
     }
 
@@ -408,6 +455,7 @@ public class CallSyncWorker extends Worker {
             if (code >= 400) {
                 String message = text;
                 try { message = new JSONObject(text).optString("error", text); } catch (Exception ignored) { /* not JSON */ }
+                if (SyncRules.isDuplicateResponse(code, message)) throw new DuplicateException(message);
                 throw new IOException("Server " + code + ": " + message);
             }
             return new JSONObject(text.isEmpty() ? "{}" : text);
@@ -454,7 +502,7 @@ public class CallSyncWorker extends Worker {
                     if (sent != size) throw new IOException("The recording changed while uploading.");
                 }
                 int code = connection.getResponseCode();
-                if (code >= 200 && code < 300) return;
+                if ((code >= 200 && code < 300) || code == 409) return; // 409: the object is already in storage
                 last = new IOException("Recording upload failed (" + code + ").");
                 if (code >= 400 && code < 500 && code != 408 && code != 409 && code != 425 && code != 429) break;
             } catch (IOException error) {

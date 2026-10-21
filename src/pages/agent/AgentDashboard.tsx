@@ -35,7 +35,10 @@ export default function AgentDashboard() {
   const [actionError, setError] = useState<string | null>(null);
   const loadFailure = routesResult.error ?? preferenceResult.error;
   const error = actionError ?? (loadFailure ? loadFailure.message || "Unable to load your live telephony data" : null);
-  const load = useCallback(() => { setError(null); void routesResult.refetch(); void preferenceResult.refetch(); }, [routesResult, preferenceResult]);
+  // refetch is stable; the result objects are new on every render, which used to give `load` a new identity each render and re-run the sync panel's effect (a loop on Android).
+  const refetchRoutes = routesResult.refetch;
+  const refetchPreference = preferenceResult.refetch;
+  const load = useCallback(() => { setError(null); void refetchRoutes(); void refetchPreference(); }, [refetchRoutes, refetchPreference]);
 
   const deliveryMismatch =
     !!preference && routes.some((route) => route.delivery_mode !== (preference.web_only ? "web" : "mobile"));

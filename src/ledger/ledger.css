@@ -50,7 +50,7 @@
 .lg-kpis .s { font-size: 12px; color: var(--l-faint); }
 /* Tables: hairline rows, no hover background by design. */
 .lg-row { border-bottom: 1px solid var(--hairline); }
-.lg-thin { overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--bar-icon) transparent; scrollbar-gutter: stable; }
+.lg-thin { overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--bar-icon) transparent; scrollbar-gutter: stable both-edges; overscroll-behavior: contain; }
 [data-theme="dark"] .lg-thin { scrollbar-color: var(--wave) transparent; }
 .lg-thin::-webkit-scrollbar { width: 4px; height: 4px; }
 .lg-thin::-webkit-scrollbar-thumb { background: var(--bar-icon); border-radius: 4px; }

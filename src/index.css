@@ -70,6 +70,8 @@
 html, body, #root { height: 100%; min-height: 100%; }
 body { margin: 0; background: rgb(var(--canvas)); color: rgb(var(--foreground)); font-family: var(--font-ui); font-size: 14px; -webkit-font-smoothing: antialiased; overscroll-behavior-y: none; }
 #root { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+/* Keyboard open (a field is focused): the keyboard already sits above the system bar, so do not add its inset again. */
+body:has(input:focus, textarea:focus, select:focus) #root { padding-bottom: 0; }
 button, input, select, textarea { font: inherit; }
 button { -webkit-tap-highlight-color: transparent; }
 button:not(:disabled), a, select { cursor: pointer; }
@@ -127,6 +129,13 @@ input:not([type=checkbox]):not([type=radio]), select, textarea { transition: bor
 ::-webkit-scrollbar { width: 6px; height: 6px; }
 ::-webkit-scrollbar-thumb { background: rgb(var(--line)); border-radius: 8px; }
 ::-webkit-scrollbar-track { background: transparent; }
+/* The page itself never shows a scrollbar: on Android the WebView drew a grey bar down the right edge (the shell was 100vh tall inside #root, which also
+   has the system-bar padding, so the document overflowed by a few pixels) and it pushed everything left. The shell now uses h-full; this hides any bar that remains. */
+html, body { scrollbar-width: none; }
+html::-webkit-scrollbar, body::-webkit-scrollbar { display: none; }
+/* The shell scroller is the page itself: a classic bar there shifts the content off-centre. */
+.mobile-app-main { scrollbar-width: none; }
+.mobile-app-main::-webkit-scrollbar { display: none; }
 
 .dark .bg-white\/95 { background-color: rgb(var(--panel) / .95); }
 .dark .bg-white\/90 { background-color: rgb(var(--panel) / .9); }

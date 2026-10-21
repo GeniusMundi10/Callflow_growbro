@@ -70,10 +70,10 @@ export function CallIntelligence({ analysis, duration, onReanalyze, reanalyzing 
   ];
   const temperature = analysis.lead_temperature ?? "unknown";
 
-  return <div className="ci">
+  return <div className="ci" data-busy={reanalyzing || undefined} aria-busy={reanalyzing || undefined}>
     <div className="ci-head">
       <div style={{ display: "flex", flexDirection: "column", gap: 3 }}><span className="ci-title">Call intelligence</span><span className="ci-subt">Lead quality, sales performance, and next actions from this recording</span></div>
-      <span className="ci-ai"><Sparkle size={14} />AI processed</span>
+      <span className="ci-ai">{reanalyzing ? <><ArrowsClockwise size={14} className="cl-spin" />Reanalyzing…</> : <><Sparkle size={14} />AI processed</>}</span>
     </div>
     <Segmented label="Call insight sections" options={TABS} value={tab} onChange={setTab} />
     <AutoHeight max={desktop ? 460 : 380}>
@@ -117,6 +117,6 @@ export function CallIntelligence({ analysis, duration, onReanalyze, reanalyzing 
       </div>}
       {tab === "summary" && <p className="ci-summary">{analysis.summary || "Summary not available for this recording."}</p>}
     </AutoHeight>
-    {onReanalyze && <div className="ci-foot"><span>Analysis not right?</span><Button variant="outline" onClick={onReanalyze} disabled={reanalyzing} style={{ height: 34, fontSize: 12.5, padding: "0 12px", borderRadius: 8, gap: 6 }}><ArrowsClockwise size={14} />{reanalyzing ? "Reanalyzing…" : "Reanalyze"}</Button></div>}
+    {onReanalyze && <div className="ci-foot"><span>Analysis not right?</span><Button variant="outline" onClick={onReanalyze} disabled={reanalyzing} style={{ height: 34, fontSize: 12.5, padding: "0 12px", borderRadius: 8, gap: 6 }}><ArrowsClockwise size={14} className={reanalyzing ? "cl-spin" : undefined} />{reanalyzing ? "Reanalyzing…" : "Reanalyze"}</Button></div>}
   </div>;
 }

@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { BatteryCharging, CheckCircle, Clock, CloudArrowUp, FolderOpen, ShieldCheck, WarningCircle } from "@phosphor-icons/react";
 import { useAuth } from "../context/AuthContext";
 import { agentIdOf, ensureBackgroundSync } from "../lib/mobileBackground";
 import { isMobileCallSyncAvailable, mobileCallSync, type SetupStatus, type SyncItem } from "../lib/mobileCallSync";
 import { Button, MonoLabel } from "../ledger/ui";
+import { WhatsAppRecorderCard } from "./WhatsAppRecorderCard";
 
 // Android-only section of the Calling desk (docs/04-call-sync-lifecycle.md). The native worker (SyncStore queue) reports each call's
 // state, so the counters and rows are driven by real data. Polls fast while something is in flight, slowly otherwise.
@@ -13,6 +14,8 @@ export function MobileCallSyncPanel({ onSynced }: { onSynced?: () => void }) {
   const [busy, setBusy] = useState<"folder" | "sync" | "battery" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const lastRun = useRef(0);
+  const onSyncedRef = useRef(onSynced); // read through a ref so `refresh` keeps one identity and the polling effect below is not restarted on every parent render
+  useEffect(() => { onSyncedRef.current = onSynced; });
   const fastUntil = useRef(0);
 
   const refresh = useCallback(async () => {
@@ -22,13 +25,13 @@ export function MobileCallSyncPanel({ onSynced }: { onSynced?: () => void }) {
       setStatus(next);
       if (next.queue?.some((item) => item.state === "queued" || item.state === "uploading")) fastUntil.current = Date.now() + 4000;
       if (next.lastRunMs > lastRun.current) {
-        if (lastRun.current > 0) onSynced?.();
+        if (lastRun.current > 0) onSyncedRef.current?.();
         lastRun.current = next.lastRunMs;
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to read sync status.");
     }
-  }, [onSynced]);
+  }, []);
 
   useEffect(() => {
     if (!user || user.role !== "sales_agent" || !isMobileCallSyncAvailable()) return;
@@ -43,7 +46,14 @@ export function MobileCallSyncPanel({ onSynced }: { onSynced?: () => void }) {
     const onVisible = () => { if (document.visibilityState === "visible") { window.clearTimeout(timer); void tick(); } };
     document.addEventListener("visibilitychange", onVisible);
     timer = window.setTimeout(() => void tick(), 1500);
-    return () => { window.clearTimeout(timer); document.removeEventListener("visibilitychange", onVisible); };
+    // The phone tells us the moment anything changes (queued, each upload progress step, uploaded): show it at once. Polling stays as the fallback.
+    let pushed = 0;
+    const handle = mobileCallSync.addListener("syncChanged", () => {
+      if (document.visibilityState !== "visible") return;
+      window.clearTimeout(pushed);
+      pushed = window.setTimeout(() => void refresh(), 80); // coalesce a burst of progress events
+    });
+    return () => { window.clearTimeout(timer); window.clearTimeout(pushed); document.removeEventListener("visibilitychange", onVisible); void handle.then((h) => h.remove()).catch(() => undefined); };
   }, [user, refresh]);
 
   if (!user || user.role !== "sales_agent" || !isMobileCallSyncAvailable()) return null;
@@ -64,7 +74,51 @@ export function MobileCallSyncPanel({ onSynced }: { onSynced?: () => void }) {
     }
   };
 
-  return <SyncView status={status} busy={busy} error={error} onRun={(kind) => void run(kind)} />;
+  return <>
+    <SyncView status={status} busy={busy} error={error} onRun={(kind) => void run(kind)} />
+    <WhatsAppRecorderCard onPickFolder={() => void run("folder")} />
+  </>;
+}
+
+// Every new call is shown as "queued" for a moment before it starts (the only presentational delay). After that the row shows what the phone reports:
+// real upload progress, pushed live by the app (syncChanged), then "uploaded". Steps only move forward. Items already in the list when the screen
+// opens, and failures, are shown as they are.
+const STEP: SyncItem["state"][] = ["queued", "uploading", "uploaded"];
+const HOLD_MS = { queued: 600, uploading: 0 } as const; // only "queued" is held (presentation); "uploading" always shows the phone's real progress
+
+const NO_ITEMS: SyncItem[] = []; // one shared empty list: a fresh [] on every render would look like "the list changed" to the effects below
+
+function useLifecycle(items: SyncItem[], ready: boolean): SyncItem[] {
+  const shown = useRef(new Map<string, { state: SyncItem["state"]; since: number }>());
+  const legacy = useRef<Set<string> | null>(null);
+  const moving = useRef(false);
+  const [version, tick] = useReducer((n: number) => n + 1, 0);
+  if (ready && legacy.current === null) legacy.current = new Set(items.map((item) => item.id));
+  // Memoised: the result must keep its identity until the phone's list changes or a step is due. A new array on every render re-ran useSyncRows' effect,
+  // which re-rendered, which built another array: an endless render loop that froze the whole screen (taps did nothing).
+  const out = useMemo(() => {
+    const now = Date.now();
+    let busy = false;
+    // A call that was already uploaded when the screen opened is history (the phone keeps it ~30 s): never replay its animation, just leave it out.
+    const visible = items.filter((item) => !(item.state === "uploaded" && legacy.current?.has(item.id)));
+    const result = visible.map((item) => {
+      if (item.state === "failed" || legacy.current?.has(item.id) || !ready) { shown.current.delete(item.id); return item; }
+      let s = shown.current.get(item.id);
+      if (!s) { s = { state: "queued", since: now }; shown.current.set(item.id, s); }
+      const target = STEP.indexOf(item.state);
+      let at = STEP.indexOf(s.state);
+      while (at < target && now - s.since >= HOLD_MS[s.state as "queued" | "uploading"]) { at++; s = { state: STEP[at], since: s.since + HOLD_MS[s.state as "queued" | "uploading"] }; shown.current.set(item.id, s); }
+      if (at < target) busy = true;
+      const progress = s.state === "queued" ? 0 : s.state === "uploaded" ? 100 : item.progress; // real progress, never invented
+      return s.state === item.state ? item : { ...item, state: s.state, progress };
+    });
+    moving.current = busy;
+    return result;
+    // `version` is the clock: it advances while a step is waiting to be shown.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [items, ready, version]);
+  useEffect(() => { if (!moving.current) return; const timer = window.setTimeout(tick, 150); return () => window.clearTimeout(timer); }, [out]);
+  return out;
 }
 
 type Row = { item: SyncItem; leaving: boolean };
@@ -180,7 +234,7 @@ export function SyncView({ status, busy, error, onRun }: { status: SetupStatus |
   const okCount = checks.filter((c) => c.ok).length;
   const ready = !!status?.callLogGranted && !!status?.recordingFolderSelected && !!status?.tokenSaved;
   const lastRunText = status?.lastRunMs ? new Date(status.lastRunMs).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" }) : "not yet";
-  const queue = status?.queue ?? [];
+  const queue = useLifecycle(status?.queue ?? NO_ITEMS, status !== null);
   const rows = useSyncRows(queue);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => { const t = window.setInterval(() => setNow(Date.now()), 15000); return () => window.clearInterval(t); }, []);
@@ -198,7 +252,7 @@ export function SyncView({ status, busy, error, onRun }: { status: SetupStatus |
       <span style={{ flex: "none", width: 36, height: 36, border: "1px solid var(--border)", borderRadius: 10, display: "grid", placeItems: "center" }}><ShieldCheck size={19} color="var(--l-success)" /></span>
     </div>
     <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.55, color: "var(--l-muted)" }}>{status?.syncAll ? "Calls on this company phone upload shortly after each call ends, even when the app is closed, and are sent for AI analysis. Uploaded calls leave this list." : "Calls made or received on ELT numbers upload shortly after each call ends, even when the app is closed, and are sent for AI analysis. Other calls never leave your phone. Uploaded calls leave this list."}</p>
-    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "12px 14px", background: "var(--surface)", border: "1px solid var(--hairline)", borderRadius: 10, fontSize: 13 }}>
+    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, padding: "12px 14px", background: "var(--surface)", border: "1px solid var(--hairline)", borderRadius: 10, fontSize: 13 }}>
       <span style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 500, flex: "none", whiteSpace: "nowrap" }}><CheckCircle size={17} weight={okCount === 4 ? "fill" : "regular"} color={okCount === 4 ? "var(--l-success)" : "var(--l-faint)"} />{okCount === 4 ? "All 4 checks ready" : `${okCount} of 4 checks ready`}</span>
       <span style={{ fontSize: 12, color: "var(--l-faint)", textAlign: "right", minWidth: 0, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{okCount === 4 ? checks.map((c) => c.label).join(" · ") : `Needed: ${checks.filter((c) => !c.ok).map((c) => c.label).join(" · ")}`}</span>
     </div>

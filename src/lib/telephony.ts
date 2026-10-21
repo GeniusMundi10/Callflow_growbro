@@ -895,7 +895,17 @@ export interface CallMinutes {
 }
 
 export async function fetchCallMinutes(recordingId: string): Promise<CallMinutes | null> {
-  const rows = await supabaseFetch<CallMinutes[]>(`/rest/v1/telephony_call_minutes?recording_id=eq.${encodeURIComponent(recordingId)}&select=summary,meeting_title,attendees,topics,decisions,action_items,next_follow_up_date,next_steps&limit=1`);
+  // This table is readable by `authenticated` only (RLS: owning agent or admin). supabaseFetch sends the anonymous key
+  // by default, which Postgres rejects, so this one request must carry the signed-in user's own session token.
+  // Imported lazily: auth.ts already imports this file.
+  const { currentAccessToken, ensureFreshSession } = await import("./auth");
+  await ensureFreshSession();
+  const token = currentAccessToken();
+  if (!token) throw new Error("Please sign in again to view the minutes.");
+  const rows = await supabaseFetch<CallMinutes[]>(
+    `/rest/v1/telephony_call_minutes?recording_id=eq.${encodeURIComponent(recordingId)}&select=summary,meeting_title,attendees,topics,decisions,action_items,next_follow_up_date,next_steps&limit=1`,
+    { headers: { Authorization: `Bearer ${token}` } },
+  );
   return rows[0] ?? null;
 }
 

@@ -13,7 +13,7 @@ import {
 import type { Invitation, Registerer, RegistererState, Session, TransportState, UserAgent } from "sip.js";
 import { useAuth } from "./AuthContext";
 import { useLiveReload } from "../lib/liveData";
-import { currentAccessToken, restoreSession } from "../lib/auth";
+import { currentAccessToken, ensureFreshSession } from "../lib/auth";
 import { mediaWarning, outboundTone, sipFailure, sipProgress, summarizeMediaStats, type CallPhase, type MediaSnapshot } from "../lib/callProgress";
 import {
   fetchAgentCallPreference,
@@ -117,6 +117,8 @@ function waitForSipRegistration(userAgent: UserAgent, registerer: Registerer, ti
     check();
   });
 }
+
+const MAX_AUTO_RECONNECTS = 6; // backoff 1, 2, 4, 8, 15, 15 s
 
 export function WebCallProvider({ children }: { children: ReactNode }) {
   const { user } = useAuth();
@@ -466,7 +468,7 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
     setState("connecting");
     setMessage("Connecting the protected browser phone…");
     try {
-      await restoreSession();
+      await ensureFreshSession(); // not restoreSession: that re-checked the account (3 requests) on every attempt
       const token = currentAccessToken();
       if (!token) throw new Error("Your session expired. Please sign in again.");
       const response = await fetch(apiUrl("/api/webrtc/credentials"), {
@@ -602,6 +604,10 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!enabled || !endpointKey || intentionalDisconnectRef.current || state !== "error") return;
     if (reconnectTimerRef.current !== null) return;
+    // Give up after a few tries (the Reconnect button starts over) instead of retrying, and re-authenticating, for ever.
+    // The lock error ("already active in another tab") must NOT stop retries: after an app update or restart the old process's lock lasts up to
+    // 15 s, and giving up on it left the phone unregistered, so incoming calls never showed. Six tries (about 45 s) outlast the lock.
+    if (reconnectAttemptRef.current >= MAX_AUTO_RECONNECTS) return;
     const delay = Math.min(1000 * 2 ** reconnectAttemptRef.current, 15000);
     reconnectAttemptRef.current += 1;
     reconnectTimerRef.current = window.setTimeout(() => {
@@ -616,6 +622,21 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
       }
     };
   }, [connect, enabled, endpointKey, state]);
+
+  // After the automatic tries were used up, coming back online or returning to the app starts over: the connection must not stay dead until someone taps Reconnect.
+  const stateRef = useRef(state);
+  useEffect(() => { stateRef.current = state; }, [state]);
+  useEffect(() => {
+    const wake = () => {
+      if (document.visibilityState === "hidden" || !enabled || stateRef.current !== "error" || connectionAttemptRef.current) return;
+      reconnectAttemptRef.current = 0;
+      attemptedEndpointKeyRef.current = "";
+      void connect();
+    };
+    window.addEventListener("online", wake);
+    document.addEventListener("visibilitychange", wake);
+    return () => { window.removeEventListener("online", wake); document.removeEventListener("visibilitychange", wake); };
+  }, [connect, enabled]);
 
   useEffect(() => {
     if (!enabled) {
@@ -731,6 +752,7 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
   }, [enabled]);
 
   const reconnect = useCallback(async () => {
+    reconnectAttemptRef.current = 0;
     await clearConnections(false);
     setState("offline");
     await connect();

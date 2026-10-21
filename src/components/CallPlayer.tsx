@@ -2,20 +2,28 @@ import { useEffect, useRef, useState } from "react";
 import { DownloadSimple, Pause, Play } from "@phosphor-icons/react";
 
 const BARS = Array.from({ length: 90 }, (_, j) => 6 + Math.round(Math.abs(Math.sin(j * 1.7) * Math.cos(j * 0.31)) * 20));
-const SPEEDS = [1, 1.25, 1.5, 2];
+export const SPEEDS = [1, 1.5, 1.75, 2];
+export const nextSpeed = (speed: number) => SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length];
+
+/** Playback state lives with the row so the mobile speed circle outside the player can read and drive it. */
+export function usePlayerState() {
+  const [playing, setPlaying] = useState(false);
+  const [speed, setSpeed] = useState(1);
+  return { playing, setPlaying, speed, setSpeed };
+}
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 
 /** Recording player: waveform bars show progress and seek on click. `compact` is the mobile layout (play button, bars, duration). */
-export function CallPlayer({ url, fallbackSeconds, autoPlay, compact, filename }: { url: string; fallbackSeconds: number; autoPlay?: boolean; compact?: boolean; filename?: string }) {
+export function CallPlayer({ url, fallbackSeconds, autoPlay, compact, filename, state }: { state: ReturnType<typeof usePlayerState>; url: string; fallbackSeconds: number; autoPlay?: boolean; compact?: boolean; filename?: string }) {
   const audio = useRef<HTMLAudioElement>(null);
   const [time, setTime] = useState(0);
   const [length, setLength] = useState(fallbackSeconds);
-  const [playing, setPlaying] = useState(false);
-  const [speed, setSpeed] = useState(1);
+  const { playing, setPlaying, speed, setSpeed } = state;
   const progress = length > 0 ? time / length : 0;
   const filled = Math.round(progress * BARS.length);
 
   useEffect(() => { if (audio.current) audio.current.playbackRate = speed; }, [speed]);
+  useEffect(() => () => setPlaying(false), [setPlaying]); // the audio element goes with the player
   const toggle = () => { const a = audio.current; if (!a) return; if (a.paused) void a.play().catch(() => undefined); else a.pause(); };
   const seek = (event: React.MouseEvent<HTMLDivElement>) => {
     const a = audio.current;
@@ -42,7 +50,7 @@ export function CallPlayer({ url, fallbackSeconds, autoPlay, compact, filename }
           <span style={{ fontFamily: "var(--font-mono)", fontSize: 12, color: "var(--l-muted)" }}>{clock(time)}</span>{wave}<span style={{ fontFamily: "var(--font-mono)", fontSize: 12, color: "var(--l-muted)" }}>{clock(length)}</span>
         </div>
         <div style={{ display: "flex", gap: 6, justifyContent: "flex-end", fontSize: 12.5 }}>
-          <button type="button" className="cl-chip" style={{ fontFamily: "var(--font-mono)" }} aria-label="Playback speed" onClick={() => setSpeed(SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length])}>{speed}×</button>
+          <button type="button" className="cl-chip" style={{ fontFamily: "var(--font-mono)" }} aria-label="Playback speed" onClick={() => setSpeed(nextSpeed(speed))}>{speed}×</button>
           <a className="cl-chip" href={url} download={filename ?? "recording.wav"} aria-label="Download recording"><DownloadSimple size={14} /></a>
         </div>
       </div>}

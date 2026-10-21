@@ -1,25 +1,73 @@
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { ArrowsClockwise, Sparkle } from "@phosphor-icons/react";
+import { AutoHeight, Button, Segmented } from "../ledger/ui";
+import { DESKTOP, useMediaQuery } from "../lib/useMediaQuery";
 import { fetchCallMinutes, type CallMinutes } from "../lib/telephony";
 
-const Section = ({ title, children }: { title: string; children: React.ReactNode }) => <div><p className="text-[11px] font-semibold uppercase tracking-wide text-muted">{title}</p><div className="mt-1.5 text-sm text-secondary">{children}</div></div>;
-const Bullets = ({ items }: { items: string[] }) => items.length ? <ul className="list-disc space-y-1 pl-5">{items.map((item, index) => <li key={index}>{item}</li>)}</ul> : <span className="text-muted">None recorded</span>;
+type Tab = "summary" | "topics" | "decisions" | "actions" | "next";
 
-/** Minutes of Meeting + next steps, shown instead of the sales insights for HR/Ops calls. */
-export function MinutesPanel({ recordingId }: { recordingId: string }) {
+const TABS: { value: Tab; label: string }[] = [
+  { value: "summary", label: "Summary" },
+  { value: "topics", label: "Topics" },
+  { value: "decisions", label: "Decisions" },
+  { value: "actions", label: "Action items" },
+  { value: "next", label: "Next steps" },
+];
+
+const Empty = ({ text }: { text: string }) => <div className="ci-param"><span className="e">{text}</span></div>;
+
+/** One titled list in the same card design as the sales call-intelligence parameters. */
+function ListCard({ label, items, empty }: { label: string; items: string[]; empty: string }) {
+  return <div className="ci-card">
+    <div className="ci-cardhead"><span className="cl-labelrow">{label} · {items.length}</span></div>
+    {items.length ? items.map((item, index) => <div key={index} className="ci-param"><span className="n">{item}</span></div>) : <Empty text={empty} />}
+  </div>;
+}
+
+/** Minutes of Meeting for an HR/Ops call. Same shell as CallIntelligence (header, segmented sections, scroller, reanalyze footer). */
+export function MinutesPanel({ recordingId, onReanalyze, reanalyzing }: { recordingId: string; onReanalyze?: () => void; reanalyzing?: boolean }) {
+  const [tab, setTab] = useState<Tab>("summary");
+  const desktop = useMediaQuery(DESKTOP);
   const { data, isPending, error } = useQuery<CallMinutes | null>({ queryKey: ["callMinutes", recordingId], queryFn: () => fetchCallMinutes(recordingId), staleTime: 5 * 60_000 });
-  return <div className="border-t border-insight/10 bg-insight-soft/30 px-4 pb-5 pt-4 sm:px-5">
-    <div className="space-y-4 rounded-2xl border border-line bg-panel p-4">
-      {isPending && <p className="text-sm text-muted">Loading minutes…</p>}
-      {error && <p className="text-sm text-danger">Unable to load the minutes.</p>}
-      {!isPending && !error && !data && <p className="text-sm text-muted">Minutes are not available for this call.</p>}
-      {data && <>
-        <div><p className="text-sm font-semibold text-primary">{data.meeting_title ?? "Minutes of Meeting"}</p><p className="mt-1 text-sm text-secondary">{data.summary}</p></div>
-        <Section title="Attendees">{data.attendees.length ? data.attendees.map((person) => person.role ? `${person.name} (${person.role})` : person.name).join(", ") : <span className="text-muted">None identified</span>}</Section>
-        <Section title="Topics"><Bullets items={data.topics} /></Section>
-        <Section title="Decisions"><Bullets items={data.decisions} /></Section>
-        <Section title="Action items">{data.action_items.length ? <ul className="space-y-1.5">{data.action_items.map((item, index) => <li key={index} className="flex flex-wrap items-baseline gap-x-2"><span className="font-medium text-primary">{item.task}</span><span className="text-xs text-muted">{[item.owner && `Owner: ${item.owner}`, item.due_date && `Due: ${item.due_date}`].filter(Boolean).join(" · ") || "No owner or date stated"}</span></li>)}</ul> : <span className="text-muted">None recorded</span>}</Section>
-        <Section title="Next steps">{data.next_steps ?? <span className="text-muted">None recorded</span>}{data.next_follow_up_date && <p className="mt-1 text-xs text-muted">Next follow-up: {data.next_follow_up_date}</p>}</Section>
-      </>}
+  const stack = { display: "flex", flexDirection: "column", gap: desktop ? 16 : 12 } as const;
+
+  return <div className="ci" data-busy={reanalyzing || undefined} aria-busy={reanalyzing || undefined}>
+    <div className="ci-head">
+      <div style={{ display: "flex", flexDirection: "column", gap: 3 }}><span className="ci-title">{data?.meeting_title ?? "Minutes of meeting"}</span><span className="ci-subt">Summary, decisions and next steps from this recording</span></div>
+      <span className="ci-ai">{reanalyzing ? <><ArrowsClockwise size={14} className="cl-spin" />Reanalyzing…</> : <><Sparkle size={14} />AI processed</>}</span>
     </div>
+    <Segmented label="Minutes sections" options={TABS} value={tab} onChange={setTab} />
+    <AutoHeight max={desktop ? 460 : 380}>
+      {isPending && <div className="ci-card"><Empty text="Loading minutes…" /></div>}
+      {!isPending && error && <div className="ci-card"><Empty text="Unable to load the minutes." /></div>}
+      {!isPending && !error && !data && <div className="ci-card"><Empty text="Minutes are not available for this call." /></div>}
+      {data && tab === "summary" && <div style={stack}>
+        <p className="ci-p">{data.summary || "No summary was recorded."}</p>
+        <div className="ci-card">
+          <div className="ci-cardhead"><span className="cl-labelrow">Attendees · {data.attendees.length}</span></div>
+          {data.attendees.length ? data.attendees.map((person, index) => <div key={index} className="ci-param">
+            <div style={{ display: "flex", flexDirection: "column", gap: 3 }}><span className="n">{person.name}</span>{person.role && <span className="e">{person.role}</span>}</div>
+          </div>) : <Empty text="None identified" />}
+        </div>
+      </div>}
+      {data && tab === "topics" && <ListCard label="Topics" items={data.topics} empty="None recorded" />}
+      {data && tab === "decisions" && <ListCard label="Decisions" items={data.decisions} empty="None recorded" />}
+      {data && tab === "actions" && <div className="ci-card">
+        <div className="ci-cardhead"><span className="cl-labelrow">Action items · {data.action_items.length}</span><span className="cl-labelrow">{data.action_items.filter((item) => item.status === "done").length} done</span></div>
+        {data.action_items.length ? data.action_items.map((item, index) => <div key={index} className="ci-param">
+          <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+            <span className="n">{item.task}</span>
+            <span className="e">{[item.owner && `Owner: ${item.owner}`, item.due_date && `Due: ${item.due_date}`].filter(Boolean).join(" · ") || "No owner or date stated"}</span>
+          </div>
+          <span className="s" data-s={item.status === "done" ? "hit" : "missed"}>{item.status === "done" ? "Done" : "Open"}</span>
+        </div>) : <Empty text="None recorded" />}
+      </div>}
+      {data && tab === "next" && <div style={stack}>
+        <p className="ci-p">{data.next_steps || "No next steps were recorded."}</p>
+        <div className="ci-signal"><span className="cl-labelrow">Next follow-up</span><span>{data.next_follow_up_date ?? "Not set"}</span></div>
+      </div>}
+    </AutoHeight>
+    {onReanalyze && <div className="ci-foot"><span>Minutes not right?</span><Button variant="outline" onClick={onReanalyze} disabled={reanalyzing} style={{ height: 34, fontSize: 12.5, padding: "0 12px", borderRadius: 8, gap: 6 }}><ArrowsClockwise size={14} className={reanalyzing ? "cl-spin" : undefined} />{reanalyzing ? "Reanalyzing…" : "Reanalyze"}</Button></div>}
   </div>;
 }

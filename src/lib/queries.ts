@@ -26,6 +26,7 @@ const scopeOf = (agent?: string) => agent ?? "";
 const oldestDay = new Map<string, number>(); // start of the oldest loaded day; the next page is the newest day before it
 const pageLoads = new Map<string, Promise<boolean>>();
 const historyEnd = new Set<string>();
+const filledScopes = new Set<string>(); // scopes whose one-day background fill was already started
 
 /** The calls query's fetch: the newest day, merged over older days already loaded. The first fetch also starts paging. */
 export async function fetchNewestCalls(agent?: string) {
@@ -38,9 +39,10 @@ export async function fetchNewestCalls(agent?: string) {
   const scope = scopeOf(agent);
   if (firstFetch || !oldestDay.has(scope)) {
     historyEnd.delete(scope);
+    filledScopes.delete(scope);
     if (dayStart === null) historyEnd.add(scope);
-    // Start the fill on the next task, once this result is in the cache; otherwise the first page could overwrite a day it adds.
-    else { oldestDay.set(scope, dayStart); setTimeout(() => void fillInBackground(agent), 0); }
+    // The fill is NOT started here any more: the dashboards only show today, so it was 6 requests nobody saw. The Call logs page starts it.
+    else oldestDay.set(scope, dayStart);
   }
   return merged;
 }
@@ -54,6 +56,14 @@ export function useCalls(agent?: string) {
     initialDataUpdatedAt: 0,
     staleTime: LIVE_STALE,
   });
+}
+
+/** Quietly loads the previous day once per scope (called by the Call logs page after its first page arrives). Later calls do nothing. */
+export function startBackgroundFill(agent?: string) {
+  const scope = scopeOf(agent);
+  if (filledScopes.has(scope) || !oldestDay.has(scope)) return;
+  filledScopes.add(scope);
+  setTimeout(() => void fillInBackground(agent), 0);
 }
 
 async function fillInBackground(agent?: string) {

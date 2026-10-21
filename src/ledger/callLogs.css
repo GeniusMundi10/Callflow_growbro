@@ -42,7 +42,7 @@
 .cl-mrow { display: none; }
 
 /* intelligence */
-.ci { margin: 0 0 20px 108px; padding-top: 18px; border-top: 1px solid var(--hairline); display: flex; flex-direction: column; gap: 16px; }
+.ci { margin: 0 0 20px; padding-top: 18px; border-top: 1px solid var(--hairline); display: flex; flex-direction: column; gap: 16px; }
 .ci-head { display: flex; justify-content: space-between; align-items: baseline; }
 .ci-title { font-size: 15px; font-weight: 600; }
 .ci-subt { font-size: 12.5px; color: var(--l-muted); }
@@ -85,6 +85,12 @@
 .ci-trow .m { display: none; }
 .ci-summary { margin: 0; padding: 18px 20px; background: var(--surface); border: 1px solid var(--hairline); border-radius: 10px; font-size: 14.5px; line-height: 1.6; }
 .ci-foot { display: none; }
+.cl-spin { animation: cl-spin .9s linear infinite; }
+@keyframes cl-spin { to { transform: rotate(360deg); } }
+.ci[data-busy] .lg-auto { animation: cl-shimmer 1.3s ease-in-out infinite; pointer-events: none; }
+@keyframes cl-shimmer { 50% { opacity: .45; } }
+.cl-spd-pop { display: inline-block; animation: cl-spd-pop .28s var(--ease); }
+@keyframes cl-spd-pop { 0% { transform: scale(1.5); opacity: .4; } 100% { transform: none; opacity: 1; } }
 .ci-mlab { display: none; }
 
 @media (max-width: 767px) {
@@ -95,14 +101,18 @@
   .cl-dayhead { padding-bottom: 8px; }
   .cl-dayhead .t { font-size: 13px; }
   .cl-dayhead .h { display: none; }
-  .cl-dayhead .n { font-size: 12px; margin-left: 0; }
+  .cl-dayhead .n { font-size: 12px; margin-left: 8px; }
   .cl-mrow { display: flex; flex-direction: column; border-bottom: 1px solid var(--hairline); }
   .cl-mline { display: grid; grid-template-columns: 36px minmax(0,1fr) auto; gap: 3px 12px; align-items: center; padding: 13px 0; }
   .cl-mline[data-click="true"] { cursor: pointer; }
   .cl-mico { grid-row: 1 / 3; width: 36px; height: 36px; border-radius: 50%; background: var(--chip); display: grid; place-items: center; }
   .cl-mmeta { font-size: 12.5px; color: var(--l-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .cl-mplay { justify-self: end; display: flex; align-items: center; gap: 8px; }
-  .cl-mbtn { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; border: 0; padding: 0; background: var(--ink); color: var(--on-ink); cursor: pointer; flex: none; }
+  .cl-mbtn { min-width: 30px; height: 30px; border-radius: 15px; display: grid; place-items: center; border: 0; padding: 0; background: var(--ink); color: var(--on-ink); cursor: pointer; flex: none; }
+  /* Speed state: same 30px circle as the play button, only the text changes (data-spd = digits in the speed: 1, 1.5, 1.75, 2). */
+  .cl-mbtn[data-spd] { width: 30px; padding: 0; font: 600 11.5px var(--font-mono); letter-spacing: -.04em; }
+  .cl-mbtn[data-spd="3"] { font-size: 10px; }
+  .cl-mbtn[data-spd="4"] { font-size: 8.5px; }
   .cl-mbtn[data-v="call"] { background: transparent; border: 1px solid var(--accent); color: var(--accent-text); }
   .cl-mbody { display: flex; flex-direction: column; gap: 14px; padding: 2px 0 16px; }
   .cl-mplayer { display: flex; align-items: center; gap: 10px; }

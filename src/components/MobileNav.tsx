@@ -37,7 +37,11 @@ export function MobileNav() {
   useEffect(() => { if (m.tw.some((v) => v > 0)) { const id = requestAnimationFrame(() => setReady(true)); return () => cancelAnimationFrame(id); } }, [m.tw]);
 
   if (!user) return null;
-  const widths = links.map((_, i) => (i === active ? 32 + 19 + 7 + (m.tw[i] ?? 0) : 42));
+  // The active label is always shown in full. When the bar is too narrow (long label, many items), the inactive icons
+  // get closer together instead (42px each at most, 28px at the very least).
+  const activeFull = 32 + 19 + 7 + (m.tw[active] ?? 0);
+  const iconW = m.w > 0 && links.length > 1 ? Math.max(28, Math.min(42, Math.floor((m.w - 16 - activeFull - 2) / (links.length - 1)))) : 42;
+  const widths = links.map((_, i) => (i === active ? activeFull : iconW));
   const sum = widths.reduce((a, b) => a + b, 0);
   const gap = links.length > 1 ? Math.max(0, (m.w - 16 - sum) / (links.length - 1)) : 0;
   const left = 8 + widths.slice(0, active).reduce((a, b) => a + b, 0) + gap * active;

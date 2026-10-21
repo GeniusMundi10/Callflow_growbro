@@ -449,6 +449,42 @@ export function createOpenAiWavChunks(bytes: Uint8Array) {
   return chunks;
 }
 
+interface DiarizedSegment { speaker?: string; start?: number; end?: number; text?: string }
+
+const wavSeconds = (chunk: Uint8Array) => Math.max(0, chunk.length - 44) / 32000; // 16 kHz mono PCM16, 44-byte header
+
+function clock(seconds: number) {
+  const total = Math.max(0, Math.floor(seconds));
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+}
+
+/** Turns diarized segments into `[m:ss] Label: text` lines (the format CallIntelligence.tsx parses). First speaker seen = Agent/Customer on outbound calls, else Speaker 1/2. */
+export function buildDiarizedLines(segments: DiarizedSegment[], offsetSeconds: number, outbound: boolean, texts = segments.map((segment) => segment.text ?? "")) {
+  const order: string[] = [];
+  const lines: string[] = [];
+  segments.forEach((segment, index) => {
+    const text = texts[index]?.trim();
+    if (!text) return;
+    const speaker = String(segment.speaker ?? "?");
+    if (!order.includes(speaker)) order.push(speaker);
+    const n = order.indexOf(speaker);
+    const label = outbound && n < 2 ? (n === 0 ? "Agent" : "Customer") : `Speaker ${n + 1}`;
+    lines.push(`[${clock(offsetSeconds + (segment.start ?? 0))}] ${label}: ${text}`);
+  });
+  return lines;
+}
+
+/** Romanizes only the Devanagari segment texts in one call; falls back to one call per segment if the model changes the line count. */
+async function romanizeSegments(texts: string[]) {
+  const idx = texts.map((text, i) => (containsDevanagari(text) ? i : -1)).filter((i) => i >= 0);
+  if (!idx.length) return texts;
+  const out = [...texts];
+  const batch = (await romanizeTranscript(idx.map((i) => texts[i].replace(/\s*\n\s*/g, " ")).join("\n"))).split("\n").filter((line) => line.trim());
+  if (batch.length === idx.length) idx.forEach((i, k) => { out[i] = batch[k]; });
+  else for (const i of idx) out[i] = await romanizeTranscript(texts[i]);
+  return out;
+}
+
 interface TranscriptionResult {
   text: string;
   language: string | null;
@@ -462,10 +498,12 @@ async function transcribe(recording: AnyRecord, checkpoint?: AnyRecord | null): 
   const provider = process.env.CALLINGFLOW_TRANSCRIPTION_PROVIDER || (wisprFlowKey ? "wispr" : "openai");
   if (provider === "openai") {
     if (!openAiKey) throw new Error("OPENAI_API_KEY is not configured for OpenAI transcription");
-    const model = process.env.OPENAI_TRANSCRIPTION_MODEL || "gpt-4o-transcribe";
+    const model = process.env.OPENAI_TRANSCRIPTION_MODEL || "gpt-4o-transcribe-diarize";
     const wav = file.filename.toLowerCase().endsWith(".wav");
     const chunks = wav ? createOpenAiWavChunks(file.bytes) : [file.bytes];
-    const signature = `${file.filename}:${file.bytes.length}:${model}:pcm16-300s-v1`;
+    const diarize = model.includes("diarize");
+    const outbound = /out/i.test(String(recording.direction ?? recording.call_direction ?? ""));
+    const signature = `${file.filename}:${file.bytes.length}:${model}:pcm16-300s-v1${diarize ? "-dz2" : ""}`;
     const resumable = chunks.length > 1;
     const saved = checkpoint?.signature === signature && Array.isArray(checkpoint.texts) ? checkpoint : null;
     const texts: string[] = saved?.texts ?? [];
@@ -480,6 +518,7 @@ async function transcribe(recording: AnyRecord, checkpoint?: AnyRecord | null): 
       form.append("model", model);
       form.append("temperature", "0");
       if (model === "whisper-1") form.append("response_format", "verbose_json");
+      if (diarize) { form.append("response_format", "diarized_json"); form.append("chunking_strategy", "auto"); }
       const response = await fetch("https://api.openai.com/v1/audio/transcriptions", { method: "POST", headers: { Authorization: `Bearer ${openAiKey}` }, body: form });
       if (!response.ok) {
         const failure = await response.json().catch(() => ({})) as AnyRecord;
@@ -487,6 +526,16 @@ async function transcribe(recording: AnyRecord, checkpoint?: AnyRecord | null): 
         throw new Error(`OpenAI transcription failed (${response.status}; ${code})`);
       }
       const result = await response.json() as AnyRecord;
+      if (diarize) {
+        const segments = (Array.isArray(result.segments) ? result.segments : []) as DiarizedSegment[];
+        const raw = segments.map((segment) => String(segment.text ?? "").trim());
+        if (!raw.some(Boolean)) throw new Error("OpenAI transcription returned an empty transcript");
+        if (/transcribe faithfully|do not invent words|do not use devanagari|preserve names, phone numbers/i.test(raw.join(" "))) throw new Error("Transcription returned instruction-like hallucinated text");
+        if (raw.some(containsDevanagari)) language = "hi";
+        const offset = chunks.slice(0, index).reduce((sum, c) => sum + wavSeconds(c), 0);
+        texts.push(buildDiarizedLines(segments, wav ? offset : 0, outbound, await romanizeSegments(raw)).join("\n"));
+        continue;
+      }
       if (typeof result.text !== "string" || !result.text.trim()) throw new Error("OpenAI transcription returned an empty transcript");
       const text = result.text.trim();
       if (/transcribe faithfully|do not invent words|do not use devanagari|preserve names, phone numbers/i.test(text)) throw new Error("Transcription returned instruction-like hallucinated text");
@@ -494,6 +543,7 @@ async function transcribe(recording: AnyRecord, checkpoint?: AnyRecord | null): 
       language = result.language || language;
     }
     if (resumable && first < chunks.length) return { text: "", language: language || "en", duration: null, checkpoint: { signature, next_index: end, total: chunks.length, texts, language } };
+    if (diarize) return { text: texts.join("\n"), language: language || "en", duration: null };
     return { text: resumable ? texts.join("\n\n") : await romanizeTranscript(texts.join("\n\n")), language: language || "en", duration: null };
   }
   if (provider !== "wispr" || !wisprFlowKey) throw new Error(`Unsupported transcription provider: ${provider}`);
@@ -815,7 +865,7 @@ export function publicAnalysis(row: AnyRecord | null) {
 
 export const ANALYTICS_TABLE_NAME = ANALYSIS_TABLE;
 export const RECORDINGS_BUCKET = DEFAULT_BUCKET;
-export const analysisConfigForDocs = { transcriptionModel: "OpenAI gpt-4o-transcribe default", analysisModel: "gpt-4o-mini" };
+export const analysisConfigForDocs = { transcriptionModel: "OpenAI gpt-4o-transcribe-diarize default", analysisModel: "gpt-4o-mini" };
 
 export async function getUploadedAnsweredRecordingIds(limit = 20) {
   const response = await supabaseRequest(`/rest/v1/call_recordings?select=id&upload_status=eq.uploaded&answered_at=not.is.null&order=created_at.desc&limit=${Math.min(limit, 100)}`, { headers: { Accept: "application/json" } });

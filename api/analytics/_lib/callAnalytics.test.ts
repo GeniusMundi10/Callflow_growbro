@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computeEfficacy, computeLeadScore } from "./callAnalytics.js";
+import { buildDiarizedLines, computeEfficacy, computeLeadScore } from "./callAnalytics.js";
 
 describe("CallingFlow lead scoring", () => {
   it("maps urgency and revenue to the workbook temperature matrix", () => {
@@ -37,5 +37,13 @@ describe("CallingFlow call efficacy", () => {
     expect(result.mandatoryAllHit).toBe(false);
     expect(result.negativeFlagCount).toBe(1);
     expect(result.penaltyApplied).toBeGreaterThan(0);
+  });
+});
+
+describe("diarized transcript lines", () => {
+  it("labels speakers, adds chunk offset and formats m:ss", () => {
+    const segs = [{ speaker: "A", start: 1, text: "Hello" }, { speaker: "B", start: 62.4, text: "Haan ji" }, { speaker: "C", start: 70, text: "Hi" }];
+    expect(buildDiarizedLines(segs, 300, true)).toEqual(["[5:01] Agent: Hello", "[6:02] Customer: Haan ji", "[6:10] Speaker 3: Hi"]);
+    expect(buildDiarizedLines(segs.slice(0, 2), 0, false)).toEqual(["[0:01] Speaker 1: Hello", "[1:02] Speaker 2: Haan ji"]);
   });
 });

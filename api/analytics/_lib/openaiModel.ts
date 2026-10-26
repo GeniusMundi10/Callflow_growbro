@@ -4,8 +4,7 @@ export const ANALYSIS_MODEL = "gpt-6-luna";
 
 export const analysisModel = () => ANALYSIS_MODEL;
 
-/** gpt-6-luna takes no custom temperature. OPENAI_REASONING_EFFORT (optional) is sent as reasoning_effort. */
-export function modelParams(): Record<string, unknown> {
-  const effort = process.env.OPENAI_REASONING_EFFORT;
+/** gpt-6-luna accepts no temperature (only its default of 1). The reasoning effort is sent when given; the default is OPENAI_REASONING_EFFORT, if set. */
+export function modelParams(effort: string | undefined = process.env.OPENAI_REASONING_EFFORT): Record<string, unknown> {
   return effort ? { reasoning_effort: effort } : {};
 }

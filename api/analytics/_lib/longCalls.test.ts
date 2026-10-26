@@ -5,29 +5,8 @@ import { join } from "node:path";
 import ffmpegStatic from "ffmpeg-static";
 import { describe, expect, it } from "vitest";
 import { toWav16k } from "./audioConvert.js";
-import { type CallAnalysis, createOpenAiWavChunks, customerNumber, isQuotaError, runChunkWaves, sanitizeAnalysis } from "./callAnalytics.js";
-
-describe("long-call transcription waves", () => {
-  it("runs the missing chunks in parallel waves and keeps finished ones when a sibling fails", async () => {
-    const result = await runChunkWaves(6, { 0: "t0" }, async (index) => { if (index === 4) throw new Error("boom"); return `t${index}`; }, { size: 3, canStart: () => true });
-    expect(result.done).toEqual({ 0: "t0", 1: "t1", 2: "t2", 3: "t3", 5: "t5" });
-    expect(result.complete).toBe(false);
-    expect((result.error as Error).message).toBe("boom");
-  });
-
-  it("stops before a wave that does not fit in the remaining time, so progress can be handed off", async () => {
-    let waves = 0;
-    const result = await runChunkWaves(6, {}, async (index) => `t${index}`, { size: 3, canStart: () => waves++ < 1 });
-    expect(Object.keys(result.done)).toEqual(["0", "1", "2"]);
-    expect(result.complete).toBe(false);
-    expect(result.error).toBeNull();
-  });
-
-  it("completes when every chunk is done", async () => {
-    const result = await runChunkWaves(4, { 1: "t1" }, async (index) => `t${index}`, { size: 3, canStart: () => true });
-    expect(result.complete).toBe(true);
-  });
-});
+import { type CallAnalysis, customerNumber, isQuotaError, sanitizeAnalysis } from "./callAnalytics.js";
+import { decodeWav, sliceToWav } from "./wav.js";
 
 describe("call metadata guards", () => {
   it("picks the customer, not the agent's own mobile, for phone-synced outgoing calls", () => {
@@ -62,15 +41,15 @@ describe("call metadata guards", () => {
 });
 
 describe("m4a decoding with ffmpeg", () => {
-  it("turns a real m4a into 16 kHz mono WAV that the chunker can split", async () => {
+  it("turns a real m4a into 16 kHz mono WAV that can be cut into pieces", async () => {
     const dir = mkdtempSync(join(tmpdir(), "cf-test-"));
     try {
       const m4a = join(dir, "tone.m4a");
       execFileSync(ffmpegStatic as unknown as string, ["-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=3", "-c:a", "aac", m4a]);
       const wav = await toWav16k(new Uint8Array(readFileSync(m4a)), "tone.m4a");
       expect(String.fromCharCode(...wav.slice(0, 4))).toBe("RIFF");
-      const chunks = createOpenAiWavChunks(wav);
-      const samples = chunks.reduce((sum, chunk) => sum + (chunk.length - 44) / 2, 0);
+      const piece = sliceToWav(decodeWav(wav), 0, 10);
+      const samples = (piece.length - 44) / 2;
       expect(samples).toBeGreaterThan(16000 * 2.9);
       expect(samples).toBeLessThan(16000 * 3.2);
     } finally { rmSync(dir, { recursive: true, force: true }); }

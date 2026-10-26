@@ -1,8 +1,7 @@
-// ElevenLabs Scribe speech-to-text (CALLINGFLOW_TRANSCRIPTION_PROVIDER=elevenlabs). One request per call, speakers labelled.
-type AnyRecord = Record<string, any>;
+// ElevenLabs Scribe speech-to-text: the only transcription provider. One request per piece of a call, speakers separated, word times returned.
+import type { Word } from "./scribeChunks.js";
 
-// Longer calls fall back to the chunked OpenAI path: a single Scribe request must finish inside the function's time budget.
-export const ELEVENLABS_MAX_SECONDS = 900;
+type AnyRecord = Record<string, any>;
 
 // Guard rail: Scribe has no free-text prompt, but "keyterms" bias recognition towards words it would otherwise mishear (it still transcribes what is said; a keyterm never forces a match). Short, uncommon, domain words only. Costs a 20% surcharge on the transcription.
 export const DOMAIN_KEYTERMS = [
@@ -26,27 +25,18 @@ export function buildKeyterms(agentName?: unknown, extra: string | undefined = p
   return terms.slice(0, 100);
 }
 
-/** "Speaker 1: ...\nSpeaker 2: ..." from Scribe's word list (numbered in order of first appearance). Falls back to plain text when it returned no speakers. */
-export function speakerTranscript(result: AnyRecord): string {
-  const words: AnyRecord[] = Array.isArray(result.words) ? result.words.filter((word) => word.type !== "audio_event") : [];
-  if (!words.some((word) => typeof word.speaker_id === "string")) return String(result.text ?? "").trim();
-  const order = new Map<string, number>();
-  const lines: Array<{ speaker: number; text: string }> = [];
-  let current: string | null = null;
-  for (const word of words) {
-    const id: string | null = typeof word.speaker_id === "string" ? word.speaker_id : current;
-    if (id === null) continue; // spacing before the first speaker
-    if (id !== current) {
-      current = id;
-      if (!order.has(id)) order.set(id, order.size + 1);
-      lines.push({ speaker: order.get(id)!, text: "" });
-    }
-    lines[lines.length - 1].text += String(word.text ?? "");
+/** Scribe's answer as compact words: [text, start, end, speaker]. Punctuation stays attached to its word. A response with no speaker ids counts as one speaker. */
+export function scribeWords(body: AnyRecord): Word[] {
+  const words: Word[] = [];
+  for (const word of Array.isArray(body.words) ? body.words : []) {
+    if (word.type !== "word" || typeof word.text !== "string" || !word.text.trim() || typeof word.start !== "number" || typeof word.end !== "number") continue;
+    words.push([word.text.trim(), word.start, word.end, typeof word.speaker_id === "string" ? word.speaker_id : "speaker_0"]);
   }
-  return lines.map((line) => ({ ...line, text: line.text.trim() })).filter((line) => line.text).map((line) => `Speaker ${line.speaker}: ${line.text}`).join("\n");
+  return words;
 }
 
-export async function elevenLabsTranscribe(file: { bytes: Uint8Array; contentType: string; filename: string }, signal: AbortSignal, keyterms: string[] = []): Promise<{ text: string; language: string | null }> {
+/** One request: a piece of audio in, its words and detected language out. Temperature 0 and fillers kept, so the text is word for word. */
+export async function scribePiece(file: { bytes: Uint8Array; contentType: string; filename: string }, signal: AbortSignal, keyterms: string[] = []): Promise<{ words: Word[]; language: string | null }> {
   const key = process.env.ELEVENLABS_API_KEY;
   if (!key) throw new Error("ELEVENLABS_API_KEY is not configured for ElevenLabs transcription");
   const form = new FormData();
@@ -55,16 +45,20 @@ export async function elevenLabsTranscribe(file: { bytes: Uint8Array; contentTyp
   form.append("diarize", "true");
   form.append("tag_audio_events", "false");
   form.append("timestamps_granularity", "word");
-  form.append("temperature", "0"); // most literal output; fillers and false starts are kept (no_verbatim stays off) so the text is word for word
+  form.append("temperature", "0");
   for (const term of keyterms) form.append("keyterms", term);
-  const response = await fetch("https://api.elevenlabs.io/v1/speech-to-text", { method: "POST", headers: { "xi-api-key": key }, body: form, signal });
+  let response: Response;
+  try {
+    response = await fetch("https://api.elevenlabs.io/v1/speech-to-text", { method: "POST", headers: { "xi-api-key": key }, body: form, signal });
+  } catch (error) {
+    if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) throw new Error("ElevenLabs transcription timed out");
+    throw error;
+  }
   if (!response.ok) {
     const failure = await response.json().catch(() => ({})) as AnyRecord;
     const code = String(failure.detail?.status || failure.detail?.code || "request_rejected").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 80);
     throw new Error(`ElevenLabs transcription failed (${response.status}; ${code})`);
   }
-  const result = await response.json() as AnyRecord;
-  const text = speakerTranscript(result);
-  if (!text) throw new Error("ElevenLabs transcription returned an empty transcript");
-  return { text, language: typeof result.language_code === "string" ? result.language_code : null };
+  const body = await response.json() as AnyRecord;
+  return { words: scribeWords(body), language: typeof body.language_code === "string" ? body.language_code : null };
 }

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { analysisRetryDue, createOpenAiWavChunks } from "./callAnalytics.js";
+import { analysisRetryDue, decodeAudio } from "./callAnalytics.js";
+import { decodeWav, sliceToWav } from "./wav.js";
 
 function wav(seconds: number, rate = 8000) {
   const samples = seconds * rate;
@@ -11,13 +12,15 @@ function wav(seconds: number, rate = 8000) {
 }
 
 describe("analytics audio reliability", () => {
-  it("splits long telephone audio into bounded playable WAVs without losing samples", () => {
-    const chunks = createOpenAiWavChunks(wav(610));
-    expect(chunks.length).toBe(3);
-    expect(chunks.every((chunk) => chunk.length <= 16000 * 300 * 2 + 44)).toBe(true);
-    expect(chunks.reduce((sum, chunk) => sum + (chunk.length - 44) / 2, 0)).toBe(610 * 16000);
+  it("cuts a long 8 kHz telephone recording into playable 16 kHz mono pieces", () => {
+    const decoded = decodeWav(wav(610));
+    const first = sliceToWav(decoded, 0, 330), second = sliceToWav(decoded, 300, 610);
+    expect(String.fromCharCode(...first.slice(0, 4))).toBe("RIFF");
+    expect(first.length).toBe(44 + 330 * 16000 * 2);
+    expect(second.length).toBe(44 + 310 * 16000 * 2);
+    expect(sliceToWav(decoded, 600, 700).length).toBe(44 + 10 * 16000 * 2); // a piece past the end is clamped, not an error
   });
-  it("rejects the tiny zero-talk audio before submitting transcription", () => { expect(() => createOpenAiWavChunks(wav(0.02))).toThrow("less than half a second"); });
+  it("rejects the tiny zero-talk audio before submitting transcription", async () => { await expect(decodeAudio({ bytes: wav(0.02), filename: "x.wav" })).rejects.toThrow("less than half a second"); });
   it("never bypasses retry timing or runs capped/processing/completed rows", () => {
     expect(analysisRetryDue({ analysis_status: "failed", processing_attempts: 2, next_attempt_at: "2099-01-01" })).toBe(false);
     expect(analysisRetryDue({ analysis_status: "failed", processing_attempts: 6 })).toBe(false);

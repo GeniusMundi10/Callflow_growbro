@@ -123,9 +123,13 @@ describe("CallingFlow call efficacy", () => {
 });
 
 describe("diarized transcript lines", () => {
-  it("labels speakers, adds chunk offset and formats m:ss", () => {
+  it("numbers speakers in order of first appearance, adds the chunk offset and formats m:ss", () => {
     const segs = [{ speaker: "A", start: 1, text: "Hello" }, { speaker: "B", start: 62.4, text: "Haan ji" }, { speaker: "C", start: 70, text: "Hi" }];
-    expect(buildDiarizedLines(segs, 300, true)).toEqual(["[5:01] Agent: Hello", "[6:02] Customer: Haan ji", "[6:10] Speaker 3: Hi"]);
-    expect(buildDiarizedLines(segs.slice(0, 2), 0, false)).toEqual(["[0:01] Speaker 1: Hello", "[1:02] Speaker 2: Haan ji"]);
+    expect(buildDiarizedLines(segs, 300)).toEqual(["[5:01] Speaker 1: Hello", "[6:02] Speaker 2: Haan ji", "[6:10] Speaker 3: Hi"]);
+    expect(buildDiarizedLines(segs.slice(0, 2), 0)).toEqual(["[0:01] Speaker 1: Hello", "[1:02] Speaker 2: Haan ji"]);
+  });
+  it("never decides who the agent is from who spoke first (the callee speaks first on outbound calls)", () => {
+    const lines = buildDiarizedLines([{ speaker: "x", start: 0, text: "Hello?" }, { speaker: "y", start: 1, text: "Good morning sir, this is ELT Corporate." }], 0);
+    expect(lines.join("\n")).not.toMatch(/Agent|Customer/);
   });
 });

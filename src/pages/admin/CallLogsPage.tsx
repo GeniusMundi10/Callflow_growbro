@@ -320,13 +320,14 @@ function analysisState(analysis: NonNullable<LiveCall["analysis"]>) {
 
 /** Transcript with speaker labels ("Priya Nair: ...", "Customer: ...", "Speaker 1: ...") picked out. A label only counts if it opens at least 2 lines, so a stray "Note: ..." sentence or a plain transcript renders as before. */
 function TranscriptLines({ text }: { text: string }) {
-  const lines = text.split("\n").map((line) => /^([^:\n]{1,40}):\s*(.*)$/.exec(line));
+  // Lines may start with a "[m:ss] " time (OpenAI diarized transcripts).
+  const lines = text.split("\n").map((line) => /^(\[\d+:\d{2}\]\s*)?([^:\n]{1,40}):\s*(.*)$/.exec(line));
   const counts = new Map<string, number>();
-  for (const match of lines) if (match) counts.set(match[1], (counts.get(match[1]) ?? 0) + 1);
+  for (const match of lines) if (match) counts.set(match[2], (counts.get(match[2]) ?? 0) + 1);
   const labels = new Set([...counts].filter(([, count]) => count >= 2).map(([label]) => label));
   return <>{text.split("\n").map((line, index) => {
     const match = lines[index];
-    return <p key={index} className="whitespace-pre-wrap">{match && labels.has(match[1]) ? <><span className={`font-semibold ${match[1] === "Customer" ? "text-secondary" : "text-brand"}`}>{match[1]}</span> {match[2]}</> : line}</p>;
+    return <p key={index} className="whitespace-pre-wrap">{match && labels.has(match[2]) ? <>{match[1] && <span className="text-xs text-muted">{match[1]}</span>}<span className={`font-semibold ${match[2] === "Customer" ? "text-secondary" : "text-brand"}`}>{match[2]}</span> {match[3]}</> : line}</p>;
   })}</>;
 }
 

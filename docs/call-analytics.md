@@ -6,7 +6,7 @@ CallingFlow contains its own server-side analytics pipeline in `api/analytics/_l
 
 1. A completed answered row in `call_recordings` is selected.
 2. The private object is downloaded with the Supabase service-role key.
-3. By default, audio is sent server-side to OpenAI `gpt-4o-transcribe` (non-WAV audio longer than 20 min or 18 MB is first decoded with ffmpeg and sent in 5-minute chunks, 3 at a time). The request does not include a continuation prompt, preventing prompt text from being hallucinated into silent/noisy sections. The browser never calls the provider directly.
+3. By default, audio is sent server-side to OpenAI `gpt-4o-transcribe-diarize` (speaker-turn lines `[m:ss] Speaker 1: …`; `CALLINGFLOW_TRANSCRIPTION_PROVIDER=elevenlabs` uses ElevenLabs Scribe instead) (non-WAV audio longer than 20 min or 18 MB is first decoded with ffmpeg and sent in 5-minute chunks, 3 at a time). The request does not include a continuation prompt, preventing prompt text from being hallucinated into silent/noisy sections. The browser never calls the provider directly.
 4. If the optional Wispr Flow enterprise API is enabled, the same pipeline can use it by setting `CALLINGFLOW_TRANSCRIPTION_PROVIDER=wispr` and providing `WISPR_FLOW_API_KEY`. Wispr Flow's current public documentation says the API is not generally offered to new users, so it must not be treated as active without an enterprise credential.
 5. If the provider returns Indic-script text, a server-side normalization step converts it to faithful Latin-script Romanized Hinglish.
 6. The transcript is analyzed with a strict structured-output model (`gpt-6-luna` by default) to fill the existing sales-call fields.
@@ -37,7 +37,7 @@ Configure these in the Vercel project settings, never in frontend variables:
 Optional:
 
 - `CALLINGFLOW_TRANSCRIPTION_PROVIDER` — defaults to `openai`; set to `wispr` only when a valid Wispr Flow enterprise API credential is available.
-- `OPENAI_TRANSCRIPTION_MODEL` — defaults to `gpt-4o-transcribe`; `whisper-1` remains available as an explicit fallback.
+- `OPENAI_TRANSCRIPTION_MODEL` — defaults to `gpt-4o-transcribe-diarize`; `gpt-4o-transcribe` (plain text) and `whisper-1` remains available as an explicit fallback.
 - `WISPR_FLOW_API_KEY` — optional enterprise Wispr Flow token when using the Wispr provider.
 - `WISPR_FLOW_API_URL` — defaults to `https://platform-api.wisprflow.ai/api/v1/dash/api`.
 - `OPENAI_ANALYSIS_MODEL` — defaults to `gpt-6-luna`.

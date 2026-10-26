@@ -43,6 +43,9 @@ describe("isGarbled", () => {
   it("flags the same words repeated", () => {
     expect(isGarbled("thank you ".repeat(60), 60)).toBe(SKIP_UNCLEAR);
   });
+  it("does not count the labels of a diarized transcript as words", () => {
+    expect(isGarbled("[0:01] Speaker 1: Hello.\n[0:03] Speaker 2: Hi there.\n[0:05] Speaker 1: Okay.", 20)).toBe(SKIP_UNCLEAR);
+  });
   it("lets a real conversation through", () => {
     expect(isGarbled(talk.repeat(3), 60)).toBeNull();
   });

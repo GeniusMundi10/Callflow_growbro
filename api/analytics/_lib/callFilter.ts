@@ -41,7 +41,8 @@ export function skipForSilence(samples: Float32Array, sampleRate: number, minSha
 /** After transcription: too short, too sparse for the call length, or the same few words repeated. */
 export function isGarbled(text: string, seconds: number): string | null {
   if (!filtersOn()) return null;
-  const trimmed = text.trim();
+  // Judge the words only, not the "[m:ss] Speaker 1:" labels a diarized transcript puts on every line.
+  const trimmed = text.replace(/^\s*(?:\[\d+:\d{2}\]\s*)?(?:(?:Speaker \d+|Agent|Customer):\s*)?/gm, "").trim();
   if (trimmed.length < 80) return SKIP_UNCLEAR;
   const words = trimmed.toLowerCase().split(/\s+/).filter(Boolean);
   if (seconds > 20 && words.length / (seconds / 60) < 12) return SKIP_UNCLEAR;

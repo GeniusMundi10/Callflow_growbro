@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { classifyFailure, computeEfficacy, computeLeadScore, nextRetryAt, reanalysisPatch, relabelSpeakers, scoringFieldsFor } from "./callAnalytics.js";
+import { buildDiarizedLines, classifyFailure, computeEfficacy, computeLeadScore, nextRetryAt, reanalysisPatch, relabelSpeakers, scoringFieldsFor } from "./callAnalytics.js";
 import { modelParams } from "./openaiModel.js";
 
 describe("failure classification (real errors from production)", () => {
@@ -62,6 +62,10 @@ describe("relabelSpeakers", () => {
   it("names the agent and the customer", () => {
     expect(relabelSpeakers(text, "Speaker 2", "Priya Nair")).toBe("Customer: Hello.\nPriya Nair: Hi, Gaurav.\nCustomer: How are you?");
   });
+  it("keeps the [m:ss] time on OpenAI diarized lines and leaves Agent/Customer lines alone", () => {
+    expect(relabelSpeakers("[0:01] Speaker 1: Hello.\n[0:03] Speaker 2: Hi.", "Speaker 1", "Priya Nair")).toBe("[0:01] Priya Nair: Hello.\n[0:03] Customer: Hi.");
+    expect(relabelSpeakers("[0:01] Agent: Hello.\n[0:03] Customer: Hi.", "Speaker 1", "Priya")).toBe("[0:01] Agent: Hello.\n[0:03] Customer: Hi.");
+  });
   it("falls back to Agent when the call has no agent name", () => {
     expect(relabelSpeakers(text, "Speaker 1", null)).toContain("Agent: Hello.");
   });
@@ -115,5 +119,13 @@ describe("CallingFlow call efficacy", () => {
     expect(result.mandatoryAllHit).toBe(false);
     expect(result.negativeFlagCount).toBe(1);
     expect(result.penaltyApplied).toBeGreaterThan(0);
+  });
+});
+
+describe("diarized transcript lines", () => {
+  it("labels speakers, adds chunk offset and formats m:ss", () => {
+    const segs = [{ speaker: "A", start: 1, text: "Hello" }, { speaker: "B", start: 62.4, text: "Haan ji" }, { speaker: "C", start: 70, text: "Hi" }];
+    expect(buildDiarizedLines(segs, 300, true)).toEqual(["[5:01] Agent: Hello", "[6:02] Customer: Haan ji", "[6:10] Speaker 3: Hi"]);
+    expect(buildDiarizedLines(segs.slice(0, 2), 0, false)).toEqual(["[0:01] Speaker 1: Hello", "[1:02] Speaker 2: Haan ji"]);
   });
 });

@@ -3,7 +3,7 @@ import { ELT_CONTEXT } from "./eltContext.js";
 import { analyzeMinutes, type Minutes } from "./minutes.js";
 import { isGarbled, skipBeforeTranscribe, skipForSilence, SKIP_UNREADABLE } from "./callFilter.js";
 import { analysisModel, modelParams } from "./openaiModel.js";
-import { ELEVENLABS_MAX_SECONDS, elevenLabsTranscribe } from "./elevenLabs.js";
+import { buildKeyterms, ELEVENLABS_MAX_SECONDS, elevenLabsTranscribe } from "./elevenLabs.js";
 
 const DEFAULT_BUCKET = "call-recordings";
 const ANALYSIS_TABLE = "telephony_call_analyses";
@@ -602,7 +602,7 @@ async function transcribe(recording: AnyRecord, checkpoint: AnyRecord | null | u
   }
   const provider = process.env.CALLINGFLOW_TRANSCRIPTION_PROVIDER || (wisprFlowKey ? "wispr" : "openai");
   if (provider === "elevenlabs" && (Number(recording.duration_seconds) || 0) <= ELEVENLABS_MAX_SECONDS) {
-    const scribe = await elevenLabsTranscribe(file, requestSignal(deadline));
+    const scribe = await elevenLabsTranscribe(file, requestSignal(deadline), buildKeyterms(recording.agent_name));
     return { text: await romanizeTranscript(scribe.text, deadline), language: scribe.language, duration: null };
   }
   if (provider === "openai" || provider === "elevenlabs") { // elevenlabs: calls over ELEVENLABS_MAX_SECONDS use the chunked OpenAI path

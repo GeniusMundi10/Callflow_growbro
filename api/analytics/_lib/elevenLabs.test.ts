@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { elevenLabsTranscribe, speakerTranscript } from "./elevenLabs.js";
+import { buildKeyterms, DOMAIN_KEYTERMS, elevenLabsTranscribe, speakerTranscript } from "./elevenLabs.js";
 import { classifyFailure } from "./callAnalytics.js";
 
 const word = (text: string, speaker: string | null, type = "word") => ({ text, type, speaker_id: speaker });
@@ -14,6 +14,27 @@ describe("speakerTranscript", () => {
   });
 });
 
+describe("buildKeyterms", () => {
+  it("sends the domain terms plus the agent's name, all within the API's rules", () => {
+    const terms = buildKeyterms("Priya Nair", undefined);
+    expect(terms).toContain("CDSCO");
+    expect(terms).toContain("Priya Nair");
+    expect(terms.length).toBeLessThanOrEqual(100);
+    for (const term of terms) { expect(term.length).toBeLessThan(50); expect(term.split(" ").length).toBeLessThanOrEqual(5); expect(term).not.toMatch(/[<>{}[\]\\]/); }
+  });
+  it("cleans, dedupes and drops what the API would reject", () => {
+    const terms = buildKeyterms("cdsco", "Foo [Bar], x y z a b c, " + "z".repeat(60) + ", MD-14");
+    expect(terms.filter((term) => term.toLowerCase() === "cdsco")).toHaveLength(1);
+    expect(terms).toContain("Foo Bar");
+    expect(terms.some((term) => term.startsWith("x y z"))).toBe(false); // 6 words
+    expect(terms.some((term) => term.length >= 50)).toBe(false);
+  });
+  it("can be switched off", () => {
+    expect(buildKeyterms("Priya", "off")).toEqual([]);
+    expect(DOMAIN_KEYTERMS.length).toBeGreaterThan(10);
+  });
+});
+
 describe("elevenLabsTranscribe", () => {
   afterEach(() => { vi.unstubAllGlobals(); delete process.env.ELEVENLABS_API_KEY; });
   const file = { bytes: new Uint8Array([1, 2, 3]), contentType: "audio/wav", filename: "call.wav" };
@@ -22,12 +43,15 @@ describe("elevenLabsTranscribe", () => {
     process.env.ELEVENLABS_API_KEY = "test-key";
     const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ language_code: "hin", words: [word("Namaste", "speaker_0")] }) });
     vi.stubGlobal("fetch", fetchMock);
-    const result = await elevenLabsTranscribe(file, new AbortController().signal);
+    const result = await elevenLabsTranscribe(file, new AbortController().signal, ["CDSCO", "ELT Corporate"]);
     expect(result).toEqual({ text: "Speaker 1: Namaste", language: "hin" });
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe("https://api.elevenlabs.io/v1/speech-to-text");
     expect(init.headers["xi-api-key"]).toBe("test-key");
     expect((init.body as FormData).get("diarize")).toBe("true");
+    expect((init.body as FormData).get("temperature")).toBe("0");
+    expect((init.body as FormData).getAll("keyterms")).toEqual(["CDSCO", "ELT Corporate"]);
+    expect((init.body as FormData).has("no_verbatim")).toBe(false);
   });
 
   it("reports a bad key in a form the retry rules treat as a config error", async () => {

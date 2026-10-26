@@ -1,5 +1,83 @@
 import { describe, expect, it } from "vitest";
-import { computeEfficacy, computeLeadScore } from "./callAnalytics.js";
+import { classifyFailure, computeEfficacy, computeLeadScore, nextRetryAt, reanalysisPatch, relabelSpeakers, scoringFieldsFor } from "./callAnalytics.js";
+import { modelParams } from "./openaiModel.js";
+
+describe("failure classification (real errors from production)", () => {
+  it("treats unusable audio as permanent", () => {
+    for (const message of ["Recording contains less than half a second of usable audio; no insights can be generated", "WAV audio data is empty", "Recording exceeds the transcription upload limit; upload a smaller audio file", "OpenAI transcription returned an empty transcript"]) {
+      expect(classifyFailure(message)).toMatchObject({ permanent: true });
+    }
+  });
+
+  it("treats key and billing errors as config problems that never use a try", () => {
+    for (const message of ["OpenAI transcription failed (401; invalid_api_key)", "OpenAI transcription failed (429; credit_balance_exhausted)", "Call analysis failed (401): bad key"]) {
+      expect(classifyFailure(message)).toMatchObject({ configError: true, permanent: false });
+    }
+  });
+
+  it("leaves transient provider errors as ordinary retries", () => {
+    expect(classifyFailure("OpenAI transcription failed (502; request_rejected)")).toEqual({ permanent: false, configError: false });
+  });
+});
+
+describe("retry schedule", () => {
+  const now = Date.parse("2026-10-26T10:00:00Z");
+  it("waits 2 min, then 10 min, then parks after the third failure", () => {
+    expect(nextRetryAt(1, false, now)).toBe("2026-10-26T10:02:00.000Z");
+    expect(nextRetryAt(2, false, now)).toBe("2026-10-26T10:10:00.000Z");
+    expect(nextRetryAt(3, false, now)).toBeNull();
+  });
+  it("config errors wait 30 min and are never parked", () => {
+    expect(nextRetryAt(3, true, now)).toBe("2026-10-26T10:30:00.000Z");
+  });
+});
+
+describe("Reanalyze patch", () => {
+  it("keeps the saved transcript by default", () => {
+    const patch = reanalysisPatch(true, false);
+    expect(patch).toMatchObject({ analysis_status: "pending", transcript_status: "completed", consecutive_failures: 0 });
+    expect(patch).not.toHaveProperty("transcript");
+  });
+  it("wipes it only for an explicit re-transcribe or when none exists", () => {
+    expect(reanalysisPatch(true, true)).toMatchObject({ transcript: null, transcript_status: "pending" });
+    expect(reanalysisPatch(false, false)).toMatchObject({ transcript: null, transcript_status: "pending" });
+  });
+});
+
+describe("scoring fields", () => {
+  const base = { buyingUrgency: "within_1_month", potentialRevenueBand: "50k_to_2_5_lakhs", metricEvaluations: [{ metricId: "impatient_tone", triggerPresent: null, status: "hit", evidence: null, reasoning: null, confidence: 0.8 }], coachingSummary: "ok", improvementAreas: ["a"], recommendedActionables: ["meeting"] };
+  it("gives a no_conversation call no efficacy score and an empty (not null) evaluation list", () => {
+    const fields = scoringFieldsFor({ ...base, revenueCategory: "no_conversation" } as any);
+    expect(fields).toMatchObject({ metric_evaluations: [], efficacy_composite_score: null, efficacy_status: null, coaching_summary: null });
+  });
+  it("scores a real conversation as before", () => {
+    const fields = scoringFieldsFor({ ...base, revenueCategory: "needs_followup" } as any);
+    expect(fields.efficacy_composite_score).not.toBeNull();
+    expect(fields.lead_score).toBe(65);
+  });
+});
+
+describe("relabelSpeakers", () => {
+  const text = "Speaker 1: Hello.\nSpeaker 2: Hi, Gaurav.\nSpeaker 1: How are you?";
+  it("names the agent and the customer", () => {
+    expect(relabelSpeakers(text, "Speaker 2", "Priya Nair")).toBe("Customer: Hello.\nPriya Nair: Hi, Gaurav.\nCustomer: How are you?");
+  });
+  it("falls back to Agent when the call has no agent name", () => {
+    expect(relabelSpeakers(text, "Speaker 1", null)).toContain("Agent: Hello.");
+  });
+  it("leaves the transcript alone when the agent is unknown or there are no labels", () => {
+    expect(relabelSpeakers(text, "unknown", "Priya")).toBe(text);
+    expect(relabelSpeakers("plain text without labels", "Speaker 1", "Priya")).toBe("plain text without labels");
+  });
+});
+
+describe("OpenAI model params", () => {
+  it("omits temperature for gpt-5/gpt-6 and keeps it for older models", () => {
+    expect(modelParams("gpt-6-luna")).not.toHaveProperty("temperature");
+    expect(modelParams("gpt-5-mini")).not.toHaveProperty("temperature");
+    expect(modelParams("gpt-4o-mini")).toEqual({ temperature: 0 });
+  });
+});
 
 describe("CallingFlow lead scoring", () => {
   it("maps urgency and revenue to the workbook temperature matrix", () => {

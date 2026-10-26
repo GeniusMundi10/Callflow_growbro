@@ -7,6 +7,8 @@ export interface User {
   name: string;
   email: string | null;
   role: Role;
+  /** HR/Ops users keep role "sales_agent" (same desk) but get Minutes of Meeting instead of sales analysis. */
+  team?: "sales" | "hr" | "ops";
   status: "active" | "inactive";
   presence: Presence;
   avatarColor: string;

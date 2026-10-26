@@ -179,6 +179,28 @@ export function numberTail(value: unknown) {
 /** Calls shorter than this (incl. missed/rejected, which last 0 s) are never stored from a handset. */
 export const MIN_CALL_SECONDS = 10;
 
+// Text the recorder sometimes scrapes from a notification that is not the caller.
+const NOT_A_NAME = /^(screenshot saved|whatsapp( business)?|ongoing (voice |video )?call|incoming (voice |video )?call|calling\.*|ringing\.*)$/i;
+// <time>_voip-<WhatsApp|WhatsAppBusiness>_<in|out|unknown>_<number|unknown>[_<contact name>].<ext>
+const VOIP_NAME = /_voip-[A-Za-z]+_[a-z]+_(?:unknown|\d+)(?:_(.+?))?\.[A-Za-z0-9]{2,4}$/;
+
+/**
+ * Title for a call that has no name from the phone's call log. WhatsApp calls are not in the call log; the embedded
+ * recorder writes the contact's name (from WhatsApp's call notification) at the end of its own file name, but the
+ * standard name Salesflow stores keeps only the number, so the name has to be read from the original name. With no
+ * name at all, label the call instead of leaving a blank "—".
+ */
+export function callerNameFor(remoteName: unknown, remoteNumber: unknown, filename: unknown, originalName?: unknown): string | null {
+  const name = typeof remoteName === "string" ? remoteName.trim().slice(0, 160) : "";
+  if (name) return name;
+  if (String(remoteNumber ?? "").replace(/\D/g, "")) return null;
+  const contact = VOIP_NAME.exec(String(originalName ?? ""))?.[1]?.trim().slice(0, 160);
+  if (contact && !NOT_A_NAME.test(contact)) return contact;
+  const file = `${filename ?? ""} ${originalName ?? ""}`;
+  if (!/whatsapp/i.test(file)) return null;
+  return /business/i.test(file) ? "WhatsApp Business call" : "WhatsApp call";
+}
+
 export function mayStoreCall(agent: { sync_all_calls?: boolean }, remoteNumber: unknown, workTails: string[]) {
   return agent.sync_all_calls === true || workTails.includes(numberTail(remoteNumber));
 }

@@ -1,9 +1,92 @@
+import { toWav16k } from "./audioConvert.js";
+import { ELT_CONTEXT } from "./eltContext.js";
+import { analyzeMinutes, type Minutes } from "./minutes.js";
+import { isGarbled, skipBeforeTranscribe, skipForSilence, SKIP_UNREADABLE } from "./callFilter.js";
+import { analysisModel, modelParams } from "./openaiModel.js";
+import { ELEVENLABS_MAX_SECONDS, elevenLabsTranscribe } from "./elevenLabs.js";
+
 const DEFAULT_BUCKET = "call-recordings";
 const ANALYSIS_TABLE = "telephony_call_analyses";
 
 type AnyRecord = Record<string, any>;
 
-export const MAX_ANALYTICS_ATTEMPTS = 6;
+// 3 tries per call (transcription and analysis share the count). Wait 2 min after the 1st failure, 10 min after the 2nd, park after the 3rd.
+export const MAX_ANALYTICS_ATTEMPTS = 3;
+export const RETRY_BACKOFF_MINUTES = [2, 10];
+export const CONFIG_RETRY_MINUTES = 30;
+
+/** Thrown by transcribe() when the audio holds no speech: saved as a skipped result, not a failure. */
+export class SkippedCall extends Error {
+  constructor(public reason: string) { super(reason); }
+}
+
+// Vercel kills a function at 120 s (vercel.json), so every run is budgeted: no wave/analysis starts unless it can finish before the deadline.
+export const RUN_BUDGET_MS = 100_000;
+const WAVE_BUDGET_MS = 55_000; // 3 chunks in parallel + romanize, worst case
+const ANALYSIS_BUDGET_MS = 40_000;
+const CHUNKS_PER_WAVE = 3;
+const SPLIT_ABOVE_SECONDS = 1200; // gpt-4o-transcribe rejects ~1400 s per request; non-WAV audio longer than this is split via ffmpeg
+const SPLIT_ABOVE_BYTES = 18 * 1024 * 1024;
+
+/** Runs the not-yet-done chunks in parallel waves, stopping when canStart() says there is no time. Keeps the chunks that finished even if a sibling failed. */
+export async function runChunkWaves(total: number, done: Record<string, string>, task: (index: number) => Promise<string>, opts: { size: number; canStart: () => boolean }) {
+  const todo = Array.from({ length: total }, (_, index) => index).filter((index) => !(index in done));
+  let error: unknown = null;
+  while (todo.length && !error && opts.canStart()) {
+    const wave = todo.splice(0, opts.size);
+    const settled = await Promise.allSettled(wave.map(task));
+    settled.forEach((result, position) => {
+      if (result.status === "fulfilled") done[wave[position]] = result.value;
+      else error ??= result.reason;
+    });
+  }
+  return { done, complete: Object.keys(done).length === total, error };
+}
+
+/** Phone-synced outgoing calls store the agent's own mobile in caller_number; the customer is the other number. */
+export function customerNumber(recording: AnyRecord): string | null {
+  const last10 = (value: unknown) => String(value ?? "").replace(/\D/g, "").slice(-10);
+  const agent = last10(recording.agent_number);
+  const caller = last10(recording.caller_number);
+  return (caller && caller !== agent ? recording.caller_number : recording.called_did) || recording.caller_number || null;
+}
+
+/** Deterministic guards on model output: no "negative" flag without evidence, and a follow-up date must be the next occurrence on/after the call date. */
+export function sanitizeAnalysis(analysis: CallAnalysis, callDate: string): CallAnalysis {
+  const behavioral = new Set(EFFICACY_METRICS.filter((metric) => metric.type === "behavioral").map((metric) => metric.id));
+  const metricEvaluations = analysis.metricEvaluations.map((evaluation) =>
+    evaluation.status === "negative" && !evaluation.evidence?.trim() ? { ...evaluation, status: behavioral.has(evaluation.metricId) ? "hit" as const : "not_applicable" as const } : evaluation);
+  let nextFollowUpDate: string | null = null;
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(analysis.nextFollowUpDate ?? "");
+  const call = new Date(`${callDate}T00:00:00Z`);
+  if (match && !Number.isNaN(call.getTime())) {
+    const [month, day] = [Number(match[2]), Number(match[3])];
+    let candidate = new Date(Date.UTC(call.getUTCFullYear(), month - 1, day));
+    if (candidate.getUTCMonth() !== month - 1) candidate = new Date(NaN);
+    if (candidate < call) candidate = new Date(Date.UTC(call.getUTCFullYear() + 1, month - 1, day));
+    if (!Number.isNaN(candidate.getTime()) && candidate.getTime() - call.getTime() <= 400 * 86_400_000) nextFollowUpDate = candidate.toISOString().slice(0, 10);
+  }
+  return { ...analysis, metricEvaluations, nextFollowUpDate };
+}
+
+/** OpenAI billing/quota errors are not the call's fault: wait, don't burn one of the attempts. */
+export function isQuotaError(message: string) {
+  return /\b429\b.*(credit_balance_exhausted|insufficient_quota)|(credit_balance_exhausted|insufficient_quota)/.test(message);
+}
+
+/** permanent = the audio itself can never work (saved as a skipped result). configError = key/billing problem, not the call's fault (wait, no attempt used). */
+export function classifyFailure(message: string) {
+  const permanent = /less than half a second|WAV audio data is empty|exceeds the transcription upload limit|returned an empty transcript|Unsupported WAV format|Unsupported WAV bit depth|Downloaded recording is empty|Recording audio is empty/i.test(message);
+  const configError = isQuotaError(message) || /invalid_api_key|incorrect api key|\((401|403)[;)]|failed \((401|403)\)/i.test(message);
+  return { permanent, configError };
+}
+
+/** When the next automatic try is due after `failures` failures; null = parked (needs a manual Retry). */
+export function nextRetryAt(failures: number, configError: boolean, now = Date.now()): string | null {
+  if (!configError && failures >= MAX_ANALYTICS_ATTEMPTS) return null;
+  const minutes = configError ? CONFIG_RETRY_MINUTES : RETRY_BACKOFF_MINUTES[Math.min(failures, RETRY_BACKOFF_MINUTES.length) - 1];
+  return new Date(now + minutes * 60 * 1000).toISOString();
+}
 export function analysisRetryDue(row: AnyRecord, now = Date.now()) {
   if (row.analysis_status === "processing" || row.analysis_status === "completed") return false;
   if (Number(row.consecutive_failures ?? row.processing_attempts ?? 0) >= MAX_ANALYTICS_ATTEMPTS) return false;
@@ -37,7 +120,15 @@ export type CallAnalysis = {
   coachingSummary: string | null;
   improvementAreas: string[] | null;
   recommendedActionables: Array<"quotation" | "send_information" | "demand_information" | "meeting" | "callback"> | null;
+  agentSpeaker: string; // "Speaker 1".."Speaker 4", or "unknown"
 };
+
+/** "Speaker 2:" lines become "<agent name>:" and "Customer:". Left as they are when the transcript has no speaker labels or the model could not tell which speaker is the agent. */
+export function relabelSpeakers(text: string, agentSpeaker: string, agentName: unknown) {
+  if (!/^Speaker \d+:/m.test(text) || !/^Speaker [1-9]$/.test(agentSpeaker)) return text;
+  const agent = String(agentName ?? "").replace(/[:\r\n]/g, " ").trim() || "Agent";
+  return text.replace(/^(Speaker \d+):/gm, (_, label: string) => `${label === agentSpeaker ? agent : "Customer"}:`);
+}
 
 export type MetricStatus = "hit" | "missed" | "not_applicable" | "negative";
 
@@ -396,16 +487,17 @@ function containsDevanagari(value: string) {
   return /[\u0900-\u097F]/.test(value);
 }
 
-async function romanizeTranscript(text: string) {
+async function romanizeTranscript(text: string, deadline = Date.now() + RUN_BUDGET_MS) {
   if (!containsDevanagari(text)) return text;
   const { openAiKey } = config();
   if (!openAiKey) throw new Error("OPENAI_API_KEY is required to convert Indic-script transcript to Latin script");
   const response = await fetch("https://api.openai.com/v1/chat/completions", {
     method: "POST",
+    signal: requestSignal(deadline),
     headers: { Authorization: `Bearer ${openAiKey}`, "Content-Type": "application/json" },
     body: JSON.stringify({
-      model: process.env.OPENAI_ANALYSIS_MODEL || "gpt-4o-mini",
-      temperature: 0,
+      model: analysisModel(),
+      ...modelParams(analysisModel()),
       messages: [
         { role: "system", content: "Convert the supplied Indian call transcript to faithful Latin-script Romanized Hinglish. Preserve the meaning, speaker turns, names, numbers, product terms and uncertainty. Do not translate or summarize. Never output Devanagari or any other Indic script. Return only the converted transcript." },
         { role: "user", content: text },
@@ -454,31 +546,48 @@ interface TranscriptionResult {
   checkpoint?: AnyRecord;
 }
 
-async function transcribe(recording: AnyRecord, checkpoint?: AnyRecord | null): Promise<TranscriptionResult> {
+/** A request may not outlive the run: cap it at 60 s and at the time left before the deadline. */
+function requestSignal(deadline: number) {
+  return AbortSignal.timeout(Math.max(5_000, Math.min(60_000, deadline - Date.now() - 8_000)));
+}
+
+async function transcribe(recording: AnyRecord, checkpoint: AnyRecord | null | undefined, deadline: number, checks = true): Promise<TranscriptionResult> {
   const { openAiKey, wisprFlowKey } = config();
   const file = await downloadRecording(recording);
+  // First run only (no saved chunks): a WAV with no speech is not worth a transcription call. Other formats and unreadable WAVs go on to the provider.
+  if (checks && !checkpoint && file.filename.toLowerCase().endsWith(".wav")) {
+    let reason: string | null = null;
+    try { const wav = decodeWav(file.bytes); reason = skipForSilence(wav.samples, wav.sampleRate); } catch { /* the provider branch reports unreadable audio */ }
+    if (reason) throw new SkippedCall(reason);
+  }
   const provider = process.env.CALLINGFLOW_TRANSCRIPTION_PROVIDER || (wisprFlowKey ? "wispr" : "openai");
-  if (provider === "openai") {
+  if (provider === "elevenlabs" && (Number(recording.duration_seconds) || 0) <= ELEVENLABS_MAX_SECONDS) {
+    const scribe = await elevenLabsTranscribe(file, requestSignal(deadline));
+    return { text: await romanizeTranscript(scribe.text, deadline), language: scribe.language, duration: null };
+  }
+  if (provider === "openai" || provider === "elevenlabs") { // elevenlabs: calls over ELEVENLABS_MAX_SECONDS use the chunked OpenAI path
     if (!openAiKey) throw new Error("OPENAI_API_KEY is not configured for OpenAI transcription");
     const model = process.env.OPENAI_TRANSCRIPTION_MODEL || "gpt-4o-transcribe";
-    const wav = file.filename.toLowerCase().endsWith(".wav");
-    const chunks = wav ? createOpenAiWavChunks(file.bytes) : [file.bytes];
-    const signature = `${file.filename}:${file.bytes.length}:${model}:pcm16-300s-v1`;
+    const isWav = file.filename.toLowerCase().endsWith(".wav");
+    const seconds = Number(recording.duration_seconds) || 0;
+    // Long m4a/ogg/mp3 would exceed the model's per-request length: decode once with ffmpeg, then reuse the WAV chunker. Short ones go as they are (unchanged behaviour).
+    const split = isWav || seconds > SPLIT_ABOVE_SECONDS || file.bytes.length > SPLIT_ABOVE_BYTES;
+    const wavBytes = isWav ? file.bytes : split ? await toWav16k(file.bytes, file.filename) : null;
+    const chunks = wavBytes ? createOpenAiWavChunks(wavBytes) : [file.bytes];
+    const signature = `${file.filename}:${file.bytes.length}:${model}:pcm16-300s-v2`;
     const resumable = chunks.length > 1;
-    const saved = checkpoint?.signature === signature && Array.isArray(checkpoint.texts) ? checkpoint : null;
-    const texts: string[] = saved?.texts ?? [];
+    const saved = checkpoint?.signature === signature && checkpoint.done && typeof checkpoint.done === "object" ? checkpoint : null;
+    const done: Record<string, string> = { ...(saved?.done ?? {}) };
     let language: string | null = saved?.language ?? null;
-    const first = saved?.next_index ?? 0;
-    const end = resumable ? Math.min(first + 1, chunks.length) : chunks.length;
-    for (let index = first; index < end; index += 1) {
+    const transcribeChunk = async (index: number) => {
       const chunk = chunks[index];
       if (chunk.length > 25 * 1024 * 1024) throw new Error("Recording exceeds the transcription upload limit; upload a smaller audio file");
       const form = new FormData();
-      form.append("file", new Blob([new Uint8Array(chunk).buffer], { type: wav ? "audio/wav" : file.contentType }), wav ? "call.wav" : file.filename);
+      form.append("file", new Blob([new Uint8Array(chunk).buffer], { type: wavBytes ? "audio/wav" : file.contentType }), wavBytes ? "call.wav" : file.filename);
       form.append("model", model);
       form.append("temperature", "0");
       if (model === "whisper-1") form.append("response_format", "verbose_json");
-      const response = await fetch("https://api.openai.com/v1/audio/transcriptions", { method: "POST", headers: { Authorization: `Bearer ${openAiKey}` }, body: form });
+      const response = await fetch("https://api.openai.com/v1/audio/transcriptions", { method: "POST", headers: { Authorization: `Bearer ${openAiKey}` }, body: form, signal: requestSignal(deadline) });
       if (!response.ok) {
         const failure = await response.json().catch(() => ({})) as AnyRecord;
         const code = String(failure.error?.code || "request_rejected").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 80);
@@ -488,11 +597,14 @@ async function transcribe(recording: AnyRecord, checkpoint?: AnyRecord | null): 
       if (typeof result.text !== "string" || !result.text.trim()) throw new Error("OpenAI transcription returned an empty transcript");
       const text = result.text.trim();
       if (/transcribe faithfully|do not invent words|do not use devanagari|preserve names, phone numbers/i.test(text)) throw new Error("Transcription returned instruction-like hallucinated text");
-      texts.push(resumable ? await romanizeTranscript(text) : text);
       language = result.language || language;
-    }
-    if (resumable && first < chunks.length) return { text: "", language: language || "en", duration: null, checkpoint: { signature, next_index: end, total: chunks.length, texts, language } };
-    return { text: resumable ? texts.join("\n\n") : await romanizeTranscript(texts.join("\n\n")), language: language || "en", duration: null };
+      return romanizeTranscript(text, deadline);
+    };
+    const { complete, error } = await runChunkWaves(chunks.length, done, transcribeChunk, { size: CHUNKS_PER_WAVE, canStart: () => deadline - Date.now() > WAVE_BUDGET_MS });
+    const progress = { signature, total: chunks.length, done, language };
+    if (error) throw Object.assign(error instanceof Error ? error : new Error(String(error)), resumable ? { checkpoint: progress } : {});
+    if (!complete) return { text: "", language: language || "en", duration: null, checkpoint: progress };
+    return { text: chunks.map((_, index) => done[index]).join("\n\n"), language: language || "en", duration: null };
   }
   if (provider !== "wispr" || !wisprFlowKey) throw new Error(`Unsupported transcription provider: ${provider}`);
   const chunks = createWisprChunks(file.bytes);
@@ -573,26 +685,54 @@ const ANALYSIS_SCHEMA = {
         coachingSummary: { type: ["string", "null"] },
         improvementAreas: { type: ["array", "null"], items: { type: "string" } },
         recommendedActionables: { type: ["array", "null"], items: { type: "string", enum: ["quotation", "send_information", "demand_information", "meeting", "callback"] } },
+        agentSpeaker: { type: "string", enum: ["Speaker 1", "Speaker 2", "Speaker 3", "Speaker 4", "unknown"] },
       },
-      required: ["customerName", "companyName", "phoneNumber", "productRequirement", "budgetRange", "timelineForPurchase", "decisionMakerStatus", "keyObjections", "nextFollowUpDate", "nextActionRequired", "summary", "sentiment", "leadScore", "estimatedRevenue", "revenueCategory", "buyingSignals", "painPoints", "competitorMentions", "complianceOrRiskFlags", "callQualityScore", "buyingUrgency", "potentialRevenueBand", "metricEvaluations", "coachingSummary", "improvementAreas", "recommendedActionables"],
+      required: ["customerName", "companyName", "phoneNumber", "productRequirement", "budgetRange", "timelineForPurchase", "decisionMakerStatus", "keyObjections", "nextFollowUpDate", "nextActionRequired", "summary", "sentiment", "leadScore", "estimatedRevenue", "revenueCategory", "buyingSignals", "painPoints", "competitorMentions", "complianceOrRiskFlags", "callQualityScore", "buyingUrgency", "potentialRevenueBand", "metricEvaluations", "coachingSummary", "improvementAreas", "recommendedActionables", "agentSpeaker"],
       additionalProperties: false,
     },
   },
 };
 
-async function analyzeTranscript(recording: AnyRecord, transcript: string): Promise<CallAnalysis> {
+/** Which pipeline an agent's calls use. Any lookup problem (e.g. migration not applied yet) falls back to the sales analysis. */
+async function agentTeam(agentName: unknown): Promise<string> {
+  if (typeof agentName !== "string" || !agentName.trim()) return "sales";
+  try {
+    const response = await supabaseRequest(`/rest/v1/sales_agents?select=team&full_name=eq.${encodeURIComponent(agentName)}&limit=1`, { headers: { Accept: "application/json" } });
+    const team = ((await response.json()) as AnyRecord[])[0]?.team;
+    return team === "hr" || team === "ops" ? team : "sales";
+  } catch { return "sales"; }
+}
+
+async function upsertMinutes(recordingId: string, minutes: Minutes) {
+  const { serviceKey } = config();
+  await supabaseRequest(`/rest/v1/telephony_call_minutes?on_conflict=recording_id`, {
+    method: "POST",
+    headers: { ...supabaseHeaders(serviceKey, true), Prefer: "resolution=merge-duplicates" },
+    body: JSON.stringify({ recording_id: recordingId, ...minutes, updated_at: new Date().toISOString() }),
+  });
+}
+
+/** Call date used to resolve relative dates ("12 November") the customer or agent says. */
+function callDateOf(recording: AnyRecord) {
+  return String(recording.answered_at || recording.created_at || new Date().toISOString()).slice(0, 10);
+}
+
+async function analyzeTranscript(recording: AnyRecord, transcript: string, deadline: number): Promise<CallAnalysis> {
   const { openAiKey } = config();
   if (!openAiKey) throw new Error("OPENAI_API_KEY is required for structured sales-field extraction");
+  const model = analysisModel();
+  const extra = `\n\nResolve relative or partial dates (e.g. "12 November", "next month") against the call date in the metadata and return nextFollowUpDate as YYYY-MM-DD. Use the customer number from the metadata for phoneNumber unless the customer states a different one. Use "negative" only with a quoted evidence line.${process.env.ANALYSIS_ELT_CONTEXT === "off" ? "" : `\n\nCOMPANY AND SALES-TRAINING CONTEXT (use it to judge the metrics, buying urgency and revenue band):\n${ELT_CONTEXT}`}`;
   const response = await fetch("https://api.openai.com/v1/chat/completions", {
     method: "POST",
+    signal: requestSignal(deadline),
     headers: { Authorization: `Bearer ${openAiKey}`, "Content-Type": "application/json" },
     body: JSON.stringify({
-      model: process.env.OPENAI_ANALYSIS_MODEL || "gpt-4o-mini",
-      temperature: 0,
+      model,
+      ...modelParams(model), // gpt-5.x / gpt-6 reject a custom temperature
       response_format: ANALYSIS_SCHEMA,
       messages: [
-        { role: "system", content: `You analyze Indian sales calls. Return only the requested JSON. Never invent facts; use null, unknown, or not_applicable when evidence is absent. Write summary, reasoning, coaching, and evidence in English or Romanized Hinglish using Latin script only. leadScore must be 0 for silence, IVR-only, hold music, automated messages, or unusable conversations. Extract customer name, company, requirement, budget, timeline, objections, buying signals, next action and revenue potential from the transcript. For buyingUrgency use within_15_days, within_1_month, after_1_month, or unknown. For potentialRevenueBand use above_2_5_lakhs, 50k_to_2_5_lakhs, less_than_50k, or unknown. Evaluate every metric exactly once using these IDs: ${EFFICACY_METRICS.map((metric) => `${metric.id} (${metric.type})`).join(", ")}. Trigger metrics: if the client situation never arose, use not_applicable; if it arose and the rep handled it, use hit; if it arose and the rep did not handle it, use missed. Behavioral metrics are always applicable: use negative only for clear negative evidence, otherwise hit. Never mark a trigger metric negative. Evidence must be a short faithful quote or paraphrase grounded in the transcript; do not invent quotes. For ambiguous triggers prefer not_applicable with lower confidence. Recommended actionables may include only quotation, send_information, demand_information, meeting, callback.` },
-        { role: "user", content: `Call metadata: caller=${recording.caller_number || "unknown"}; DID=${recording.called_did || "unknown"}; agent=${recording.agent_name || "unknown"}; source=${recording.source_name || "unknown"}.\n\nTranscript:\n${transcript}` },
+        { role: "system", content: `You analyze Indian sales calls. Return only the requested JSON. Never invent facts; use null, unknown, or not_applicable when evidence is absent. Write summary, reasoning, coaching, and evidence in English or Romanized Hinglish using Latin script only. leadScore must be 0 for silence, IVR-only, hold music, automated messages, or unusable conversations. Extract customer name, company, requirement, budget, timeline, objections, buying signals, next action and revenue potential from the transcript. For buyingUrgency use within_15_days, within_1_month, after_1_month, or unknown. For potentialRevenueBand use above_2_5_lakhs, 50k_to_2_5_lakhs, less_than_50k, or unknown. Evaluate every metric exactly once using these IDs: ${EFFICACY_METRICS.map((metric) => `${metric.id} (${metric.type})`).join(", ")}. Trigger metrics: if the client situation never arose, use not_applicable; if it arose and the rep handled it, use hit; if it arose and the rep did not handle it, use missed. Behavioral metrics are always applicable: use negative only for clear negative evidence, otherwise hit. Never mark a trigger metric negative. Evidence must be a short faithful quote or paraphrase grounded in the transcript; do not invent quotes. For ambiguous triggers prefer not_applicable with lower confidence. Recommended actionables may include only quotation, send_information, demand_information, meeting, callback. FIELD DEFINITIONS: revenueCategory = high_potential when the customer states a concrete requirement and a near-term purchase intent; needs_followup when interested but a document, quotation, decision or timeline is still missing; low_potential when there is a real conversation but no real requirement, only a price enquiry, or clear disinterest; no_conversation ONLY when there is no real two-way business conversation (silence, IVR, voicemail, wrong number, call dropped within seconds, or mostly unintelligible text). A short but genuine conversation about a requirement is NOT no_conversation. sentiment = the customer's overall attitude. estimatedRevenue = the ELT professional fee in INR (excluding GST and government fee) for the services the customer needs, summed from the price list below; 0 when the service or fee is unknown. callQualityScore = 0-100 for how well the agent handled the call, null for no_conversation. SPEAKERS: the transcript may label speakers as Speaker 1 / Speaker 2. The ELT agent is the speaker who introduces ELT Corporate and asks the discovery questions; the other is the customer. Judge the agent's behaviour only from the agent's own lines. Set agentSpeaker to the label of the ELT agent (for example "Speaker 2"), or "unknown" when the transcript has no speaker labels or you cannot tell. If the text is mostly unintelligible, repeated or fragmentary, return no_conversation, null text fields, null callQualityScore and not_applicable for trigger metrics.${extra}` },
+        { role: "user", content: `Call metadata: customer number=${customerNumber(recording) || "unknown"}; called line (DID)=${recording.called_did || "unknown"}; agent=${recording.agent_name || "unknown"}; source=${recording.source_name || "unknown"}; call date=${callDateOf(recording)}.\n\nTranscript:\n${transcript}` },
       ],
     }),
   });
@@ -603,10 +743,65 @@ async function analyzeTranscript(recording: AnyRecord, transcript: string): Prom
   return JSON.parse(content) as CallAnalysis;
 }
 
-export async function processRecording(recordingId: string) {
+/** Scored columns for a finished sales analysis. A call with no real conversation gets no efficacy score (empty calls used to score ~100 and inflate every average); [] not null so the scoring-backfill sweep leaves it alone. */
+export function scoringFieldsFor(analysis: CallAnalysis) {
+  const lead = computeLeadScore(analysis.buyingUrgency, analysis.potentialRevenueBand);
+  const leadFields = { lead_score: lead.score, buying_urgency: analysis.buyingUrgency, potential_revenue_band: analysis.potentialRevenueBand, lead_temperature: lead.temperature, lead_score_reason: lead.reason, recommended_actionables: analysis.recommendedActionables };
+  if (analysis.revenueCategory === "no_conversation") {
+    return { ...leadFields, metric_evaluations: [], efficacy_composite_score: null, mandatory_subscore: null, optional_subscore: null, penalty_applied: null, passed_gate: null, mandatory_all_hit: null, optional_hit_rate: null, negative_flag_count: null, gate_reasoning: null, efficacy_status: null, coaching_summary: null, improvement_areas: null };
+  }
+  const efficacy = computeEfficacy(analysis.metricEvaluations);
+  return {
+    ...leadFields,
+    metric_evaluations: efficacy.evaluations,
+    efficacy_composite_score: efficacy.compositeScore,
+    mandatory_subscore: efficacy.mandatorySubscore,
+    optional_subscore: efficacy.optionalSubscore,
+    penalty_applied: efficacy.penaltyApplied,
+    passed_gate: efficacy.passedGate,
+    mandatory_all_hit: efficacy.mandatoryAllHit,
+    optional_hit_rate: efficacy.optionalHitRate,
+    negative_flag_count: efficacy.negativeFlagCount,
+    gate_reasoning: efficacy.gateReasoning,
+    efficacy_status: efficacy.efficacyStatus,
+    coaching_summary: analysis.coachingSummary,
+    improvement_areas: analysis.improvementAreas,
+  };
+}
+
+/** A call with nothing to analyse is a result, not a failure: completed, no_conversation, no scores, and the reason in summary. */
+export async function saveSkipped(recordingId: string, reason: string, transcript?: { text: string; language: string | null }) {
+  return upsertAnalysis({
+    recording_id: recordingId,
+    ...(transcript ? { transcript: transcript.text, transcript_language: transcript.language } : {}),
+    transcript_status: "completed",
+    analysis_status: "completed",
+    analysis_error: null,
+    summary: reason,
+    revenue_category: "no_conversation",
+    lead_score: 0,
+    lead_temperature: null,
+    // [] (not null) so the scoring-backfill sweep never re-queues it, same as the HR/Ops minutes path.
+    metric_evaluations: [],
+    efficacy_composite_score: null, efficacy_status: null, passed_gate: null, mandatory_all_hit: null, mandatory_subscore: null, optional_subscore: null, optional_hit_rate: null, penalty_applied: null, negative_flag_count: null, gate_reasoning: null,
+    coaching_summary: null, improvement_areas: null, recommended_actionables: null,
+    analyzed_by: "CallingFlow Filter",
+    analyzed_at: new Date().toISOString(),
+    locked_at: null,
+    next_attempt_at: null,
+    consecutive_failures: 0,
+    transcription_checkpoint: null,
+  });
+}
+
+/** opts.manual = a person pressed Retry (ignores backoff and the 3-try cap); opts.bypassFilters = a person pressed Reanalyze (analyse even if the call looks empty). */
+export async function processRecording(recordingId: string, opts: { deadline?: number; manual?: boolean; bypassFilters?: boolean } = {}) {
+  const deadline = opts.deadline ?? Date.now() + RUN_BUDGET_MS;
   validateRecordingId(recordingId);
   const recording = await getRecording(recordingId);
   const existing = await getExistingAnalysis(recordingId);
+  // Parked after 3 failed tries: only a person (Retry button) wakes it up again, never a webhook or the sweep.
+  if (!opts.manual && existing?.analysis_status === "failed" && Number(existing.consecutive_failures ?? 0) >= MAX_ANALYTICS_ATTEMPTS) return existing;
   if (!existing) await upsertAnalysis({ recording_id: recordingId, transcript_status: "pending", analysis_status: "pending", processing_attempts: 0, locked_at: null });
   const scoringBackfill = existing?.analysis_status === "completed" && existing?.transcript_status === "completed" && !existing.metric_evaluations && typeof existing.transcript === "string" && existing.transcript.trim().length > 0;
   if (existing?.analysis_status === "completed" && existing?.transcript_status === "completed" && !scoringBackfill) return existing;
@@ -622,44 +817,37 @@ export async function processRecording(recordingId: string) {
   }
   try {
     const reuseTranscript = existing?.transcript_status === "completed" && typeof existing.transcript === "string" && existing.transcript.trim().length > 0;
-    const tx = reuseTranscript ? { text: existing.transcript as string, language: existing.transcript_language || "en", duration: null } : await transcribe(recording, existing?.transcription_checkpoint);
+    const checks = !opts.bypassFilters;
+    const tooShort = checks && !reuseTranscript ? skipBeforeTranscribe(recording.duration_seconds) : null;
+    if (tooShort) return await saveSkipped(recordingId, tooShort);
+    const tx = reuseTranscript ? { text: existing.transcript as string, language: existing.transcript_language || "en", duration: null } : await transcribe(recording, existing?.transcription_checkpoint, deadline, checks);
+    // Out of time mid-transcription: progress is saved, row stays pending, the queue worker re-wakes it immediately (the 10-min sweep is the fallback).
     if ("checkpoint" in tx && tx.checkpoint) return await upsertAnalysis({ recording_id: recordingId, transcription_checkpoint: tx.checkpoint, transcript_status: "pending", analysis_status: "pending", analysis_error: null, locked_at: null, next_attempt_at: null, consecutive_failures: 0 });
     if (!reuseTranscript) await upsertAnalysis({ recording_id: recordingId, transcript: tx.text, transcript_language: tx.language, transcript_status: "completed", analysis_status: "processing" });
-    const analysis = await analyzeTranscript(recording, tx.text);
-    const lead = computeLeadScore(analysis.buyingUrgency, analysis.potentialRevenueBand);
-    const efficacy = computeEfficacy(analysis.metricEvaluations);
-    const scoringFields = {
-      lead_score: lead.score,
-      buying_urgency: analysis.buyingUrgency,
-      potential_revenue_band: analysis.potentialRevenueBand,
-      lead_temperature: lead.temperature,
-      lead_score_reason: lead.reason,
-      metric_evaluations: efficacy.evaluations,
-      efficacy_composite_score: efficacy.compositeScore,
-      mandatory_subscore: efficacy.mandatorySubscore,
-      optional_subscore: efficacy.optionalSubscore,
-      penalty_applied: efficacy.penaltyApplied,
-      passed_gate: efficacy.passedGate,
-      mandatory_all_hit: efficacy.mandatoryAllHit,
-      optional_hit_rate: efficacy.optionalHitRate,
-      negative_flag_count: efficacy.negativeFlagCount,
-      gate_reasoning: efficacy.gateReasoning,
-      efficacy_status: efficacy.efficacyStatus,
-      coaching_summary: analysis.coachingSummary,
-      improvement_areas: analysis.improvementAreas,
-      recommended_actionables: analysis.recommendedActionables,
-    };
+    // Nothing worth analysing (too short, sparse, or repeated words): keep the transcript, skip the model call. Old completed rows being re-scored are left alone.
+    const garbled = checks && !scoringBackfill ? isGarbled(tx.text, Number(recording.duration_seconds) || 0) : null;
+    if (garbled) return await saveSkipped(recordingId, garbled, { text: tx.text, language: tx.language });
+    // Transcript is saved; if too little time is left for the analysis call, hand over (next run reuses the transcript).
+    if (deadline - Date.now() < ANALYSIS_BUDGET_MS) return await upsertAnalysis({ recording_id: recordingId, transcript_status: "completed", analysis_status: "pending", analysis_error: null, locked_at: null, next_attempt_at: null, consecutive_failures: 0, transcription_checkpoint: null });
+    if (await agentTeam(recording.agent_name) !== "sales") {
+      const minutes = await analyzeMinutes(recording, tx.text, config().openAiKey);
+      await upsertMinutes(recordingId, minutes);
+      // metric_evaluations = [] (not null) so the scoring-backfill sweep never re-queues a MoM call.
+      return await upsertAnalysis({ recording_id: recordingId, transcript: tx.text, transcript_language: tx.language, transcript_status: "completed", analysis_status: "completed", analysis_error: null, summary: minutes.summary, next_action_required: minutes.next_steps, next_follow_up_date: minutes.next_follow_up_date, metric_evaluations: [], analyzed_by: "CallingFlow MoM", analyzed_at: new Date().toISOString(), next_attempt_at: null, locked_at: null, consecutive_failures: 0, transcription_checkpoint: null });
+    }
+    const analysis = sanitizeAnalysis(await analyzeTranscript(recording, tx.text, deadline), callDateOf(recording));
+    const scoringFields = scoringFieldsFor(analysis);
     if (scoringBackfill) return await upsertAnalysis({ recording_id: recordingId, ...scoringFields, analysis_status: "completed", transcript_status: "completed", analysis_error: null, locked_at: null, next_attempt_at: null, analyzed_at: new Date().toISOString(), consecutive_failures: 0, transcription_checkpoint: null });
     return await upsertAnalysis({
       recording_id: recordingId,
-      transcript: tx.text,
+      transcript: relabelSpeakers(tx.text, analysis.agentSpeaker, recording.agent_name),
       transcript_language: tx.language,
       transcript_status: "completed",
       analysis_status: "completed",
       analysis_error: null,
       customer_name: analysis.customerName,
       company_name: analysis.companyName,
-      phone_number: analysis.phoneNumber || recording.caller_number || null,
+      phone_number: customerNumber(recording) || analysis.phoneNumber || null,
       product_requirement: analysis.productRequirement,
       budget_range: analysis.budgetRange,
       timeline_for_purchase: analysis.timelineForPurchase,
@@ -685,11 +873,14 @@ export async function processRecording(recordingId: string) {
       transcription_checkpoint: null,
     });
   } catch (error) {
+    if (error instanceof SkippedCall) return await saveSkipped(recordingId, error.reason);
     const message = error instanceof Error ? error.message : "Analytics processing failed";
-    const failures = Number(existing?.consecutive_failures || 0) + 1;
-    const retryDelayMinutes = Math.min(60, Math.max(5, 2 ** Math.min(failures, 6)));
+    const { permanent, configError } = classifyFailure(message); // permanent: the audio can never work; configError: key/billing problem, not the call's fault (retry in 30 min, no attempt used)
+    if (permanent) return await saveSkipped(recordingId, SKIP_UNREADABLE);
+    const failures = Number(existing?.consecutive_failures || 0) + (configError ? 0 : 1);
+    const partial = (error as { checkpoint?: AnyRecord })?.checkpoint; // chunks that finished before a sibling chunk failed
     const current = await getExistingAnalysis(recordingId).catch(() => null);
-    await upsertAnalysis({ recording_id: recordingId, transcript_status: typeof current?.transcript === "string" && current.transcript.trim() ? "completed" : "failed", analysis_status: "failed", analysis_error: message, consecutive_failures: failures, next_attempt_at: failures >= MAX_ANALYTICS_ATTEMPTS ? null : new Date(Date.now() + retryDelayMinutes * 60 * 1000).toISOString(), locked_at: null }).catch(() => {});
+    await upsertAnalysis({ recording_id: recordingId, transcript_status: typeof current?.transcript === "string" && current.transcript.trim() ? "completed" : "failed", analysis_status: "failed", analysis_error: message, consecutive_failures: failures, next_attempt_at: nextRetryAt(failures, configError), locked_at: null, ...(partial ? { transcription_checkpoint: partial } : {}) }).catch(() => {});
     throw error;
   }
 }
@@ -701,7 +892,108 @@ export async function enqueueRecording(recordingId: string) {
   if (existing?.analysis_status === "completed" && existing?.transcript_status === "completed" && existing.metric_evaluations) return existing;
   if (existing?.analysis_status === "processing") return existing;
   if (existing) return existing; // A duplicate webhook must not bypass retry timing or clear an active lock.
-  return upsertAnalysis({ recording_id: recordingId, transcript_status: "pending", analysis_status: "pending", analysis_error: null, next_attempt_at: null, locked_at: null });
+  const row = await upsertAnalysis({ recording_id: recordingId, transcript_status: "pending", analysis_status: "pending", analysis_error: null, next_attempt_at: null, locked_at: null });
+  await pushJob(recordingId);
+  return row;
+}
+
+// ---- Supabase queue (pgmq) glue: supabase/migrations/20261026120000_call_analysis_queue.sql ----
+// The queue only says "process this now". Retries/backoff/stale locks stay in telephony_call_analyses and are picked up by the slow sweep (process-pending).
+async function queueRpc(name: string, args: AnyRecord = {}) {
+  const { serviceKey } = config();
+  const response = await supabaseRequest(`/rest/v1/rpc/${name}`, { method: "POST", headers: supabaseHeaders(serviceKey, true), body: JSON.stringify(args) });
+  const text = await response.text(); // void functions answer with an empty body
+  return text ? JSON.parse(text) : null;
+}
+
+/** Best effort: if the queue is not installed yet or down, the sweep still finds the pending row. */
+export async function pushJob(recordingId: string) {
+  try {
+    await queueRpc("analysis_queue_enqueue", { p_recording_id: recordingId });
+    await queueRpc("analysis_wake_workers");
+  } catch { /* sweep fallback */ }
+}
+
+export type QueueJob = { msg_id: number; read_ct: number; recording_id: string };
+export async function readJob(): Promise<QueueJob | null> {
+  const rows = await queueRpc("analysis_queue_read", { p_vt: 150 }) as QueueJob[]; // lease > 120 s function limit: a crashed worker's job reappears after 150 s
+  return rows[0] ?? null;
+}
+export const finishJob = (msgId: number) => queueRpc("analysis_queue_done", { p_msg_id: msgId });
+export const retryJobNow = (msgId: number) => queueRpc("analysis_queue_delay", { p_msg_id: msgId, p_vt: 0 });
+export const wakeWorkers = () => queueRpc("analysis_wake_workers").catch(() => 0);
+
+export const REANALYZE_COOLDOWN_MS = 60 * 1000;
+
+/** What a Reanalyze writes. The saved transcript is kept (no second transcription bill) unless an admin asks to re-transcribe or there is none. */
+export function reanalysisPatch(hasTranscript: boolean, retranscribe: boolean, now = new Date()) {
+  const keep = hasTranscript && !retranscribe;
+  return {
+    analysis_status: "pending",
+    ...(keep ? { transcript_status: "completed" } : { transcript_status: "pending", transcript: null }),
+    transcription_checkpoint: null, consecutive_failures: 0, locked_at: null, next_attempt_at: null, analysis_error: null, updated_at: now.toISOString(),
+  };
+}
+
+/** Retry button on a parked call: give it a fresh round of 3 tries. */
+export async function clearParked(recordingId: string) {
+  validateRecordingId(recordingId);
+  await supabaseRequest(`/rest/v1/${ANALYSIS_TABLE}?recording_id=eq.${encodeURIComponent(recordingId)}&analysis_status=eq.failed`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json", Prefer: "return=minimal" },
+    body: JSON.stringify({ consecutive_failures: 0, next_attempt_at: null, updated_at: new Date().toISOString() }),
+  });
+}
+
+/** Agent-requested redo of ONE recording: back to pending, keeping the saved transcript so only the analysis runs again. Old scored fields stay until the new result overwrites them. */
+export async function resetForReanalysis(recordingId: string, opts: { retranscribe?: boolean } = {}) {
+  validateRecordingId(recordingId);
+  const existing = await getExistingAnalysis(recordingId);
+  if (!existing || existing.analysis_status === "pending") return;
+  // The filter makes the claim atomic: a double click or a run in progress matches no row.
+  const cooldownEnd = encodeURIComponent(new Date(Date.now() - REANALYZE_COOLDOWN_MS).toISOString());
+  const response = await supabaseRequest(`/rest/v1/${ANALYSIS_TABLE}?recording_id=eq.${encodeURIComponent(recordingId)}&analysis_status=in.(completed,failed)&updated_at=lt.${cooldownEnd}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json", Prefer: "return=representation" },
+    body: JSON.stringify(reanalysisPatch(typeof existing.transcript === "string" && existing.transcript.trim().length > 0, opts.retranscribe === true)),
+  });
+  const rows = await response.json() as AnyRecord[];
+  if (!rows.length) throw Object.assign(new Error("This call was analyzed a moment ago or is being analyzed. Try again in a minute."), { status: 409 });
+}
+
+/** Start of today in India (IST, UTC+5:30) as an ISO time: "the calls of the day" means the IST day. */
+export function istDayStart(now = Date.now()) {
+  const ist = new Date(now + 330 * 60_000);
+  return new Date(Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate()) - 330 * 60_000).toISOString();
+}
+
+const inChunks = <T>(items: T[], size: number) => Array.from({ length: Math.ceil(items.length / size) }, (_, index) => items.slice(index * size, (index + 1) * size));
+
+/** Recordings from `sinceIso` on whose analysis failed, whether still on backoff or parked after 3 tries. */
+export async function failedRecordingIdsSince(sinceIso: string, limit = 500): Promise<string[]> {
+  const recordings = await (await supabaseRequest(`/rest/v1/call_recordings?select=id&upload_status=eq.uploaded&started_at=gte.${encodeURIComponent(sinceIso)}&order=started_at.desc&limit=2000`, { headers: { Accept: "application/json" } })).json() as Array<{ id: string }>;
+  const ids: string[] = [];
+  for (const part of inChunks(recordings.map((row) => row.id), 80)) {
+    const rows = await (await supabaseRequest(`/rest/v1/${ANALYSIS_TABLE}?select=recording_id&analysis_status=eq.failed&recording_id=in.(${part.join(",")})`, { headers: { Accept: "application/json" } })).json() as Array<{ recording_id: string }>;
+    ids.push(...rows.map((row) => row.recording_id));
+  }
+  return ids.slice(0, limit);
+}
+
+/** Failed calls back to pending with a fresh round of 3 tries, all put on the queue, workers woken once. Saved transcripts are kept, so only calls that never got one are transcribed again. */
+export async function requeueFailed(recordingIds: string[]) {
+  const requeued: string[] = [];
+  for (const part of inChunks(recordingIds, 80)) {
+    const response = await supabaseRequest(`/rest/v1/${ANALYSIS_TABLE}?analysis_status=eq.failed&recording_id=in.(${part.join(",")})`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", Prefer: "return=representation" },
+      body: JSON.stringify({ analysis_status: "pending", consecutive_failures: 0, next_attempt_at: null, analysis_error: null, locked_at: null, updated_at: new Date().toISOString() }),
+    });
+    requeued.push(...(await response.json() as Array<{ recording_id: string }>).map((row) => row.recording_id));
+  }
+  for (const id of requeued) await queueRpc("analysis_queue_enqueue", { p_recording_id: id }).catch(() => null); // best effort: the minute sweep also picks up pending rows
+  if (requeued.length) await wakeWorkers();
+  return requeued.length;
 }
 
 export async function getPendingRecordingIds(limit = 3) {

@@ -4,7 +4,8 @@
   ],
   "functions": {
     "api/analytics/**/*.ts": {
-      "maxDuration": 120
+      "maxDuration": 120,
+      "includeFiles": "node_modules/ffmpeg-static/ffmpeg*"
     },
     "api/zoho/**/*.ts": {
       "maxDuration": 60

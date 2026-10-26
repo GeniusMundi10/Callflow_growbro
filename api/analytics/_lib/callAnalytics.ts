@@ -3,7 +3,7 @@ import { ELT_CONTEXT } from "./eltContext.js";
 import { analyzeMinutes, type Minutes } from "./minutes.js";
 import { isGarbled, skipBeforeTranscribe, skipForSilence, SKIP_UNREADABLE } from "./callFilter.js";
 import { analysisModel, modelParams } from "./openaiModel.js";
-import { ELEVENLABS_MAX_SECONDS, elevenLabsTranscribe } from "./elevenLabs.js";
+import { buildKeyterms, ELEVENLABS_MAX_SECONDS, elevenLabsTranscribe } from "./elevenLabs.js";
 
 const DEFAULT_BUCKET = "call-recordings";
 const ANALYSIS_TABLE = "telephony_call_analyses";
@@ -484,12 +484,24 @@ function createWisprChunks(bytes: Uint8Array) {
   return chunks;
 }
 
-function containsDevanagari(value: string) {
-  return /[\u0900-\u097F]/.test(value);
+/** Hindi (Devanagari) or Urdu (Arabic) letters: the text still has to become Latin-script Hinglish. The Devanagari full stops (U+0964/0965) are punctuation, not letters. */
+function hasIndicScript(value: string) {
+  return /[\u0900-\u0963\u0966-\u097F\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/.test(value);
+}
+
+/**
+ * "Speaker N: text" lines to Latin-script Hinglish, changing as little as possible: only the spoken text of a line that
+ * has Hindi/Urdu script is converted (one line in, one line out); labels, English lines and word order are left as Scribe wrote them.
+ */
+export async function romanizeSpeakerLines(text: string, deadline = Date.now() + RUN_BUDGET_MS, romanize: (bodies: string[]) => Promise<string[]> = (bodies) => romanizeSegments(bodies, deadline)): Promise<string> {
+  const lines = text.split("\n");
+  const parsed = lines.map((line) => /^(Speaker \d+: )(.*)$/.exec(line));
+  const converted = await romanize(lines.map((line, index) => parsed[index]?.[2] ?? line));
+  return lines.map((_, index) => `${parsed[index]?.[1] ?? ""}${converted[index]}`).join("\n");
 }
 
 async function romanizeTranscript(text: string, deadline = Date.now() + RUN_BUDGET_MS) {
-  if (!containsDevanagari(text)) return text;
+  if (!hasIndicScript(text)) return text;
   const { openAiKey } = config();
   if (!openAiKey) throw new Error("OPENAI_API_KEY is required to convert Indic-script transcript to Latin script");
   const response = await fetch("https://api.openai.com/v1/chat/completions", {
@@ -498,17 +510,18 @@ async function romanizeTranscript(text: string, deadline = Date.now() + RUN_BUDG
     headers: { Authorization: `Bearer ${openAiKey}`, "Content-Type": "application/json" },
     body: JSON.stringify({
       model: analysisModel(),
-      ...modelParams(analysisModel()),
+      ...modelParams(),
       messages: [
-        { role: "system", content: "Convert the supplied Indian call transcript to faithful Latin-script Romanized Hinglish. Preserve the meaning, speaker turns, names, numbers, product terms and uncertainty. Do not translate or summarize. Never output Devanagari or any other Indic script. Return only the converted transcript." },
+        { role: "system", content: "Convert the supplied Indian call transcript to faithful Latin-script Romanized Hinglish, the way people type Hindi in English letters (for example \"kya aap bata sakte hain\"). Change only the script: keep every word, in the same order, with nothing added, dropped, corrected, translated or summarized. Keep words already in Latin script (English words, names, product codes) and all digits exactly as written. Output exactly one line per input line. Never output Devanagari, Urdu or any other non-Latin script. Return only the converted text." },
         { role: "user", content: text },
       ],
     }),
   });
   if (!response.ok) throw new Error(`Romanized transcript normalization failed (${response.status})`);
   const result = await response.json() as AnyRecord;
-  const normalized = result.choices?.[0]?.message?.content;
-  if (typeof normalized !== "string" || !normalized.trim() || containsDevanagari(normalized)) throw new Error("Transcript normalization did not produce Latin-script text");
+  const content = result.choices?.[0]?.message?.content;
+  const normalized = typeof content === "string" ? content.replace(/[।॥]/g, ".") : ""; // the model sometimes keeps the Devanagari full stop
+  if (!normalized.trim() || hasIndicScript(normalized)) throw new Error("Transcript normalization did not produce Latin-script text");
   return normalized.trim();
 }
 
@@ -549,8 +562,13 @@ function clock(seconds: number) {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
 }
 
-/** Turns diarized segments into `[m:ss] Label: text` lines (the format CallIntelligence.tsx parses). First speaker seen = Agent/Customer on outbound calls, else Speaker 1/2. */
-export function buildDiarizedLines(segments: DiarizedSegment[], offsetSeconds: number, outbound: boolean, texts = segments.map((segment) => segment.text ?? "")) {
+/**
+ * Turns diarized segments into `[m:ss] Speaker N: text` lines, numbered in order of first appearance.
+ * The labels stay neutral on purpose: who speaks first says nothing about who the agent is (on an outbound call the person
+ * who picks up speaks first, or both say "Hello" at once). The analysis step reads the content, picks the agent, and
+ * renames the speakers (`relabelSpeakers`).
+ */
+export function buildDiarizedLines(segments: DiarizedSegment[], offsetSeconds: number, texts = segments.map((segment) => segment.text ?? "")) {
   const order: string[] = [];
   const lines: string[] = [];
   segments.forEach((segment, index) => {
@@ -558,21 +576,24 @@ export function buildDiarizedLines(segments: DiarizedSegment[], offsetSeconds: n
     if (!text) return;
     const speaker = String(segment.speaker ?? "?");
     if (!order.includes(speaker)) order.push(speaker);
-    const n = order.indexOf(speaker);
-    const label = outbound && n < 2 ? (n === 0 ? "Agent" : "Customer") : `Speaker ${n + 1}`;
-    lines.push(`[${clock(offsetSeconds + (segment.start ?? 0))}] ${label}: ${text}`);
+    lines.push(`[${clock(offsetSeconds + (segment.start ?? 0))}] Speaker ${order.indexOf(speaker) + 1}: ${text}`);
   });
   return lines;
 }
 
-/** Romanizes only the Devanagari segment texts in one call; falls back to one call per segment if the model changes the line count. */
-async function romanizeSegments(texts: string[]) {
-  const idx = texts.map((text, i) => (containsDevanagari(text) ? i : -1)).filter((i) => i >= 0);
+/**
+ * Romanizes only the Hindi/Urdu segment texts, in one call; falls back to one call per segment if the model changes the
+ * line count or one line fails the Latin-script check. A line that still cannot be converted keeps its original text:
+ * a Hindi line is better than a failed call (which would lose the whole transcript).
+ */
+async function romanizeSegments(texts: string[], deadline = Date.now() + RUN_BUDGET_MS) {
+  const idx = texts.map((text, i) => (hasIndicScript(text) ? i : -1)).filter((i) => i >= 0);
   if (!idx.length) return texts;
   const out = [...texts];
-  const batch = (await romanizeTranscript(idx.map((i) => texts[i].replace(/\s*\n\s*/g, " ")).join("\n"))).split("\n").filter((line) => line.trim());
-  if (batch.length === idx.length) idx.forEach((i, k) => { out[i] = batch[k]; });
-  else for (const i of idx) out[i] = await romanizeTranscript(texts[i]);
+  let batch: string[] | null = null;
+  try { batch = (await romanizeTranscript(idx.map((i) => texts[i].replace(/\s*\n\s*/g, " ")).join("\n"), deadline)).split("\n").filter((line) => line.trim()); } catch { batch = null; }
+  if (batch && batch.length === idx.length) idx.forEach((i, k) => { out[i] = batch[k]; });
+  else for (const i of idx) { try { out[i] = await romanizeTranscript(texts[i], deadline); } catch { /* keep the original line */ } }
   return out;
 }
 
@@ -599,8 +620,8 @@ async function transcribe(recording: AnyRecord, checkpoint: AnyRecord | null | u
   }
   const provider = process.env.CALLINGFLOW_TRANSCRIPTION_PROVIDER || (wisprFlowKey ? "wispr" : "openai");
   if (provider === "elevenlabs" && (Number(recording.duration_seconds) || 0) <= ELEVENLABS_MAX_SECONDS) {
-    const scribe = await elevenLabsTranscribe(file, requestSignal(deadline));
-    return { text: await romanizeTranscript(scribe.text, deadline), language: scribe.language, duration: null };
+    const scribe = await elevenLabsTranscribe(file, requestSignal(deadline), buildKeyterms(recording.agent_name));
+    return { text: await romanizeSpeakerLines(scribe.text, deadline), language: scribe.language, duration: null };
   }
   if (provider === "openai" || provider === "elevenlabs") { // elevenlabs: calls over ELEVENLABS_MAX_SECONDS use the chunked OpenAI path
     if (!openAiKey) throw new Error("OPENAI_API_KEY is not configured for OpenAI transcription");
@@ -612,7 +633,6 @@ async function transcribe(recording: AnyRecord, checkpoint: AnyRecord | null | u
     const wavBytes = isWav ? file.bytes : split ? await toWav16k(file.bytes, file.filename) : null;
     const chunks = wavBytes ? createOpenAiWavChunks(wavBytes) : [file.bytes];
     const diarize = model.includes("diarize");
-    const outbound = /out/i.test(String(recording.direction ?? recording.call_direction ?? ""));
     const signature = `${file.filename}:${file.bytes.length}:${model}:pcm16-300s-v2${diarize ? "-dz2" : ""}`;
     const resumable = chunks.length > 1;
     const saved = checkpoint?.signature === signature && checkpoint.done && typeof checkpoint.done === "object" ? checkpoint : null;
@@ -639,9 +659,9 @@ async function transcribe(recording: AnyRecord, checkpoint: AnyRecord | null | u
         const raw = segments.map((segment) => String(segment.text ?? "").trim());
         if (!raw.some(Boolean)) throw new Error("OpenAI transcription returned an empty transcript");
         if (/transcribe faithfully|do not invent words|do not use devanagari|preserve names, phone numbers/i.test(raw.join(" "))) throw new Error("Transcription returned instruction-like hallucinated text");
-        if (raw.some(containsDevanagari)) language = "hi";
+        if (raw.some(hasIndicScript)) language = "hi";
         const offset = chunks.slice(0, index).reduce((sum, c) => sum + wavSeconds(c), 0);
-        return buildDiarizedLines(segments, wavBytes ? offset : 0, outbound, await romanizeSegments(raw)).join("\n");
+        return buildDiarizedLines(segments, wavBytes ? offset : 0, await romanizeSegments(raw)).join("\n");
       }
       if (typeof result.text !== "string" || !result.text.trim()) throw new Error("OpenAI transcription returned an empty transcript");
       const text = result.text.trim();
@@ -777,11 +797,11 @@ async function analyzeTranscript(recording: AnyRecord, transcript: string, deadl
     headers: { Authorization: `Bearer ${openAiKey}`, "Content-Type": "application/json" },
     body: JSON.stringify({
       model,
-      ...modelParams(model), // gpt-5.x / gpt-6 reject a custom temperature
+      ...modelParams(), // gpt-6-luna takes no custom temperature
       response_format: ANALYSIS_SCHEMA,
       messages: [
-        { role: "system", content: `You analyze Indian sales calls. Return only the requested JSON. Never invent facts; use null, unknown, or not_applicable when evidence is absent. Write summary, reasoning, coaching, and evidence in English or Romanized Hinglish using Latin script only. leadScore must be 0 for silence, IVR-only, hold music, automated messages, or unusable conversations. Extract customer name, company, requirement, budget, timeline, objections, buying signals, next action and revenue potential from the transcript. For buyingUrgency use within_15_days, within_1_month, after_1_month, or unknown. For potentialRevenueBand use above_2_5_lakhs, 50k_to_2_5_lakhs, less_than_50k, or unknown. Evaluate every metric exactly once using these IDs: ${EFFICACY_METRICS.map((metric) => `${metric.id} (${metric.type})`).join(", ")}. Trigger metrics: if the client situation never arose, use not_applicable; if it arose and the rep handled it, use hit; if it arose and the rep did not handle it, use missed. Behavioral metrics are always applicable: use negative only for clear negative evidence, otherwise hit. Never mark a trigger metric negative. Evidence must be a short faithful quote or paraphrase grounded in the transcript; do not invent quotes. For ambiguous triggers prefer not_applicable with lower confidence. Recommended actionables may include only quotation, send_information, demand_information, meeting, callback. FIELD DEFINITIONS: revenueCategory = high_potential when the customer states a concrete requirement and a near-term purchase intent; needs_followup when interested but a document, quotation, decision or timeline is still missing; low_potential when there is a real conversation but no real requirement, only a price enquiry, or clear disinterest; no_conversation ONLY when there is no real two-way business conversation (silence, IVR, voicemail, wrong number, call dropped within seconds, or mostly unintelligible text). A short but genuine conversation about a requirement is NOT no_conversation. sentiment = the customer's overall attitude. estimatedRevenue = the ELT professional fee in INR (excluding GST and government fee) for the services the customer needs, summed from the price list below; 0 when the service or fee is unknown. callQualityScore = 0-100 for how well the agent handled the call, null for no_conversation. SPEAKERS: the transcript may label speakers as Speaker 1 / Speaker 2. The ELT agent is the speaker who introduces ELT Corporate and asks the discovery questions; the other is the customer. Judge the agent's behaviour only from the agent's own lines. Set agentSpeaker to the label of the ELT agent (for example "Speaker 2"), or "unknown" when the transcript has no speaker labels or you cannot tell. If the text is mostly unintelligible, repeated or fragmentary, return no_conversation, null text fields, null callQualityScore and not_applicable for trigger metrics.${extra}` },
-        { role: "user", content: `Call metadata: customer number=${customerNumber(recording) || "unknown"}; called line (DID)=${recording.called_did || "unknown"}; agent=${recording.agent_name || "unknown"}; source=${recording.source_name || "unknown"}; call date=${callDateOf(recording)}.\n\nTranscript:\n${transcript}` },
+        { role: "system", content: `You analyze Indian sales calls. Return only the requested JSON. Never invent facts; use null, unknown, or not_applicable when evidence is absent. Write summary, reasoning, coaching, and evidence in English or Romanized Hinglish using Latin script only. leadScore must be 0 for silence, IVR-only, hold music, automated messages, or unusable conversations. Extract customer name, company, requirement, budget, timeline, objections, buying signals, next action and revenue potential from the transcript. For buyingUrgency use within_15_days, within_1_month, after_1_month, or unknown. For potentialRevenueBand use above_2_5_lakhs, 50k_to_2_5_lakhs, less_than_50k, or unknown. Evaluate every metric exactly once using these IDs: ${EFFICACY_METRICS.map((metric) => `${metric.id} (${metric.type})`).join(", ")}. Trigger metrics: if the client situation never arose, use not_applicable; if it arose and the rep handled it, use hit; if it arose and the rep did not handle it, use missed. Behavioral metrics are always applicable: use negative only for clear negative evidence, otherwise hit. Never mark a trigger metric negative. Evidence must be a short faithful quote or paraphrase grounded in the transcript; do not invent quotes. For ambiguous triggers prefer not_applicable with lower confidence. Recommended actionables may include only quotation, send_information, demand_information, meeting, callback. FIELD DEFINITIONS: revenueCategory = high_potential when the customer states a concrete requirement and a near-term purchase intent; needs_followup when interested but a document, quotation, decision or timeline is still missing; low_potential when there is a real conversation but no real requirement, only a price enquiry, or clear disinterest; no_conversation ONLY when there is no real two-way business conversation (silence, IVR, voicemail, wrong number, call dropped within seconds, or mostly unintelligible text). A short but genuine conversation about a requirement is NOT no_conversation. sentiment = the customer's overall attitude. estimatedRevenue = the ELT professional fee in INR (excluding GST and government fee) for the services the customer needs, summed from the price list below; 0 when the service or fee is unknown. callQualityScore = 0-100 for how well the agent handled the call, null for no_conversation. SPEAKERS: the transcript may label speakers as Speaker 1 / Speaker 2. The ELT agent is the speaker who introduces ELT Corporate, explains its services and asks the discovery questions; the other is the customer. Never decide it from who speaks first: on an outbound call the person who picks up usually says "Hello" first, and both sides often say it at the same time. Judge the agent's behaviour only from the agent's own lines. Set agentSpeaker to the label of the ELT agent (for example "Speaker 2"), or "unknown" when the transcript has no speaker labels or you cannot tell. If the text is mostly unintelligible, repeated or fragmentary, return no_conversation, null text fields, null callQualityScore and not_applicable for trigger metrics.${extra}` },
+        { role: "user", content: `Call metadata: customer number=${customerNumber(recording) || "unknown"}; called line (DID)=${recording.called_did || "unknown"}; agent=${recording.agent_name || "unknown"}; direction=${recording.direction || "unknown"}; source=${recording.source_name || "unknown"}; call date=${callDateOf(recording)}.\n\nTranscript:\n${transcript}` },
       ],
     }),
   });
@@ -886,7 +906,8 @@ export async function processRecording(recordingId: string, opts: { deadline?: n
     }
     const analysis = sanitizeAnalysis(await analyzeTranscript(recording, tx.text, deadline), callDateOf(recording));
     const scoringFields = scoringFieldsFor(analysis);
-    if (scoringBackfill) return await upsertAnalysis({ recording_id: recordingId, ...scoringFields, analysis_status: "completed", transcript_status: "completed", analysis_error: null, locked_at: null, next_attempt_at: null, analyzed_at: new Date().toISOString(), consecutive_failures: 0, transcription_checkpoint: null });
+    // The backfill also names the speakers: transcripts saved before the neutral "Speaker N" labels may carry guessed Agent/Customer labels (a one-off SQL turns them back into Speaker N first).
+    if (scoringBackfill) return await upsertAnalysis({ recording_id: recordingId, transcript: relabelSpeakers(tx.text, analysis.agentSpeaker, recording.agent_name), ...scoringFields, analysis_status: "completed", transcript_status: "completed", analysis_error: null, locked_at: null, next_attempt_at: null, analyzed_at: new Date().toISOString(), consecutive_failures: 0, transcription_checkpoint: null });
     return await upsertAnalysis({
       recording_id: recordingId,
       transcript: relabelSpeakers(tx.text, analysis.agentSpeaker, recording.agent_name),
@@ -1111,7 +1132,6 @@ export function publicAnalysis(row: AnyRecord | null) {
 
 export const ANALYTICS_TABLE_NAME = ANALYSIS_TABLE;
 export const RECORDINGS_BUCKET = DEFAULT_BUCKET;
-export const analysisConfigForDocs = { transcriptionModel: "OpenAI gpt-4o-transcribe-diarize default", analysisModel: "gpt-4o-mini" };
 
 export async function getUploadedAnsweredRecordingIds(limit = 20) {
   const response = await supabaseRequest(`/rest/v1/call_recordings?select=id&upload_status=eq.uploaded&answered_at=not.is.null&order=created_at.desc&limit=${Math.min(limit, 100)}`, { headers: { Accept: "application/json" } });

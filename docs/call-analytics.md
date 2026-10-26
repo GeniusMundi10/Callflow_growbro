@@ -21,8 +21,8 @@ The browser never receives the OpenAI or Supabase service-role key.
 - **3 tries**: after a failure the next try is due in 2 min, then 10 min; the third failure parks the call ("Needs attention"). Only the Retry button (`/api/analytics/retry`) starts a parked call again, for 3 more tries. Key and billing errors (`invalid_api_key`, 401/403, out of credit) do not use a try; they wait 30 min.
 - **The transcript is saved the moment transcription succeeds.** Retries and Reanalyze reuse it; the audio is only sent again when an admin presses Re-transcribe (`retranscribe: true`) or there is no transcript. Reanalyze and Re-transcribe also bypass the skip filters.
 - **Process failed (admin button)**: `POST /api/analytics/retry-failed` re-queues every call of today (India time) whose analysis failed, parked or not, with a fresh round of 3 tries. The Call logs header shows "Process N failed today" for admins.
-- **ElevenLabs Scribe**: `CALLINGFLOW_TRANSCRIPTION_PROVIDER=elevenlabs` plus `ELEVENLABS_API_KEY` (optional `ELEVENLABS_STT_MODEL`, default `scribe_v2`). One request per call with speaker labels ("Speaker 1: ..."); calls over 15 minutes use the chunked OpenAI path. Set the provider back to `openai` to roll back.
-- **One OpenAI text model**: `gpt-6-luna` for sales analysis, Hinglish conversion and minutes of meeting; override with `OPENAI_ANALYSIS_MODEL`. `OPENAI_REASONING_EFFORT` (optional) is sent as `reasoning_effort`. These models take no custom temperature, so none is sent.
+- **ElevenLabs Scribe**: `CALLINGFLOW_TRANSCRIPTION_PROVIDER=elevenlabs` plus `ELEVENLABS_API_KEY` (optional `ELEVENLABS_STT_MODEL`, default `scribe_v2`). One request per call with speaker labels ("Speaker 1: ..."), `temperature` 0, fillers kept (word for word) and a **guard rail of keyterms** (about 45 ELT/regulatory terms such as CDSCO, BIS, MD-14, FSSAI plus the agent's name; `ELEVENLABS_KEYTERMS` adds more, `off` sends none; costs a 20% surcharge on transcription); calls over 15 minutes use the chunked OpenAI path. Set the provider back to `openai` to roll back.
+- **One OpenAI text model**: `gpt-6-luna` for sales analysis, Hinglish conversion and minutes of meeting; it is fixed in code (`_lib/openaiModel.ts`), so no environment variable can switch it to another model. `OPENAI_REASONING_EFFORT` (optional) is sent as `reasoning_effort`. These models take no custom temperature, so none is sent.
 
 ## Server-side secrets
 
@@ -40,8 +40,7 @@ Optional:
 - `OPENAI_TRANSCRIPTION_MODEL` — defaults to `gpt-4o-transcribe-diarize`; `gpt-4o-transcribe` (plain text) and `whisper-1` remains available as an explicit fallback.
 - `WISPR_FLOW_API_KEY` — optional enterprise Wispr Flow token when using the Wispr provider.
 - `WISPR_FLOW_API_URL` — defaults to `https://platform-api.wisprflow.ai/api/v1/dash/api`.
-- `OPENAI_ANALYSIS_MODEL` — defaults to `gpt-6-luna`.
-- `ELEVENLABS_API_KEY`, `ELEVENLABS_STT_MODEL`, `OPENAI_REASONING_EFFORT`, `ANALYSIS_FILTER`, `ANALYSIS_MIN_SECONDS`, `ANALYSIS_MIN_SPEECH_SHARE` — see "Cost and retry rules".
+- `ELEVENLABS_API_KEY`, `ELEVENLABS_STT_MODEL`, `ELEVENLABS_KEYTERMS`, `OPENAI_REASONING_EFFORT`, `ANALYSIS_FILTER`, `ANALYSIS_MIN_SECONDS`, `ANALYSIS_MIN_SPEECH_SHARE` — see "Cost and retry rules".
 
 ## Endpoints
 

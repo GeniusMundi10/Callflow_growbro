@@ -1,6 +1,8 @@
-import { describe, expect, it } from "vitest";
-import { buildDiarizedLines, classifyFailure, computeEfficacy, computeLeadScore, nextRetryAt, reanalysisPatch, relabelSpeakers, scoringFieldsFor } from "./callAnalytics.js";
-import { modelParams } from "./openaiModel.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildDiarizedLines, classifyFailure, computeEfficacy, computeLeadScore, nextRetryAt, reanalysisPatch, relabelSpeakers, romanizeSpeakerLines, scoringFieldsFor } from "./callAnalytics.js";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { analysisModel, modelParams } from "./openaiModel.js";
 
 describe("failure classification (real errors from production)", () => {
   it("treats unusable audio as permanent", () => {
@@ -75,11 +77,56 @@ describe("relabelSpeakers", () => {
   });
 });
 
-describe("OpenAI model params", () => {
-  it("omits temperature for gpt-5/gpt-6 and keeps it for older models", () => {
-    expect(modelParams("gpt-6-luna")).not.toHaveProperty("temperature");
-    expect(modelParams("gpt-5-mini")).not.toHaveProperty("temperature");
-    expect(modelParams("gpt-4o-mini")).toEqual({ temperature: 0 });
+describe("romanizeSpeakerLines", () => {
+  it("converts only the spoken text, one line in and one line out, and leaves labels and English lines alone", async () => {
+    const seen: string[][] = [];
+    const out = await romanizeSpeakerLines("Speaker 1: Hello sir\nSpeaker 2: क्या आप CDSCO के बारे में जानते हैं\nSpeaker 1: Yes, 5 products", undefined, async (bodies) => { seen.push(bodies); return bodies.map((body) => body.replace("क्या आप", "kya aap").replace("के बारे में जानते हैं", "ke baare mein jaante hain")); });
+    expect(seen[0]).toEqual(["Hello sir", "क्या आप CDSCO के बारे में जानते हैं", "Yes, 5 products"]);
+    expect(out).toBe("Speaker 1: Hello sir\nSpeaker 2: kya aap CDSCO ke baare mein jaante hain\nSpeaker 1: Yes, 5 products");
+  });
+  it("handles plain transcripts without labels", async () => {
+    expect(await romanizeSpeakerLines("hello\nworld", undefined, async (bodies) => bodies)).toBe("hello\nworld");
+  });
+});
+
+describe("Hinglish conversion against a stubbed model", () => {
+  const reply = (content: string) => vi.fn(async () => new Response(JSON.stringify({ choices: [{ message: { content } }] }), { status: 200 }));
+  beforeEach(() => { process.env.CALLINGFLOW_SUPABASE_URL = "https://example.test"; process.env.CALLINGFLOW_SUPABASE_SERVICE_ROLE_KEY = "fixture"; process.env.OPENAI_API_KEY = "test-key"; });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("treats the Devanagari full stop as punctuation, not a failure", async () => {
+    vi.stubGlobal("fetch", reply("Namaste sir, main ELT se baat kar raha hoon।"));
+    expect(await romanizeSpeakerLines("Speaker 1: नमस्ते सर, मैं ELT से बात कर रहा हूँ।")).toBe("Speaker 1: Namaste sir, main ELT se baat kar raha hoon.");
+  });
+  it("keeps the original line instead of failing the call when the model still returns Hindi letters", async () => {
+    vi.stubGlobal("fetch", reply("नमस्ते सर"));
+    expect(await romanizeSpeakerLines("Speaker 2: नमस्ते सर")).toBe("Speaker 2: नमस्ते सर");
+  });
+  it("does not call the model for English-only transcripts", async () => {
+    const fetchMock = reply("unused");
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await romanizeSpeakerLines("Speaker 1: Hello sir\nSpeaker 2: Good morning.")).toBe("Speaker 1: Hello sir\nSpeaker 2: Good morning.");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("one OpenAI text model: gpt-6-luna only", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("is fixed in code: a stale environment variable cannot bring another model back", () => {
+    vi.stubEnv("OPENAI_ANALYSIS_MODEL", "gpt-4o-mini");
+    expect(analysisModel()).toBe("gpt-6-luna");
+  });
+  it("sends no temperature, and a reasoning effort only when one is set", () => {
+    expect(modelParams()).toEqual({});
+    vi.stubEnv("OPENAI_REASONING_EFFORT", "low");
+    expect(modelParams()).toEqual({ reasoning_effort: "low" });
+  });
+  it("no server code names any other text model", () => {
+    const files = readdirSync("api", { recursive: true, encoding: "utf8" }).filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts"));
+    expect(files.length).toBeGreaterThan(10);
+    const offenders = files.filter((file) => /gpt-4o-mini|gpt-4\.1|gpt-4-turbo|gpt-3\.5|gpt-5|o4-mini/i.test(readFileSync(join("api", file), "utf8")));
+    expect(offenders).toEqual([]);
   });
 });
 
@@ -123,9 +170,13 @@ describe("CallingFlow call efficacy", () => {
 });
 
 describe("diarized transcript lines", () => {
-  it("labels speakers, adds chunk offset and formats m:ss", () => {
+  it("numbers speakers in order of first appearance, adds the chunk offset and formats m:ss", () => {
     const segs = [{ speaker: "A", start: 1, text: "Hello" }, { speaker: "B", start: 62.4, text: "Haan ji" }, { speaker: "C", start: 70, text: "Hi" }];
-    expect(buildDiarizedLines(segs, 300, true)).toEqual(["[5:01] Agent: Hello", "[6:02] Customer: Haan ji", "[6:10] Speaker 3: Hi"]);
-    expect(buildDiarizedLines(segs.slice(0, 2), 0, false)).toEqual(["[0:01] Speaker 1: Hello", "[1:02] Speaker 2: Haan ji"]);
+    expect(buildDiarizedLines(segs, 300)).toEqual(["[5:01] Speaker 1: Hello", "[6:02] Speaker 2: Haan ji", "[6:10] Speaker 3: Hi"]);
+    expect(buildDiarizedLines(segs.slice(0, 2), 0)).toEqual(["[0:01] Speaker 1: Hello", "[1:02] Speaker 2: Haan ji"]);
+  });
+  it("never decides who the agent is from who spoke first (the callee speaks first on outbound calls)", () => {
+    const lines = buildDiarizedLines([{ speaker: "x", start: 0, text: "Hello?" }, { speaker: "y", start: 1, text: "Good morning sir, this is ELT Corporate." }], 0);
+    expect(lines.join("\n")).not.toMatch(/Agent|Customer/);
   });
 });

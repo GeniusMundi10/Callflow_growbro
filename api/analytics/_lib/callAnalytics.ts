@@ -484,9 +484,9 @@ function createWisprChunks(bytes: Uint8Array) {
   return chunks;
 }
 
-/** Hindi (Devanagari) or Urdu (Arabic) script: the text still has to become Latin-script Hinglish. */
+/** Hindi (Devanagari) or Urdu (Arabic) letters: the text still has to become Latin-script Hinglish. The Devanagari full stops (U+0964/0965) are punctuation, not letters. */
 function hasIndicScript(value: string) {
-  return /[\u0900-\u097F\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/.test(value);
+  return /[\u0900-\u0963\u0966-\u097F\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/.test(value);
 }
 
 /**
@@ -510,7 +510,7 @@ async function romanizeTranscript(text: string, deadline = Date.now() + RUN_BUDG
     headers: { Authorization: `Bearer ${openAiKey}`, "Content-Type": "application/json" },
     body: JSON.stringify({
       model: analysisModel(),
-      ...modelParams(analysisModel()),
+      ...modelParams(),
       messages: [
         { role: "system", content: "Convert the supplied Indian call transcript to faithful Latin-script Romanized Hinglish, the way people type Hindi in English letters (for example \"kya aap bata sakte hain\"). Change only the script: keep every word, in the same order, with nothing added, dropped, corrected, translated or summarized. Keep words already in Latin script (English words, names, product codes) and all digits exactly as written. Output exactly one line per input line. Never output Devanagari, Urdu or any other non-Latin script. Return only the converted text." },
         { role: "user", content: text },
@@ -519,8 +519,9 @@ async function romanizeTranscript(text: string, deadline = Date.now() + RUN_BUDG
   });
   if (!response.ok) throw new Error(`Romanized transcript normalization failed (${response.status})`);
   const result = await response.json() as AnyRecord;
-  const normalized = result.choices?.[0]?.message?.content;
-  if (typeof normalized !== "string" || !normalized.trim() || hasIndicScript(normalized)) throw new Error("Transcript normalization did not produce Latin-script text");
+  const content = result.choices?.[0]?.message?.content;
+  const normalized = typeof content === "string" ? content.replace(/[।॥]/g, ".") : ""; // the model sometimes keeps the Devanagari full stop
+  if (!normalized.trim() || hasIndicScript(normalized)) throw new Error("Transcript normalization did not produce Latin-script text");
   return normalized.trim();
 }
 
@@ -580,14 +581,19 @@ export function buildDiarizedLines(segments: DiarizedSegment[], offsetSeconds: n
   return lines;
 }
 
-/** Romanizes only the Devanagari segment texts in one call; falls back to one call per segment if the model changes the line count. */
+/**
+ * Romanizes only the Hindi/Urdu segment texts, in one call; falls back to one call per segment if the model changes the
+ * line count or one line fails the Latin-script check. A line that still cannot be converted keeps its original text:
+ * a Hindi line is better than a failed call (which would lose the whole transcript).
+ */
 async function romanizeSegments(texts: string[], deadline = Date.now() + RUN_BUDGET_MS) {
   const idx = texts.map((text, i) => (hasIndicScript(text) ? i : -1)).filter((i) => i >= 0);
   if (!idx.length) return texts;
   const out = [...texts];
-  const batch = (await romanizeTranscript(idx.map((i) => texts[i].replace(/\s*\n\s*/g, " ")).join("\n"), deadline)).split("\n").filter((line) => line.trim());
-  if (batch.length === idx.length) idx.forEach((i, k) => { out[i] = batch[k]; });
-  else for (const i of idx) out[i] = await romanizeTranscript(texts[i], deadline);
+  let batch: string[] | null = null;
+  try { batch = (await romanizeTranscript(idx.map((i) => texts[i].replace(/\s*\n\s*/g, " ")).join("\n"), deadline)).split("\n").filter((line) => line.trim()); } catch { batch = null; }
+  if (batch && batch.length === idx.length) idx.forEach((i, k) => { out[i] = batch[k]; });
+  else for (const i of idx) { try { out[i] = await romanizeTranscript(texts[i], deadline); } catch { /* keep the original line */ } }
   return out;
 }
 
@@ -791,7 +797,7 @@ async function analyzeTranscript(recording: AnyRecord, transcript: string, deadl
     headers: { Authorization: `Bearer ${openAiKey}`, "Content-Type": "application/json" },
     body: JSON.stringify({
       model,
-      ...modelParams(model), // gpt-5.x / gpt-6 reject a custom temperature
+      ...modelParams(), // gpt-6-luna takes no custom temperature
       response_format: ANALYSIS_SCHEMA,
       messages: [
         { role: "system", content: `You analyze Indian sales calls. Return only the requested JSON. Never invent facts; use null, unknown, or not_applicable when evidence is absent. Write summary, reasoning, coaching, and evidence in English or Romanized Hinglish using Latin script only. leadScore must be 0 for silence, IVR-only, hold music, automated messages, or unusable conversations. Extract customer name, company, requirement, budget, timeline, objections, buying signals, next action and revenue potential from the transcript. For buyingUrgency use within_15_days, within_1_month, after_1_month, or unknown. For potentialRevenueBand use above_2_5_lakhs, 50k_to_2_5_lakhs, less_than_50k, or unknown. Evaluate every metric exactly once using these IDs: ${EFFICACY_METRICS.map((metric) => `${metric.id} (${metric.type})`).join(", ")}. Trigger metrics: if the client situation never arose, use not_applicable; if it arose and the rep handled it, use hit; if it arose and the rep did not handle it, use missed. Behavioral metrics are always applicable: use negative only for clear negative evidence, otherwise hit. Never mark a trigger metric negative. Evidence must be a short faithful quote or paraphrase grounded in the transcript; do not invent quotes. For ambiguous triggers prefer not_applicable with lower confidence. Recommended actionables may include only quotation, send_information, demand_information, meeting, callback. FIELD DEFINITIONS: revenueCategory = high_potential when the customer states a concrete requirement and a near-term purchase intent; needs_followup when interested but a document, quotation, decision or timeline is still missing; low_potential when there is a real conversation but no real requirement, only a price enquiry, or clear disinterest; no_conversation ONLY when there is no real two-way business conversation (silence, IVR, voicemail, wrong number, call dropped within seconds, or mostly unintelligible text). A short but genuine conversation about a requirement is NOT no_conversation. sentiment = the customer's overall attitude. estimatedRevenue = the ELT professional fee in INR (excluding GST and government fee) for the services the customer needs, summed from the price list below; 0 when the service or fee is unknown. callQualityScore = 0-100 for how well the agent handled the call, null for no_conversation. SPEAKERS: the transcript may label speakers as Speaker 1 / Speaker 2. The ELT agent is the speaker who introduces ELT Corporate, explains its services and asks the discovery questions; the other is the customer. Never decide it from who speaks first: on an outbound call the person who picks up usually says "Hello" first, and both sides often say it at the same time. Judge the agent's behaviour only from the agent's own lines. Set agentSpeaker to the label of the ELT agent (for example "Speaker 2"), or "unknown" when the transcript has no speaker labels or you cannot tell. If the text is mostly unintelligible, repeated or fragmentary, return no_conversation, null text fields, null callQualityScore and not_applicable for trigger metrics.${extra}` },
@@ -1126,7 +1132,6 @@ export function publicAnalysis(row: AnyRecord | null) {
 
 export const ANALYTICS_TABLE_NAME = ANALYSIS_TABLE;
 export const RECORDINGS_BUCKET = DEFAULT_BUCKET;
-export const analysisConfigForDocs = { transcriptionModel: "OpenAI gpt-4o-transcribe-diarize default", analysisModel: "gpt-4o-mini" };
 
 export async function getUploadedAnsweredRecordingIds(limit = 20) {
   const response = await supabaseRequest(`/rest/v1/call_recordings?select=id&upload_status=eq.uploaded&answered_at=not.is.null&order=created_at.desc&limit=${Math.min(limit, 100)}`, { headers: { Accept: "application/json" } });

@@ -75,7 +75,7 @@ export async function analyzeMinutes(recording: AnyRecord, transcript: string, o
     headers: { Authorization: `Bearer ${openAiKey}`, "Content-Type": "application/json" },
     body: JSON.stringify({
       model: analysisModel(),
-      ...modelParams(analysisModel()),
+      ...modelParams(),
       response_format: MINUTES_SCHEMA,
       messages: [
         { role: "system", content: MINUTES_PROMPT },

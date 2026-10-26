@@ -1,6 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildDiarizedLines, classifyFailure, computeEfficacy, computeLeadScore, nextRetryAt, reanalysisPatch, relabelSpeakers, romanizeSpeakerLines, scoringFieldsFor } from "./callAnalytics.js";
-import { modelParams } from "./openaiModel.js";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { analysisModel, modelParams } from "./openaiModel.js";
 
 describe("failure classification (real errors from production)", () => {
   it("treats unusable audio as permanent", () => {
@@ -87,11 +89,44 @@ describe("romanizeSpeakerLines", () => {
   });
 });
 
-describe("OpenAI model params", () => {
-  it("omits temperature for gpt-5/gpt-6 and keeps it for older models", () => {
-    expect(modelParams("gpt-6-luna")).not.toHaveProperty("temperature");
-    expect(modelParams("gpt-5-mini")).not.toHaveProperty("temperature");
-    expect(modelParams("gpt-4o-mini")).toEqual({ temperature: 0 });
+describe("Hinglish conversion against a stubbed model", () => {
+  const reply = (content: string) => vi.fn(async () => new Response(JSON.stringify({ choices: [{ message: { content } }] }), { status: 200 }));
+  beforeEach(() => { process.env.CALLINGFLOW_SUPABASE_URL = "https://example.test"; process.env.CALLINGFLOW_SUPABASE_SERVICE_ROLE_KEY = "fixture"; process.env.OPENAI_API_KEY = "test-key"; });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("treats the Devanagari full stop as punctuation, not a failure", async () => {
+    vi.stubGlobal("fetch", reply("Namaste sir, main ELT se baat kar raha hoon।"));
+    expect(await romanizeSpeakerLines("Speaker 1: नमस्ते सर, मैं ELT से बात कर रहा हूँ।")).toBe("Speaker 1: Namaste sir, main ELT se baat kar raha hoon.");
+  });
+  it("keeps the original line instead of failing the call when the model still returns Hindi letters", async () => {
+    vi.stubGlobal("fetch", reply("नमस्ते सर"));
+    expect(await romanizeSpeakerLines("Speaker 2: नमस्ते सर")).toBe("Speaker 2: नमस्ते सर");
+  });
+  it("does not call the model for English-only transcripts", async () => {
+    const fetchMock = reply("unused");
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await romanizeSpeakerLines("Speaker 1: Hello sir\nSpeaker 2: Good morning.")).toBe("Speaker 1: Hello sir\nSpeaker 2: Good morning.");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("one OpenAI text model: gpt-6-luna only", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("is fixed in code: a stale environment variable cannot bring another model back", () => {
+    vi.stubEnv("OPENAI_ANALYSIS_MODEL", "gpt-4o-mini");
+    expect(analysisModel()).toBe("gpt-6-luna");
+  });
+  it("sends no temperature, and a reasoning effort only when one is set", () => {
+    expect(modelParams()).toEqual({});
+    vi.stubEnv("OPENAI_REASONING_EFFORT", "low");
+    expect(modelParams()).toEqual({ reasoning_effort: "low" });
+  });
+  it("no server code names any other text model", () => {
+    const files = readdirSync("api", { recursive: true, encoding: "utf8" }).filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts"));
+    expect(files.length).toBeGreaterThan(10);
+    const offenders = files.filter((file) => /gpt-4o-mini|gpt-4\.1|gpt-4-turbo|gpt-3\.5|gpt-5|o4-mini/i.test(readFileSync(join("api", file), "utf8")));
+    expect(offenders).toEqual([]);
   });
 });
 

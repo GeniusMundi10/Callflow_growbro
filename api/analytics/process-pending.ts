@@ -1,4 +1,4 @@
-import { getPendingRecordingIds, processRecording } from "./_lib/callAnalytics.js";
+import { getPendingRecordingIds, processRecording, wakeWorkers } from "./_lib/callAnalytics.js";
 
 function authorized(req: any) {
   const expected = process.env.CRON_SECRET || process.env.CALLINGFLOW_INTEGRATION_SECRET || process.env.ANALYTICS_WEBHOOK_SECRET;
@@ -11,6 +11,8 @@ export default async function handler(req: any, res: any) {
   if (req.method !== "POST" && req.method !== "GET") return res.status(405).json({ error: "Method not allowed" });
   if (!authorized(req)) return res.status(401).json({ error: "Unauthorized" });
   try {
+    // Slow sweep (retries on backoff, stale locks, uploads that never reached the queue). Also re-wakes queue workers if a wake-up was lost.
+    await wakeWorkers();
     const jobs = await getPendingRecordingIds(Number(req.query?.limit || 3));
     const settled = await Promise.allSettled(jobs.map((job) => processRecording(job.recording_id)));
     const results = settled.map((result, index) => ({

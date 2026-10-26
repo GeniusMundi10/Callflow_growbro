@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { enqueueRecording } from "../analytics/_lib/callAnalytics.js";
-import { authenticatedAgent, createSignedUploadUrl, mobileRecordKey, MIN_CALL_SECONDS, mayStoreCall, workNumberTails, mobileStoragePath, parseJsonBody, recordingContentType, safeFilename, setCors, supabaseJson } from "./_lib.js";
+import { authenticatedAgent, callerNameFor, createSignedUploadUrl, mobileRecordKey, MIN_CALL_SECONDS, mayStoreCall, workNumberTails, mobileStoragePath, parseJsonBody, recordingContentType, safeFilename, setCors, supabaseJson } from "./_lib.js";
 
 function isoFromMillis(value: unknown) {
   const millis = Number(value);
@@ -91,6 +91,7 @@ export default async function handler(req: any, res: any) {
     const callerNumber = direction === "inbound" ? normalizeNumber(body.remote_number) : normalizeNumber(agent.mobile);
     const calledNumber = direction === "inbound" ? normalizeNumber(agent.mobile) : normalizeNumber(body.remote_number);
     const recordKey = mobileRecordKey(agent.id, externalId);
+    const callerName = callerNameFor(body.remote_name, body.remote_number, body.recording?.filename, body.recording?.original_name);
     const endedAt = new Date(new Date(startedAt).getTime() + durationSeconds * 1000).toISOString();
     const answered = answeredFor({ call_type: body.call_type, duration_seconds: durationSeconds });
     const disposition = answered ? "ANSWERED" : "NO ANSWER";
@@ -112,7 +113,7 @@ export default async function handler(req: any, res: any) {
       duration_seconds: durationSeconds,
       billable_seconds: answered ? durationSeconds : 0,
       disposition,
-      caller_name: typeof body.remote_name === "string" && body.remote_name.trim() ? body.remote_name.trim().slice(0, 160) : null,
+      caller_name: callerName,
       caller_number: callerNumber,
       called_number: calledNumber,
       context: "mobile-import",
@@ -153,6 +154,7 @@ export default async function handler(req: any, res: any) {
       linked_id: recordKey,
       unique_id: recordKey,
       filename,
+      caller_name: callerName,
       caller_number: callerNumber,
       called_did: calledNumber,
       source_name: "Mobile handset",

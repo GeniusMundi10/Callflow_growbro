@@ -1,6 +1,7 @@
 import type { SyntheticEvent } from "react";
 import { normalizeWebsiteNumber, replacePrimaryAgent } from "./routing";
 import { queryOptions } from "@tanstack/react-query";
+import { currentAccessToken } from "./auth";
 import { invalidateAllCached, invalidateTable, queryClient, staticQuery, type CallChangeKeys } from "./liveData";
 
 export interface LiveRecording {
@@ -140,6 +141,8 @@ export interface TelephonyCallAnalysis {
   recommended_actionables: string[] | null;
   analyzed_by: string | null;
   analyzed_at: string | null;
+  consecutive_failures?: number | null;
+  next_attempt_at?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -895,7 +898,7 @@ export interface CallMinutes {
 }
 
 export async function fetchCallMinutes(recordingId: string): Promise<CallMinutes | null> {
-  const rows = await supabaseFetch<CallMinutes[]>(`/rest/v1/telephony_call_minutes?recording_id=eq.${encodeURIComponent(recordingId)}&select=summary,meeting_title,attendees,topics,decisions,action_items,next_follow_up_date,next_steps&limit=1`);
+  const rows = await supabaseFetch<CallMinutes[]>(`/rest/v1/telephony_call_minutes?recording_id=eq.${encodeURIComponent(recordingId)}&select=summary,meeting_title,attendees,topics,decisions,action_items,next_follow_up_date,next_steps&limit=1`, { headers: { Authorization: `Bearer ${currentAccessToken() ?? SUPABASE_KEY}` } }); // RLS needs the signed-in user's JWT, not the anon key
   return rows[0] ?? null;
 }
 
@@ -904,7 +907,7 @@ export async function fetchCallAnalyses(recordingIds: string[]) {
   const chunks: Promise<TelephonyCallAnalysis[]>[] = [];
   for (let index = 0; index < recordingIds.length; index += 80) {
     const encoded = recordingIds.slice(index, index + 80).map((id) => encodeURIComponent(id)).join(",");
-    chunks.push(supabaseFetch<TelephonyCallAnalysis[]>(`/rest/v1/telephony_call_analyses?recording_id=in.(${encoded})&select=id,recording_id,call_identity_id,transcript_language,transcript_status,analysis_status,analysis_error,customer_name,company_name,phone_number,product_requirement,budget_range,timeline_for_purchase,decision_maker_status,key_objections,next_follow_up_date,next_action_required,summary,sentiment,lead_score,estimated_revenue,revenue_category,buying_signals,pain_points,competitor_mentions,compliance_or_risk_flags,call_quality_score,analyzed_by,analyzed_at,processing_attempts,next_attempt_at,created_at,updated_at,buying_urgency,potential_revenue_band,lead_temperature,lead_score_reason,efficacy_composite_score,mandatory_subscore,optional_subscore,penalty_applied,passed_gate,mandatory_all_hit,optional_hit_rate,negative_flag_count,gate_reasoning,efficacy_status,coaching_summary,improvement_areas,recommended_actionables&limit=80`));
+    chunks.push(supabaseFetch<TelephonyCallAnalysis[]>(`/rest/v1/telephony_call_analyses?recording_id=in.(${encoded})&select=id,recording_id,call_identity_id,transcript_language,transcript_status,analysis_status,analysis_error,customer_name,company_name,phone_number,product_requirement,budget_range,timeline_for_purchase,decision_maker_status,key_objections,next_follow_up_date,next_action_required,summary,sentiment,lead_score,estimated_revenue,revenue_category,buying_signals,pain_points,competitor_mentions,compliance_or_risk_flags,call_quality_score,analyzed_by,analyzed_at,processing_attempts,consecutive_failures,next_attempt_at,created_at,updated_at,buying_urgency,potential_revenue_band,lead_temperature,lead_score_reason,efficacy_composite_score,mandatory_subscore,optional_subscore,penalty_applied,passed_gate,mandatory_all_hit,optional_hit_rate,negative_flag_count,gate_reasoning,efficacy_status,coaching_summary,improvement_areas,recommended_actionables&limit=80`));
   }
   return (await Promise.all(chunks)).flat();
 }

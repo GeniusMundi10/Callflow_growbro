@@ -484,12 +484,24 @@ function createWisprChunks(bytes: Uint8Array) {
   return chunks;
 }
 
-function containsDevanagari(value: string) {
-  return /[\u0900-\u097F]/.test(value);
+/** Hindi (Devanagari) or Urdu (Arabic) script: the text still has to become Latin-script Hinglish. */
+function hasIndicScript(value: string) {
+  return /[\u0900-\u097F\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/.test(value);
+}
+
+/**
+ * "Speaker N: text" lines to Latin-script Hinglish, changing as little as possible: only the spoken text of a line that
+ * has Hindi/Urdu script is converted (one line in, one line out); labels, English lines and word order are left as Scribe wrote them.
+ */
+export async function romanizeSpeakerLines(text: string, deadline = Date.now() + RUN_BUDGET_MS, romanize: (bodies: string[]) => Promise<string[]> = (bodies) => romanizeSegments(bodies, deadline)): Promise<string> {
+  const lines = text.split("\n");
+  const parsed = lines.map((line) => /^(Speaker \d+: )(.*)$/.exec(line));
+  const converted = await romanize(lines.map((line, index) => parsed[index]?.[2] ?? line));
+  return lines.map((_, index) => `${parsed[index]?.[1] ?? ""}${converted[index]}`).join("\n");
 }
 
 async function romanizeTranscript(text: string, deadline = Date.now() + RUN_BUDGET_MS) {
-  if (!containsDevanagari(text)) return text;
+  if (!hasIndicScript(text)) return text;
   const { openAiKey } = config();
   if (!openAiKey) throw new Error("OPENAI_API_KEY is required to convert Indic-script transcript to Latin script");
   const response = await fetch("https://api.openai.com/v1/chat/completions", {
@@ -500,7 +512,7 @@ async function romanizeTranscript(text: string, deadline = Date.now() + RUN_BUDG
       model: analysisModel(),
       ...modelParams(analysisModel()),
       messages: [
-        { role: "system", content: "Convert the supplied Indian call transcript to faithful Latin-script Romanized Hinglish. Preserve the meaning, speaker turns, names, numbers, product terms and uncertainty. Do not translate or summarize. Never output Devanagari or any other Indic script. Return only the converted transcript." },
+        { role: "system", content: "Convert the supplied Indian call transcript to faithful Latin-script Romanized Hinglish, the way people type Hindi in English letters (for example \"kya aap bata sakte hain\"). Change only the script: keep every word, in the same order, with nothing added, dropped, corrected, translated or summarized. Keep words already in Latin script (English words, names, product codes) and all digits exactly as written. Output exactly one line per input line. Never output Devanagari, Urdu or any other non-Latin script. Return only the converted text." },
         { role: "user", content: text },
       ],
     }),
@@ -508,7 +520,7 @@ async function romanizeTranscript(text: string, deadline = Date.now() + RUN_BUDG
   if (!response.ok) throw new Error(`Romanized transcript normalization failed (${response.status})`);
   const result = await response.json() as AnyRecord;
   const normalized = result.choices?.[0]?.message?.content;
-  if (typeof normalized !== "string" || !normalized.trim() || containsDevanagari(normalized)) throw new Error("Transcript normalization did not produce Latin-script text");
+  if (typeof normalized !== "string" || !normalized.trim() || hasIndicScript(normalized)) throw new Error("Transcript normalization did not produce Latin-script text");
   return normalized.trim();
 }
 
@@ -569,13 +581,13 @@ export function buildDiarizedLines(segments: DiarizedSegment[], offsetSeconds: n
 }
 
 /** Romanizes only the Devanagari segment texts in one call; falls back to one call per segment if the model changes the line count. */
-async function romanizeSegments(texts: string[]) {
-  const idx = texts.map((text, i) => (containsDevanagari(text) ? i : -1)).filter((i) => i >= 0);
+async function romanizeSegments(texts: string[], deadline = Date.now() + RUN_BUDGET_MS) {
+  const idx = texts.map((text, i) => (hasIndicScript(text) ? i : -1)).filter((i) => i >= 0);
   if (!idx.length) return texts;
   const out = [...texts];
-  const batch = (await romanizeTranscript(idx.map((i) => texts[i].replace(/\s*\n\s*/g, " ")).join("\n"))).split("\n").filter((line) => line.trim());
+  const batch = (await romanizeTranscript(idx.map((i) => texts[i].replace(/\s*\n\s*/g, " ")).join("\n"), deadline)).split("\n").filter((line) => line.trim());
   if (batch.length === idx.length) idx.forEach((i, k) => { out[i] = batch[k]; });
-  else for (const i of idx) out[i] = await romanizeTranscript(texts[i]);
+  else for (const i of idx) out[i] = await romanizeTranscript(texts[i], deadline);
   return out;
 }
 
@@ -603,7 +615,7 @@ async function transcribe(recording: AnyRecord, checkpoint: AnyRecord | null | u
   const provider = process.env.CALLINGFLOW_TRANSCRIPTION_PROVIDER || (wisprFlowKey ? "wispr" : "openai");
   if (provider === "elevenlabs" && (Number(recording.duration_seconds) || 0) <= ELEVENLABS_MAX_SECONDS) {
     const scribe = await elevenLabsTranscribe(file, requestSignal(deadline), buildKeyterms(recording.agent_name));
-    return { text: await romanizeTranscript(scribe.text, deadline), language: scribe.language, duration: null };
+    return { text: await romanizeSpeakerLines(scribe.text, deadline), language: scribe.language, duration: null };
   }
   if (provider === "openai" || provider === "elevenlabs") { // elevenlabs: calls over ELEVENLABS_MAX_SECONDS use the chunked OpenAI path
     if (!openAiKey) throw new Error("OPENAI_API_KEY is not configured for OpenAI transcription");
@@ -641,7 +653,7 @@ async function transcribe(recording: AnyRecord, checkpoint: AnyRecord | null | u
         const raw = segments.map((segment) => String(segment.text ?? "").trim());
         if (!raw.some(Boolean)) throw new Error("OpenAI transcription returned an empty transcript");
         if (/transcribe faithfully|do not invent words|do not use devanagari|preserve names, phone numbers/i.test(raw.join(" "))) throw new Error("Transcription returned instruction-like hallucinated text");
-        if (raw.some(containsDevanagari)) language = "hi";
+        if (raw.some(hasIndicScript)) language = "hi";
         const offset = chunks.slice(0, index).reduce((sum, c) => sum + wavSeconds(c), 0);
         return buildDiarizedLines(segments, wavBytes ? offset : 0, await romanizeSegments(raw)).join("\n");
       }

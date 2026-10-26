@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildDiarizedLines, classifyFailure, computeEfficacy, computeLeadScore, nextRetryAt, reanalysisPatch, relabelSpeakers, scoringFieldsFor } from "./callAnalytics.js";
+import { buildDiarizedLines, classifyFailure, computeEfficacy, computeLeadScore, nextRetryAt, reanalysisPatch, relabelSpeakers, romanizeSpeakerLines, scoringFieldsFor } from "./callAnalytics.js";
 import { modelParams } from "./openaiModel.js";
 
 describe("failure classification (real errors from production)", () => {
@@ -72,6 +72,18 @@ describe("relabelSpeakers", () => {
   it("leaves the transcript alone when the agent is unknown or there are no labels", () => {
     expect(relabelSpeakers(text, "unknown", "Priya")).toBe(text);
     expect(relabelSpeakers("plain text without labels", "Speaker 1", "Priya")).toBe("plain text without labels");
+  });
+});
+
+describe("romanizeSpeakerLines", () => {
+  it("converts only the spoken text, one line in and one line out, and leaves labels and English lines alone", async () => {
+    const seen: string[][] = [];
+    const out = await romanizeSpeakerLines("Speaker 1: Hello sir\nSpeaker 2: क्या आप CDSCO के बारे में जानते हैं\nSpeaker 1: Yes, 5 products", undefined, async (bodies) => { seen.push(bodies); return bodies.map((body) => body.replace("क्या आप", "kya aap").replace("के बारे में जानते हैं", "ke baare mein jaante hain")); });
+    expect(seen[0]).toEqual(["Hello sir", "क्या आप CDSCO के बारे में जानते हैं", "Yes, 5 products"]);
+    expect(out).toBe("Speaker 1: Hello sir\nSpeaker 2: kya aap CDSCO ke baare mein jaante hain\nSpeaker 1: Yes, 5 products");
+  });
+  it("handles plain transcripts without labels", async () => {
+    expect(await romanizeSpeakerLines("hello\nworld", undefined, async (bodies) => bodies)).toBe("hello\nworld");
   });
 });
 

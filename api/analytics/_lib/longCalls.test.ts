@@ -5,7 +5,7 @@ import { join } from "node:path";
 import ffmpegStatic from "ffmpeg-static";
 import { describe, expect, it } from "vitest";
 import { toWav16k } from "./audioConvert.js";
-import { type CallAnalysis, createOpenAiWavChunks, customerNumber, isQuotaError, runChunkWaves, sanitizeAnalysis } from "./callAnalytics.js";
+import { type CallAnalysis, createWavChunks, customerNumber, isQuotaError, runChunkWaves, sanitizeAnalysis } from "./callAnalytics.js";
 
 describe("long-call transcription waves", () => {
   it("runs the missing chunks in parallel waves and keeps finished ones when a sibling fails", async () => {
@@ -69,7 +69,7 @@ describe("m4a decoding with ffmpeg", () => {
       execFileSync(ffmpegStatic as unknown as string, ["-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=3", "-c:a", "aac", m4a]);
       const wav = await toWav16k(new Uint8Array(readFileSync(m4a)), "tone.m4a");
       expect(String.fromCharCode(...wav.slice(0, 4))).toBe("RIFF");
-      const chunks = createOpenAiWavChunks(wav);
+      const chunks = createWavChunks(wav);
       const samples = chunks.reduce((sum, chunk) => sum + (chunk.length - 44) / 2, 0);
       expect(samples).toBeGreaterThan(16000 * 2.9);
       expect(samples).toBeLessThan(16000 * 3.2);

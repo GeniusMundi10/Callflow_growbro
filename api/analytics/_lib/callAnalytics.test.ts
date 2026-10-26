@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { buildDiarizedLines, classifyFailure, computeEfficacy, computeLeadScore, nextRetryAt, reanalysisPatch, relabelSpeakers, romanizeSpeakerLines, scoringFieldsFor } from "./callAnalytics.js";
+import { classifyFailure, computeEfficacy, computeLeadScore, nextRetryAt, reanalysisPatch, relabelSpeakers, romanizeSpeakerLines, scoringFieldsFor } from "./callAnalytics.js";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { analysisModel, modelParams } from "./openaiModel.js";
@@ -128,6 +128,11 @@ describe("one OpenAI text model: gpt-6-luna only", () => {
     const offenders = files.filter((file) => /gpt-4o-mini|gpt-4\.1|gpt-4-turbo|gpt-3\.5|gpt-5|o4-mini/i.test(readFileSync(join("api", file), "utf8")));
     expect(offenders).toEqual([]);
   });
+  it("no server code transcribes with OpenAI or Wispr: ElevenLabs Scribe is the only transcriber", () => {
+    const files = readdirSync("api", { recursive: true, encoding: "utf8" }).filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts"));
+    const offenders = files.filter((file) => /audio\/transcriptions|gpt-4o-transcribe|whisper-1|OPENAI_TRANSCRIPTION_MODEL|wispr|CALLINGFLOW_TRANSCRIPTION_PROVIDER/i.test(readFileSync(join("api", file), "utf8")));
+    expect(offenders).toEqual([]);
+  });
 });
 
 describe("CallingFlow lead scoring", () => {
@@ -166,17 +171,5 @@ describe("CallingFlow call efficacy", () => {
     expect(result.mandatoryAllHit).toBe(false);
     expect(result.negativeFlagCount).toBe(1);
     expect(result.penaltyApplied).toBeGreaterThan(0);
-  });
-});
-
-describe("diarized transcript lines", () => {
-  it("numbers speakers in order of first appearance, adds the chunk offset and formats m:ss", () => {
-    const segs = [{ speaker: "A", start: 1, text: "Hello" }, { speaker: "B", start: 62.4, text: "Haan ji" }, { speaker: "C", start: 70, text: "Hi" }];
-    expect(buildDiarizedLines(segs, 300)).toEqual(["[5:01] Speaker 1: Hello", "[6:02] Speaker 2: Haan ji", "[6:10] Speaker 3: Hi"]);
-    expect(buildDiarizedLines(segs.slice(0, 2), 0)).toEqual(["[0:01] Speaker 1: Hello", "[1:02] Speaker 2: Haan ji"]);
-  });
-  it("never decides who the agent is from who spoke first (the callee speaks first on outbound calls)", () => {
-    const lines = buildDiarizedLines([{ speaker: "x", start: 0, text: "Hello?" }, { speaker: "y", start: 1, text: "Good morning sir, this is ELT Corporate." }], 0);
-    expect(lines.join("\n")).not.toMatch(/Agent|Customer/);
   });
 });

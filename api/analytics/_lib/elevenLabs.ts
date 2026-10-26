@@ -1,7 +1,7 @@
-// ElevenLabs Scribe speech-to-text (CALLINGFLOW_TRANSCRIPTION_PROVIDER=elevenlabs). One request per call, speakers labelled.
+// ElevenLabs Scribe speech-to-text (the only transcriber). One request per call or per 5-minute chunk, speakers labelled.
 type AnyRecord = Record<string, any>;
 
-// Longer calls fall back to the chunked OpenAI path: a single Scribe request must finish inside the function's time budget.
+// Longer calls are split into 5-minute chunks: a single Scribe request must finish inside the function's time budget.
 export const ELEVENLABS_MAX_SECONDS = 900;
 
 // Guard rail: Scribe has no free-text prompt, but "keyterms" bias recognition towards words it would otherwise mishear (it still transcribes what is said; a keyterm never forces a match). Short, uncommon, domain words only. Costs a 20% surcharge on the transcription.

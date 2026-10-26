@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { analysisRetryDue, createOpenAiWavChunks } from "./callAnalytics.js";
+import { analysisRetryDue, createWavChunks } from "./callAnalytics.js";
 
 function wav(seconds: number, rate = 8000) {
   const samples = seconds * rate;
@@ -12,12 +12,12 @@ function wav(seconds: number, rate = 8000) {
 
 describe("analytics audio reliability", () => {
   it("splits long telephone audio into bounded playable WAVs without losing samples", () => {
-    const chunks = createOpenAiWavChunks(wav(610));
+    const chunks = createWavChunks(wav(610));
     expect(chunks.length).toBe(3);
     expect(chunks.every((chunk) => chunk.length <= 16000 * 300 * 2 + 44)).toBe(true);
     expect(chunks.reduce((sum, chunk) => sum + (chunk.length - 44) / 2, 0)).toBe(610 * 16000);
   });
-  it("rejects the tiny zero-talk audio before submitting transcription", () => { expect(() => createOpenAiWavChunks(wav(0.02))).toThrow("less than half a second"); });
+  it("rejects the tiny zero-talk audio before submitting transcription", () => { expect(() => createWavChunks(wav(0.02))).toThrow("less than half a second"); });
   it("never bypasses retry timing or runs capped/processing/completed rows", () => {
     expect(analysisRetryDue({ analysis_status: "failed", processing_attempts: 2, next_attempt_at: "2099-01-01" })).toBe(false);
     expect(analysisRetryDue({ analysis_status: "failed", processing_attempts: 6 })).toBe(false);

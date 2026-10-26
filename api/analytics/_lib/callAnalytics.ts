@@ -25,7 +25,6 @@ export const RUN_BUDGET_MS = 100_000;
 const WAVE_BUDGET_MS = 55_000; // 3 chunks in parallel + romanize, worst case
 const ANALYSIS_BUDGET_MS = 40_000;
 const CHUNKS_PER_WAVE = 3;
-const SPLIT_ABOVE_SECONDS = 1200; // gpt-4o-transcribe rejects ~1400 s per request; non-WAV audio longer than this is split via ffmpeg
 const SPLIT_ABOVE_BYTES = 18 * 1024 * 1024;
 
 /** Runs the not-yet-done chunks in parallel waves, stopping when canStart() says there is no time. Keeps the chunks that finished even if a sibling failed. */
@@ -265,10 +264,9 @@ function config() {
   const supabaseUrl = process.env.CALLINGFLOW_SUPABASE_URL || process.env.SUPABASE_URL;
   const serviceKey = process.env.CALLINGFLOW_SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY;
   const openAiKey = process.env.OPENAI_API_KEY;
-  const wisprFlowKey = process.env.WISPR_FLOW_API_KEY;
   if (!supabaseUrl || !serviceKey) throw new Error("CallingFlow Supabase server secrets are not configured");
-  if (!openAiKey && !wisprFlowKey) throw new Error("OPENAI_API_KEY or WISPR_FLOW_API_KEY is required on the server");
-  return { supabaseUrl: supabaseUrl.replace(/\/$/, ""), serviceKey, openAiKey, wisprFlowKey };
+  if (!openAiKey) throw new Error("OPENAI_API_KEY is required on the server");
+  return { supabaseUrl: supabaseUrl.replace(/\/$/, ""), serviceKey, openAiKey };
 }
 
 function supabaseHeaders(serviceKey: string, json = false): Record<string, string> {
@@ -381,7 +379,7 @@ function readAscii(view: DataView, offset: number, length: number) {
 
 function decodeWav(bytes: Uint8Array): DecodedWav {
   if (bytes.length < 44 || readAscii(new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), 0, 4) !== "RIFF" || readAscii(new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), 8, 4) !== "WAVE") {
-    throw new Error("Wispr Flow requires WAV audio recordings");
+    throw new Error("Recordings must be WAV audio");
   }
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let audioFormat = 0;
@@ -407,7 +405,7 @@ function decodeWav(bytes: Uint8Array): DecodedWav {
     }
     offset = chunkData + chunkLength + (chunkLength % 2);
   }
-  if (dataOffset < 0 || !channels || !sampleRate || !bitsPerSample || ![1, 3].includes(audioFormat)) throw new Error("Unsupported WAV format for Wispr Flow");
+  if (dataOffset < 0 || !channels || !sampleRate || !bitsPerSample || ![1, 3].includes(audioFormat)) throw new Error("Unsupported WAV format");
   const bytesPerSample = Math.ceil(bitsPerSample / 8);
   const frameBytes = bytesPerSample * channels;
   if (!frameBytes || dataLength < frameBytes) throw new Error("WAV audio data is empty");
@@ -475,15 +473,6 @@ function encodePcm16Wav(samples: Float32Array, sampleRate = 16000) {
   return bytes;
 }
 
-function createWisprChunks(bytes: Uint8Array) {
-  const decoded = decodeWav(bytes);
-  const samples = resample(decoded.samples, decoded.sampleRate, 16000);
-  const maxSamplesPerRequest = 16000 * 5 * 60 + 16000 * 30;
-  const chunks: Uint8Array[] = [];
-  for (let start = 0; start < samples.length; start += maxSamplesPerRequest) chunks.push(encodePcm16Wav(samples.slice(start, Math.min(start + maxSamplesPerRequest, samples.length))));
-  return chunks;
-}
-
 /** Hindi (Devanagari) or Urdu (Arabic) letters: the text still has to become Latin-script Hinglish. The Devanagari full stops (U+0964/0965) are punctuation, not letters. */
 function hasIndicScript(value: string) {
   return /[\u0900-\u0963\u0966-\u097F\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/.test(value);
@@ -526,8 +515,8 @@ async function romanizeTranscript(text: string, deadline = Date.now() + RUN_BUDG
 }
 
 // Telephone WAVs are split losslessly on sample frames with a short silence
-// boundary search. This avoids model duration/upload limits without FFmpeg.
-export function createOpenAiWavChunks(bytes: Uint8Array) {
+// boundary search. This keeps each Scribe request inside the function time budget without FFmpeg.
+export function createWavChunks(bytes: Uint8Array) {
   const decoded = decodeWav(bytes);
   const duration = decoded.samples.length / decoded.sampleRate;
   if (duration < 0.5) throw new Error("Recording contains less than half a second of usable audio");
@@ -551,34 +540,6 @@ export function createOpenAiWavChunks(bytes: Uint8Array) {
     start = end;
   }
   return chunks;
-}
-
-interface DiarizedSegment { speaker?: string; start?: number; end?: number; text?: string }
-
-const wavSeconds = (chunk: Uint8Array) => Math.max(0, chunk.length - 44) / 32000; // 16 kHz mono PCM16, 44-byte header
-
-function clock(seconds: number) {
-  const total = Math.max(0, Math.floor(seconds));
-  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
-}
-
-/**
- * Turns diarized segments into `[m:ss] Speaker N: text` lines, numbered in order of first appearance.
- * The labels stay neutral on purpose: who speaks first says nothing about who the agent is (on an outbound call the person
- * who picks up speaks first, or both say "Hello" at once). The analysis step reads the content, picks the agent, and
- * renames the speakers (`relabelSpeakers`).
- */
-export function buildDiarizedLines(segments: DiarizedSegment[], offsetSeconds: number, texts = segments.map((segment) => segment.text ?? "")) {
-  const order: string[] = [];
-  const lines: string[] = [];
-  segments.forEach((segment, index) => {
-    const text = texts[index]?.trim();
-    if (!text) return;
-    const speaker = String(segment.speaker ?? "?");
-    if (!order.includes(speaker)) order.push(speaker);
-    lines.push(`[${clock(offsetSeconds + (segment.start ?? 0))}] Speaker ${order.indexOf(speaker) + 1}: ${text}`);
-  });
-  return lines;
 }
 
 /**
@@ -610,7 +571,6 @@ function requestSignal(deadline: number) {
 }
 
 async function transcribe(recording: AnyRecord, checkpoint: AnyRecord | null | undefined, deadline: number, checks = true): Promise<TranscriptionResult> {
-  const { openAiKey, wisprFlowKey } = config();
   const file = await downloadRecording(recording);
   // First run only (no saved chunks): a WAV with no speech is not worth a transcription call. Other formats and unreadable WAVs go on to the provider.
   if (checks && !checkpoint && file.filename.toLowerCase().endsWith(".wav")) {
@@ -618,91 +578,31 @@ async function transcribe(recording: AnyRecord, checkpoint: AnyRecord | null | u
     try { const wav = decodeWav(file.bytes); reason = skipForSilence(wav.samples, wav.sampleRate); } catch { /* the provider branch reports unreadable audio */ }
     if (reason) throw new SkippedCall(reason);
   }
-  const provider = process.env.CALLINGFLOW_TRANSCRIPTION_PROVIDER || (wisprFlowKey ? "wispr" : "openai");
-  if (provider === "elevenlabs" && (Number(recording.duration_seconds) || 0) <= ELEVENLABS_MAX_SECONDS) {
-    const scribe = await elevenLabsTranscribe(file, requestSignal(deadline), buildKeyterms(recording.agent_name));
+  const keyterms = buildKeyterms(recording.agent_name);
+  const isWav = file.filename.toLowerCase().endsWith(".wav");
+  const seconds = Number(recording.duration_seconds) || 0;
+  if (seconds <= ELEVENLABS_MAX_SECONDS && file.bytes.length <= SPLIT_ABOVE_BYTES) {
+    const scribe = await elevenLabsTranscribe(file, requestSignal(deadline), keyterms);
     return { text: await romanizeSpeakerLines(scribe.text, deadline), language: scribe.language, duration: null };
   }
-  if (provider === "openai" || provider === "elevenlabs") { // elevenlabs: calls over ELEVENLABS_MAX_SECONDS use the chunked OpenAI path
-    if (!openAiKey) throw new Error("OPENAI_API_KEY is not configured for OpenAI transcription");
-    const model = process.env.OPENAI_TRANSCRIPTION_MODEL || "gpt-4o-transcribe-diarize";
-    const isWav = file.filename.toLowerCase().endsWith(".wav");
-    const seconds = Number(recording.duration_seconds) || 0;
-    // Long m4a/ogg/mp3 would exceed the model's per-request length: decode once with ffmpeg, then reuse the WAV chunker. Short ones go as they are (unchanged behaviour).
-    const split = isWav || seconds > SPLIT_ABOVE_SECONDS || file.bytes.length > SPLIT_ABOVE_BYTES;
-    const wavBytes = isWav ? file.bytes : split ? await toWav16k(file.bytes, file.filename) : null;
-    const chunks = wavBytes ? createOpenAiWavChunks(wavBytes) : [file.bytes];
-    const diarize = model.includes("diarize");
-    const signature = `${file.filename}:${file.bytes.length}:${model}:pcm16-300s-v2${diarize ? "-dz2" : ""}`;
-    const resumable = chunks.length > 1;
-    const saved = checkpoint?.signature === signature && checkpoint.done && typeof checkpoint.done === "object" ? checkpoint : null;
-    const done: Record<string, string> = { ...(saved?.done ?? {}) };
-    let language: string | null = saved?.language ?? null;
-    const transcribeChunk = async (index: number) => {
-      const chunk = chunks[index];
-      if (chunk.length > 25 * 1024 * 1024) throw new Error("Recording exceeds the transcription upload limit; upload a smaller audio file");
-      const form = new FormData();
-      form.append("file", new Blob([new Uint8Array(chunk).buffer], { type: wavBytes ? "audio/wav" : file.contentType }), wavBytes ? "call.wav" : file.filename);
-      form.append("model", model);
-      form.append("temperature", "0");
-      if (model === "whisper-1") form.append("response_format", "verbose_json");
-      if (diarize) { form.append("response_format", "diarized_json"); form.append("chunking_strategy", "auto"); }
-      const response = await fetch("https://api.openai.com/v1/audio/transcriptions", { method: "POST", headers: { Authorization: `Bearer ${openAiKey}` }, body: form, signal: requestSignal(deadline) });
-      if (!response.ok) {
-        const failure = await response.json().catch(() => ({})) as AnyRecord;
-        const code = String(failure.error?.code || "request_rejected").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 80);
-        throw new Error(`OpenAI transcription failed (${response.status}; ${code})`);
-      }
-      const result = await response.json() as AnyRecord;
-      if (diarize) {
-        const segments = (Array.isArray(result.segments) ? result.segments : []) as DiarizedSegment[];
-        const raw = segments.map((segment) => String(segment.text ?? "").trim());
-        if (!raw.some(Boolean)) throw new Error("OpenAI transcription returned an empty transcript");
-        if (/transcribe faithfully|do not invent words|do not use devanagari|preserve names, phone numbers/i.test(raw.join(" "))) throw new Error("Transcription returned instruction-like hallucinated text");
-        if (raw.some(hasIndicScript)) language = "hi";
-        const offset = chunks.slice(0, index).reduce((sum, c) => sum + wavSeconds(c), 0);
-        return buildDiarizedLines(segments, wavBytes ? offset : 0, await romanizeSegments(raw)).join("\n");
-      }
-      if (typeof result.text !== "string" || !result.text.trim()) throw new Error("OpenAI transcription returned an empty transcript");
-      const text = result.text.trim();
-      if (/transcribe faithfully|do not invent words|do not use devanagari|preserve names, phone numbers/i.test(text)) throw new Error("Transcription returned instruction-like hallucinated text");
-      language = result.language || language;
-      return romanizeTranscript(text, deadline);
-    };
-    const { complete, error } = await runChunkWaves(chunks.length, done, transcribeChunk, { size: CHUNKS_PER_WAVE, canStart: () => deadline - Date.now() > WAVE_BUDGET_MS });
-    const progress = { signature, total: chunks.length, done, language };
-    if (error) throw Object.assign(error instanceof Error ? error : new Error(String(error)), resumable ? { checkpoint: progress } : {});
-    if (!complete) return { text: "", language: language || "en", duration: null, checkpoint: progress };
-    return { text: chunks.map((_, index) => done[index]).join(diarize ? "\n" : "\n\n"), language: language || "en", duration: null };
-  }
-  if (provider !== "wispr" || !wisprFlowKey) throw new Error(`Unsupported transcription provider: ${provider}`);
-  const chunks = createWisprChunks(file.bytes);
-  const transcripts: string[] = [];
-  let language: string | null = null;
-  for (const chunk of chunks) {
-    if (chunk.byteLength > 25 * 1024 * 1024) throw new Error("Recording chunk exceeds Wispr Flow's 25 MB limit");
-    const response = await fetch(process.env.WISPR_FLOW_API_URL || "https://platform-api.wisprflow.ai/api/v1/dash/api", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${wisprFlowKey}`, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        audio: Buffer.from(chunk).toString("base64"),
-        language: ["en", "hi"],
-        context: {
-          app: { type: "business_call" },
-          dictionary_context: [recording.agent_name, recording.source_name, recording.called_did].filter(Boolean),
-          content_text: "Indian sales and customer-service telephone call. Prefer English or Romanized Hinglish in Latin script.",
-        },
-      }),
-    });
-    if (!response.ok) throw new Error(`Wispr Flow transcription failed (${response.status})`);
-    const result = await response.json() as AnyRecord;
-    const text = result.text || result.transcription || result.formatted_text;
-    if (typeof text !== "string" || !text.trim()) throw new Error("Wispr Flow returned an empty transcript");
-    transcripts.push(text.trim());
-    if (typeof result.language === "string") language = result.language;
-  }
-  const text = await romanizeTranscript(transcripts.join("\n\n"));
-  return { text, language, duration: null };
+  // Long calls: split into 5-minute WAV chunks (non-WAV audio is decoded once with ffmpeg first) and send 3 at a time. Scribe numbers speakers per request, so "Speaker N" restarts in each chunk.
+  const chunks = createWavChunks(isWav ? file.bytes : await toWav16k(file.bytes, file.filename));
+  const signature = `${file.filename}:${file.bytes.length}:scribe:pcm16-300s-v3`;
+  const resumable = chunks.length > 1;
+  const saved = checkpoint?.signature === signature && checkpoint.done && typeof checkpoint.done === "object" ? checkpoint : null;
+  const done: Record<string, string> = { ...(saved?.done ?? {}) };
+  let language: string | null = saved?.language ?? null;
+  const transcribeChunk = async (index: number) => {
+    const chunk = chunks[index];
+    const scribe = await elevenLabsTranscribe({ bytes: chunk, contentType: "audio/wav", filename: "call.wav" }, requestSignal(deadline), keyterms);
+    language ||= scribe.language;
+    return romanizeSpeakerLines(scribe.text, deadline);
+  };
+  const { complete, error } = await runChunkWaves(chunks.length, done, transcribeChunk, { size: CHUNKS_PER_WAVE, canStart: () => deadline - Date.now() > WAVE_BUDGET_MS });
+  const progress = { signature, total: chunks.length, done, language };
+  if (error) throw Object.assign(error instanceof Error ? error : new Error(String(error)), resumable ? { checkpoint: progress } : {});
+  if (!complete) return { text: "", language: language || "en", duration: null, checkpoint: progress };
+  return { text: chunks.map((_, index) => done[index]).join("\n"), language: language || "en", duration: null };
 }
 
 const ANALYSIS_SCHEMA = {

@@ -246,7 +246,7 @@ function LeadDetail({ leadKey, row, role, base, me, agents, desktop, ownerId }: 
     {callsResult.error && <p className="lj-empty" role="alert">Unable to load calls. {callsResult.error.message}</p>}
     <div className="lj-rail">
       {shown.map((c) => <CallEntry key={c.id} call={c} on={c.id === selected?.id} onSelect={() => setSelectedId(c.id)} reassignedFrom={reassignedAt.get(c.id)} audioUrl={c.recording ? audio[c.recording.id] : undefined}
-        analysis={c.analysis && c.recording && details[c.recording.id] ? { ...c.analysis, ...details[c.recording.id] } : c.analysis} reanalyzing={reanalyzing && c.id === selected?.id} onReanalyze={(r) => void reanalyze(r)} />)}
+        analysis={c.analysis && c.recording && details[c.recording.id] ? { ...c.analysis, ...details[c.recording.id] } : c.analysis} reanalyzing={reanalyzing && c.id === selected?.id} canRetranscribe={role === "admin"} onReanalyze={(r) => void reanalyze(r)} />)}
       {first && journeyFilter === "all" && <div className="lj-entry"><span className="lj-node" data-created="true"><Broadcast size={15} /></span><span className="lj-when">Lead created · {day.format(new Date(timeOf(first)))}{first.source_name ? ` · ${first.source_name}` : ""}{first.did_e164 ? ` → ${groupPhone(first.did_e164)}` : ""}</span></div>}
     </div>
   </section>;
@@ -266,7 +266,7 @@ function LeadDetail({ leadKey, row, role, base, me, agents, desktop, ownerId }: 
       <div style={{ minWidth: 0 }}><h1 style={{ margin: 0, fontSize: 22, fontWeight: 600, letterSpacing: "-0.02em" }}>{name ?? groupPhone(phone)}</h1><span style={{ fontSize: 13, color: "var(--l-muted)" }}>{[company, groupPhone(phone)].filter(Boolean).join(" · ")}</span></div>
     </div>
     <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}><span className="lj-pill" data-tone={status.tone}><Pulse size={13} />{status.label}</span><span className="lj-pill"><Headset size={13} />{owner ?? currentAgent ?? "Unassigned"}</span></div>
-    {(choosing || picked != null) && <ReanalyzeChoices small picked={picked} onPick={(r) => void reanalyze(r)} onCancel={() => setChoosing(false)} />}
+    {(choosing || picked != null) && <ReanalyzeChoices small picked={picked} canRetranscribe={role === "admin"} onPick={(r) => void reanalyze(r)} onCancel={() => setChoosing(false)} />}
     {error && <p className="lj-empty" role="alert" style={{ padding: 0 }}>{error}</p>}
     <div className="lj-stats">{stats.slice(0, 3).map((s) => <div key={s.label}><span className="lj-lab">{s.label}</span><span className="v">{s.value}</span><span className="s">{s.sub}</span></div>)}</div>
     <div className="lj-mtabs" role="tablist" aria-label="Lead sections">{(["journey", "insights"] as const).map((tab) => <button key={tab} type="button" role="tab" aria-selected={mobileTab === tab} onClick={() => setMobileTab(tab)}>{tab === "journey" ? "Journey" : "Insights"}</button>)}</div>
@@ -289,7 +289,7 @@ function LeadDetail({ leadKey, row, role, base, me, agents, desktop, ownerId }: 
       <div className="lj-actions">
         {role === "admin" && <Button variant="outline" onClick={() => setReassignOpen(true)}><PencilSimple size={16} />Reassign</Button>}
         {choosing || picked != null
-          ? <ReanalyzeChoices picked={picked} onPick={(r) => void reanalyze(r)} onCancel={() => setChoosing(false)} />
+          ? <ReanalyzeChoices picked={picked} canRetranscribe={role === "admin"} onPick={(r) => void reanalyze(r)} onCancel={() => setChoosing(false)} />
           : <Button variant="outline" onClick={() => setChoosing(true)} disabled={!selected?.analysis || reanalyzing}><ArrowsClockwise size={16} className={reanalyzing ? "cl-spin" : undefined} />Reanalyze</Button>}
         <Button variant="accent" onClick={call} disabled={!canCall} title={canCall ? undefined : "Browser phone is not connected"}><Phone size={16} weight="fill" />Call {firstName}</Button>
       </div>
@@ -301,8 +301,8 @@ function LeadDetail({ leadKey, row, role, base, me, agents, desktop, ownerId }: 
   </div>;
 }
 
-function CallEntry({ call, on, onSelect, reassignedFrom, audioUrl, analysis, reanalyzing, onReanalyze }: {
-  call: LiveCall; on: boolean; onSelect: () => void; reassignedFrom?: string; audioUrl?: string; analysis: LiveCall["analysis"]; reanalyzing: boolean; onReanalyze: (retranscribe: boolean) => void;
+function CallEntry({ call, on, onSelect, reassignedFrom, audioUrl, analysis, reanalyzing, canRetranscribe, onReanalyze }: {
+  call: LiveCall; on: boolean; onSelect: () => void; reassignedFrom?: string; audioUrl?: string; analysis: LiveCall["analysis"]; reanalyzing: boolean; canRetranscribe: boolean; onReanalyze: (retranscribe: boolean) => void;
 }) {
   const player = usePlayerState();
   const ok = connected(call);
@@ -329,7 +329,7 @@ function CallEntry({ call, on, onSelect, reassignedFrom, audioUrl, analysis, rea
       {hasRecording && (on && audioUrl
         ? <div onClick={(e) => e.stopPropagation()}><CallPlayer card state={player} url={audioUrl} fallbackSeconds={talkSeconds(call)} filename={call.recording?.filename} /></div>
         : <div className="lj-player" aria-hidden={!on}><span className="lj-play"><Play size={14} weight="fill" /></span><span className="cl-wave">{Array.from({ length: 64 }, (_, i) => <span key={i} style={{ height: 4, background: "var(--wave)" }} />)}</span><span className="lj-mono" style={{ fontSize: 12, color: "var(--l-muted)" }}>{formatDuration(talkSeconds(call))}</span></div>)}
-      {on && ok && done && analysis && <div className="lj-intel" onClick={(e) => e.stopPropagation()}><CallIntelligence analysis={analysis} duration={formatDuration(talkSeconds(call))} onReanalyze={onReanalyze} reanalyzing={reanalyzing} /></div>}
+      {on && ok && done && analysis && <div className="lj-intel" onClick={(e) => e.stopPropagation()}><CallIntelligence analysis={analysis} duration={formatDuration(talkSeconds(call))} onReanalyze={onReanalyze} reanalyzing={reanalyzing} canRetranscribe={canRetranscribe} /></div>}
       {on && ok && !done && call.recording && <p className="lj-note">{analysis ? "Analysis is in progress." : "This call has not been analysed yet."}</p>}
     </div>
   </div>;

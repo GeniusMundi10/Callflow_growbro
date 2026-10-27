@@ -1,12 +1,8 @@
-// Condensed ELT sales-training context for the call-analysis LLM.
-// Source: ELT internal training decks (internal; committed to the repo so Vercel can build it). Not wired into any prompt yet.
-// Rule for editors: only facts from the decks; anything missing says "not in training material".
-// Mirror: docs/elt-sales-context.md (generated from these constants; edit here, then regenerate).
+// ELT sales context for the call-analysis prompt. Mirror of docs/elt-sales-context.md: edit both together.
+export const ELT_CONTEXT = `ABOUT ELT (figures ELT agents may quote; taken from the cosmetics sales deck, not independently verified)
+ELT Corporate Pvt. Ltd., New Delhi, regulatory and market-access consultancy: CDSCO (medical devices, cosmetics), BIS, Legal Metrology, EPR, FSSAI, AEO. Part of a three-firm group: ELT Corporate, ELT Law Partners LLP (advocates), Nidhi Jindal & Associates (chartered accountants). Agents may cite: 15+ years, 500+ clients, 2000+ projects; ex-CDSCO professionals; in-house legal counsel (Supreme Court / Delhi High Court advocates); a single point of contact across CDSCO, BIS, Legal Metrology and EPR; clients in 30+ countries. Treat these as claims an agent may make, not facts to verify from the call.
 
-export const ELT_ABOUT = `ABOUT ELT (figures ELT agents may quote; taken from the cosmetics sales deck, not independently verified)
-ELT Corporate Pvt. Ltd., New Delhi, regulatory and market-access consultancy: CDSCO (medical devices, cosmetics), BIS, Legal Metrology, EPR, FSSAI, AEO. Part of a three-firm group: ELT Corporate, ELT Law Partners LLP (advocates), Nidhi Jindal & Associates (chartered accountants). Agents may cite: 15+ years, 500+ clients, 2000+ projects; ex-CDSCO professionals; in-house legal counsel (Supreme Court / Delhi High Court advocates); a single point of contact across CDSCO, BIS, Legal Metrology and EPR; clients in 30+ countries. Treat these as claims an agent may make, not facts to verify from the call.`;
-
-export const ELT_SERVICES = `ELT SERVICES (fees are ELT professional fee excl. GST unless noted; govt fee is separate)
+ELT SERVICES (fees are ELT professional fee excl. GST unless noted; govt fee is separate)
 Band key: L=less_than_50k, M=50k_to_2_5_lakhs, A=above_2_5_lakhs. RULE: band = ELT professional fee per deal, bundled services summed, govt fee excluded (<₹50k / ₹50k-2.5L / >₹2.5L). The training itself has no band definition.
 MEDICAL DEVICES (CDSCO, IMDR 2017). Intended use -> risk class A/B/C/D -> licence. Import=CLA always; Class A/B mfg + MD42 = State FDA; C/D mfg = CDSCO.
 - VRN (Class A non-sterile non-measuring; registration, not licence): ₹5k for 5 products, +₹500/extra (notes: 5-20k by client); govt nil; 1-3 days. L
@@ -33,17 +29,17 @@ FSSAI: registration ₹2,000; state licence ₹4-6k; central ₹6-8k; Tatkal 7-1
 BIS (ISI/Scheme-I, CRS/Scheme-II, FMCS, Scheme-X, hallmarking/HUID): ELT fee not in training material. Govt/lab cost only: ISI application ₹1,000 + audit ₹7,000/man-day + annual ₹1,000 + marking fee; CRS ~₹28k + GST first model incl. test; FMCS = ISI + overseas audit travel + US$10,000 bank guarantee. Timelines: ISI ~4 months, CRS 4-8 weeks, FMCS 5-7 months. Band: do not infer.
 COSMETICS (CDSCO COS-1->COS-2 import; State COS-5->COS-8 mfg; loan COS-6->COS-9): ELT fee not in training material. Govt: import US$1,000/category + US$500/site + US$50/variant; mfg ₹10,000/category (10 items).
 AEO customs certificate: deck content is image-only/empty; fee not in training material.
-Cross-sell families: Cosmetics importer -> Legal Metrology + EPR; MD15 needs MD42; manufacturing -> MD13 + QMS; LM -> LMPC + label review + website audit for e-commerce sellers.`;
+Cross-sell families: Cosmetics importer -> Legal Metrology + EPR; MD15 needs MD42; manufacturing -> MD13 + QMS; LM -> LMPC + label review + website audit for e-commerce sellers.
 
-export const ELT_URGENCY = `BUYING URGENCY (the training itself has no deal-stage -> timeline table; the mapping below is an ELT rule, not taught content)
+BUYING URGENCY (the training itself has no deal-stage -> timeline table; the mapping below is an ELT rule, not taught content)
 Taught urgency cues: importer with consignment at port = "hottest lead" (BIS deck; honest answer: CRS 4-8 weeks, consignment waits); tender or shipment deadline next month (BIS discovery Q11); client says "urgent / client pressure / jaldi chahiye"; shipment stuck at customs; govt notice received; "I'll share documents today" and payment-close ("once payment is confirmed our documentation team starts") = ready to start.
 Taught anti-pattern: fake urgency ("offer today only"), and promising dates ("30 days me ho jayega").
 RULE, deal stage -> urgency:
 - within_15_days: payment/documents promised today or this week, consignment at port, notice with deadline, quotation accepted.
 - within_1_month: quotation sent and under review, tender/launch/import "next month", documents being gathered, factory ready next month.
-- after_1_month: exploring, no product or timeline, "will think / later", only price enquiry.`;
+- after_1_month: exploring, no product or timeline, "will think / later", only price enquiry.
 
-export const ELT_METRICS = `WHAT "HIT" LOOKS LIKE (agent quote required; examples are lines from the decks)
+WHAT "HIT" LOOKS LIKE (agent quote required; examples are lines from the decks)
 KI (knowledge impartation): explains applicability, process, documents, timeline, govt fee, professional fee and possible challenges (the "seven things"). e.g. "MD-14 process 3 main stages me hota hai: Documentation, Filing on CDSCO portal, Query handling. Most delay documentation stage me hota hai." / "Mostly documents foreign manufacturer se: FSC, ISO 13485, CE certificate, DoC, PMF, DMF."
 Need discovery: asks product + intended use, import/manufacture/sell, class, sterile/measuring, existing licence, by when they want to start (BIS also: models, factory, applicant, shipment/tender deadline; EPR: producer/importer/brand owner, volume). e.g. "What is the product name and intended use?" / "By when do you want to start business/import/manufacturing?" Budget is NOT required for a hit: the training never teaches asking it.
 Next step secured: call ends with a concrete action, owner and time. e.g. "Sir, if you share documents today, we can start the initial review and give you a clear roadmap." / "I'll share the quotation and checklist. Once payment is confirmed, our documentation team will start." / summary close: "as discussed, you will share the product details and existing documents, and we will review and update you." Specific time over "shortly": "I will confirm by 5 PM today."
@@ -59,9 +55,9 @@ Legal padded benefits: ties service to law and market access. e.g. IMDR 2017 / G
 Documentation assurance: promises checklist, gap analysis, drafts, review before filing, honesty on gaps. e.g. "Before starting, I'll review your documents and give you exact compliance gap." / "Before filing, we share everything for your approval." / "If a legal document is missing we tell you early."
 Language matching: speaks the client's language (Hinglish or English), simple words, no jargon. e.g. Confused client: "Simple language me samjha deta hoon." Rule: "Jargon is not expertise." No stronger rule in training material.
 RUDE / IMPATIENT (penalty): arguing, raising voice, interrupting, taking it personally, sarcasm, running down a competitor ("Unka kaam acha nahi hota"), ego clash ("Sir aap nahi kar paoge"), false commitment to end the call, desperation.
-DEAD AIR: a deliberate pause after stating price or an answer is taught (silence technique), not a fault. Unhandled = agent has no answer and leaves silence without acknowledging. Taught fixes: "Let me verify this and update you", "I will check with our technical team", "Noted Sir". Time thresholds: not in training material.`;
+DEAD AIR: a deliberate pause after stating price or an answer is taught (silence technique), not a fault. Unhandled = agent has no answer and leaves silence without acknowledging. Taught fixes: "Let me verify this and update you", "I will check with our technical team", "Noted Sir". Time thresholds: not in training material.
 
-export const ELT_OBJECTIONS = `OBJECTIONS AND TAUGHT RESPONSES (frame: acknowledge -> clarify -> respond with risk + value + authority -> redirect to close)
+OBJECTIONS AND TAUGHT RESPONSES (frame: acknowledge -> clarify -> respond with risk + value + authority -> redirect to close)
 - "Price is high": acknowledge; reframe to approval; risk (rejection, 2-3 months, re-filing, double cost); value (documentation, compliance check, query handling); "you pay for safe approval". Ask whether they compare amount or scope, and whether govt fee is in the comparison. Never "discount de deta hoon".
 - "Other consultant is cheaper": ask if their scope has drafting, gap analysis, query handling; "most consultants only file"; "we focus on approval"; compare line by line; never criticise them.
 - "How can we trust you": process, checklist, pre-review, share everything before filing, no blind commitments; start with a small step (document review).
@@ -75,14 +71,12 @@ export const ELT_OBJECTIONS = `OBJECTIONS AND TAUGHT RESPONSES (frame: acknowled
 - MDR: "Competitor has MD05/MD15 for same device" (before Oct 2022; now VRN); "VRN is just a file number" (portal says file number is the registration number); "Why charge when no govt fee" (ELT supplies CDSCO-approved undertakings and handles issues); "Can test licence be rejected" (rare; queries resolved).
 - Legal Metrology: notice outcome never promised before internal review; model approval price: technical approval not simple filing, exclusions stated.
 - Urgent client: do not promise "1 month"; control what ELT controls (documentation and filing), timelines depend on authority.
-- Techniques: mirror, silence, assumptive close, choice close ("document review or full process?").`;
+- Techniques: mirror, silence, assumptive close, choice close ("document review or full process?").
 
-export const ELT_CALL_STRUCTURE = `TAUGHT CALL STRUCTURE (Sales Flow Part 3; client-psychology Part 1-2)
+TAUGHT CALL STRUCTURE (Sales Flow Part 3; client-psychology Part 1-2)
 1 Opening + agenda: "This is [Name] from ELT Corporate... I'll first understand your requirement, then guide you on licence, documents, timeline and cost." 2 Qualification questions (company, import/mfg/sell, product + intended use, class, sterile/measuring, existing licence, start date). 3 Identify right service (never guess class, never quote first). 4 Explain risk. 5 Position ELT (gap analysis, drafts, filing, queries, until approval). 6 Explain process. 7 Timeline (no overpromise). 8 Fees confidently: govt fee + professional fee + GST as separate lines, scope included. 9 Handle objections. 10 Close with next action (soft / strong / payment close).
 Trigger order: Authority -> Fear -> Greed (benefit) -> Urgency -> Close. Identify client type (analytical, price-sensitive, fear-based, urgent, confused) and adapt.
 Phone etiquette: confirm convenient time, introduce self, listen without interrupting, take notes, clarify, summarise, state who does what, confirm when you will revert.
 Evidence for MANDATORY metrics (taught on every call): Need discovery (every deck), Knowledge impartation (seven things; "even if the client doesn't ask, share govt fee structure"), Next step secured (step 10; closing summary; "what is next step?"), Confidence without overpromise (golden rule in Parts 3-5).
 Contextual only: references, case studies, similar clients, upselling, fear, legal benefits (taught as situational), price justification/negotiation (only when price comes up).
 Rules of thumb: listen first; never assume the requirement; never guess a regulatory answer; never promise outcomes; acknowledge every message; specific timelines; follow up with context.`;
-
-export const ELT_CONTEXT = [ELT_ABOUT, ELT_SERVICES, ELT_URGENCY, ELT_METRICS, ELT_OBJECTIONS, ELT_CALL_STRUCTURE].join('\n\n');

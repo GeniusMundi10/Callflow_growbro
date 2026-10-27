@@ -20,7 +20,7 @@ import {
   formatDuration,
   type LiveCall,
 } from "../../lib/telephony";
-import { retryCallAnalysis } from "../../lib/operations";
+import { retryCallAnalysis, retryFailedToday } from "../../lib/operations";
 import { queryClient } from "../../lib/liveData";
 import { isCallHistoryComplete, loadOlderCalls, startBackgroundFill, useCallZoho, useCalls, zohoKey } from "../../lib/queries";
 import { DESKTOP, useMediaQuery } from "../../lib/useMediaQuery";
@@ -169,7 +169,7 @@ export default function CallLogsPage({ agentOnly = false }: { agentOnly?: boolea
       if (answered(call)) totals.answeredCount += 1;
       if (failed(call)) totals.failedCount += 1;
       if (missed(call)) totals.missedCount += 1;
-      if (call.analysis?.analysis_status === "completed") totals.analyzedCount += 1;
+      if (call.analysis?.analysis_status === "completed" && !isSkipped(call.analysis)) totals.analyzedCount += 1;
       totals.totalTalkTime += call.billable_seconds ?? 0;
     }
     return totals;
@@ -211,7 +211,7 @@ export default function CallLogsPage({ agentOnly = false }: { agentOnly?: boolea
     // Re-observe as the list grows: if the sentinel is still on screen, the next page follows straight away.
   }, [loading, shownDays, days.length]);
 
-  const retryAnalysis = async (recordingId: string, force = false, retranscribe = true) => {
+  const retryAnalysis = async (recordingId: string, force = false, retranscribe = false) => {
     if (retryGuard.current.has(recordingId)) return; // synchronous: a second tap lands before state re-renders
     retryGuard.current.add(recordingId);
     setRetryingAnalysisId(recordingId);
@@ -223,6 +223,29 @@ export default function CallLogsPage({ agentOnly = false }: { agentOnly?: boolea
     } finally {
       retryGuard.current.delete(recordingId);
       setRetryingAnalysisId(null);
+    }
+  };
+
+  const [confirmBulk, setConfirmBulk] = useState(false);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  // Calls of today whose analysis failed: what the admin button re-queues.
+  const failedToday = useMemo(() => {
+    const today = new Date().toDateString();
+    return calls.filter((call) => call.analysis?.analysis_status === "failed" && call.started_at != null && new Date(call.started_at).toDateString() === today).length;
+  }, [calls]);
+  const processFailedToday = async () => {
+    setConfirmBulk(false);
+    setBulkBusy(true);
+    setError(null);
+    try {
+      const result = await retryFailedToday();
+      setNotice(result.found === 0 ? "No failed calls from today." : result.queued ? `${result.queued} failed call${result.queued === 1 ? "" : "s"} queued for analysis. Status updates here as each one finishes.` : `${result.processed ?? 0} of ${result.found} failed calls processed (local test run).`);
+      void callsQuery.refetch();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to queue the failed calls");
+    } finally {
+      setBulkBusy(false);
     }
   };
 
@@ -254,12 +277,13 @@ export default function CallLogsPage({ agentOnly = false }: { agentOnly?: boolea
       {desktop ? <header style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", marginBottom: 30 }}>
         <div style={{ display: "flex", flexDirection: "column", gap: agentOnly ? 8 : 6 }}><MonoLabel style={{ letterSpacing: ".04em" }}>Caller, route, outcome and recording in one place</MonoLabel><h1 style={{ margin: 0, fontSize: 34, fontWeight: 600, letterSpacing: "-0.025em" }}>Call logs</h1></div>
         <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+          {!agentOnly && failedToday > 0 && <Button variant="outline" size={34} disabled={bulkBusy} aria-expanded={confirmBulk} onClick={() => setConfirmBulk((open) => !open)}><ArrowsClockwise size={15} className={bulkBusy ? "cl-spin" : undefined} />{bulkBusy ? "Queuing…" : `Process ${failedToday} failed today`}</Button>}
           {agentOnly ? user?.presence === "available" && <StatusChip>Available</StatusChip> : <Button variant="outline" size={34} onClick={exportCsv}><DownloadSimple size={15} />Export CSV</Button>}
           <Button size={34} onClick={refresh}>{agentOnly ? <CloudArrowUp size={15} /> : <ArrowsClockwise size={15} />}Refresh</Button>
         </div>
       </header> : <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", marginBottom: 20 }}>
         <h1 style={{ margin: 0, fontSize: 28, fontWeight: 600, letterSpacing: "-0.025em" }}>Call logs</h1>
-        <button type="button" aria-label="Refresh" onClick={refresh} style={{ width: 42, height: 42, border: "1px solid var(--border)", borderRadius: "50%", display: "grid", placeItems: "center", background: "transparent", color: "var(--ink)", cursor: "pointer", padding: 0 }}><ArrowsClockwise size={17} /></button>
+        <span style={{ display: "flex", gap: 8, alignItems: "center" }}>{!agentOnly && failedToday > 0 && <button type="button" aria-label={`Process ${failedToday} failed today`} aria-expanded={confirmBulk} disabled={bulkBusy} onClick={() => setConfirmBulk((open) => !open)} style={{ height: 42, padding: "0 14px", border: "1px solid var(--border)", borderRadius: 21, background: "transparent", color: "var(--ink)", font: "inherit", fontSize: 13, cursor: "pointer" }}>{bulkBusy ? "Queuing…" : `${failedToday} failed`}</button>}<button type="button" aria-label="Refresh" onClick={refresh} style={{ width: 42, height: 42, border: "1px solid var(--border)", borderRadius: "50%", display: "grid", placeItems: "center", background: "transparent", color: "var(--ink)", cursor: "pointer", padding: 0 }}><ArrowsClockwise size={17} /></button></span>
       </div>}
 
       {desktop ? <Kpi items={[
@@ -279,6 +303,8 @@ export default function CallLogsPage({ agentOnly = false }: { agentOnly?: boolea
         {!agentOnly && <FilterSelect value={agent} onChange={setAgent} ariaLabel="Sales agent" label={agent === "all" ? "All agents" : agent}><option value="all">All agents</option>{agents.map((name) => <option key={name} value={name}>{name}</option>)}</FilterSelect>}
         <div className="cl-pills" role="tablist" aria-label="Call status">{statusOptions.map((o) => <button key={o.value} type="button" role="tab" aria-selected={status === o.value} onClick={() => setStatus(o.value)}>{o.label}</button>)}</div>
       </div>
+      {confirmBulk && <div role="alert" style={{ marginTop: 20, display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10, padding: "10px 14px", background: "var(--warn-bg)", color: "var(--warn-text)", borderRadius: 10, fontSize: 12.5 }}><span style={{ flex: "1 1 240px", minWidth: 0 }}>Queue all of today's failed calls for analysis? Each gets a fresh round of 3 tries. Saved transcripts are reused, so only calls with no transcript are transcribed again.</span><Button variant="outline" sm onClick={() => setConfirmBulk(false)}>Cancel</Button><Button sm disabled={bulkBusy} onClick={() => void processFailedToday()}><ArrowsClockwise size={14} />Process now</Button></div>}
+      {notice && <div role="status" style={{ marginTop: 20, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, padding: "12px 16px", borderRadius: 10, background: "var(--success-bg)", color: "var(--l-success)", fontSize: 13 }}><span>{notice}</span><button type="button" onClick={() => setNotice(null)} style={{ border: 0, background: "none", color: "inherit", font: "inherit", fontSize: 12, fontWeight: 600, textDecoration: "underline", cursor: "pointer" }}>Dismiss</button></div>}
 
       {error && <div role="alert" style={{ marginTop: 20, padding: "12px 16px", borderRadius: 10, background: "var(--danger-bg)", border: "1px solid var(--danger-border)", color: "var(--l-danger)", fontSize: 13 }}>{error}</div>}
 
@@ -290,8 +316,8 @@ export default function CallLogsPage({ agentOnly = false }: { agentOnly?: boolea
         {desktop && <div className="cl-cols" data-agent={agentOnly}><span>TIME</span><span /><span>CALLER</span><span>{agentOnly ? "SOURCE" : "AGENT"}</span><span style={{ textAlign: "right" }}>TALK</span><span style={{ paddingLeft: 28 }}>AVAILABLE</span><span /></div>}
         {groupCalls.map((call) => {
           const c = withDetail(call);
-          const rowProps = { call: c, agentOnly, shown: open.id === call.id || closingId === call.id, isOpen: isOpen(call), rec: open.id === call.id && open.rec, ins: open.id === call.id && open.ins, autoPlay: open.id === call.id && open.play, audioUrl: audioUrls[call.id]?.url, hasRec: hasRecording(call), hasIns: hasInsights(call), retrying: retryingAnalysisId === call.recording?.id, zoho: zohoByKey[zohoKey(call) ?? ""] ?? null, zohoOpen: zohoId === call.id, canCall };
-          const handlers = { onRow: () => toggleRow(call), onRec: () => toggleRec(call), onReanalyze: (force: boolean, retranscribe = true) => { if (call.recording?.id) void retryAnalysis(call.recording.id, force, retranscribe); }, onZoho: () => setZohoId(zohoId === call.id ? null : call.id), onZohoChanged: () => void queryClient.invalidateQueries({ queryKey: ["zohoCalls"] }), onCall: () => callBack(call) };
+          const rowProps = { admin: !agentOnly, call: c, agentOnly, shown: open.id === call.id || closingId === call.id, isOpen: isOpen(call), rec: open.id === call.id && open.rec, ins: open.id === call.id && open.ins, autoPlay: open.id === call.id && open.play, audioUrl: audioUrls[call.id]?.url, hasRec: hasRecording(call), hasIns: hasInsights(call), retrying: retryingAnalysisId === call.recording?.id, zoho: zohoByKey[zohoKey(call) ?? ""] ?? null, zohoOpen: zohoId === call.id, canCall };
+          const handlers = { onRow: () => toggleRow(call), onRec: () => toggleRec(call), onReanalyze: (force: boolean, retranscribe = false) => { if (call.recording?.id) void retryAnalysis(call.recording.id, force, retranscribe); }, onZoho: () => setZohoId(zohoId === call.id ? null : call.id), onZohoChanged: () => void queryClient.invalidateQueries({ queryKey: ["zohoCalls"] }), onCall: () => callBack(call) };
           return <Fragment key={call.id}>{desktop ? <DesktopRow {...rowProps} {...handlers} /> : <MobileRow {...rowProps} {...handlers} />}</Fragment>;
         })}
       </section>)}
@@ -301,7 +327,7 @@ export default function CallLogsPage({ agentOnly = false }: { agentOnly?: boolea
 }
 
 type RowProps = {
-  call: LiveCall; agentOnly: boolean; shown: boolean; isOpen: boolean; rec: boolean; ins: boolean; autoPlay: boolean; audioUrl?: string; hasRec: boolean; hasIns: boolean; retrying: boolean;
+  admin: boolean; call: LiveCall; agentOnly: boolean; shown: boolean; isOpen: boolean; rec: boolean; ins: boolean; autoPlay: boolean; audioUrl?: string; hasRec: boolean; hasIns: boolean; retrying: boolean;
   zoho: ZohoCallSync | null; zohoOpen: boolean; canCall: boolean;
   onRow: () => void; onRec: () => void; onReanalyze: (force: boolean, retranscribe?: boolean) => void; onZoho: () => void; onZohoChanged: () => void; onCall: () => void;
 };
@@ -326,15 +352,25 @@ function Direction({ call, size }: { call: LiveCall; size: number }) {
   return <span role="img" aria-label={label} title={title} style={{ display: "inline-flex", color }}><Icon size={size} /></span>;
 }
 
-const isRunning = (status?: string | null) => status === "pending" || status === "processing";
-
-function Analysis({ call, onRetry, retrying }: { call: LiveCall; onRetry?: (force: boolean, retranscribe?: boolean) => void; retrying?: boolean }) {
-  const analysis = call.analysis!;
-  if (analysis.analyzed_by === "CallingFlow MoM" && call.recording?.id) return <MinutesPanel recordingId={call.recording.id} onReanalyze={onRetry ? (r) => onRetry(true, r) : undefined} reanalyzing={!!retrying || isRunning(analysis.analysis_status)} />;
-  return <CallIntelligence analysis={analysis} duration={formatDuration(call.billable_seconds)} onReanalyze={onRetry ? (r) => onRetry(true, r) : undefined} reanalyzing={!!retrying || isRunning(analysis.analysis_status)} />;
+const MAX_TRIES = 3; // keep in sync with MAX_ANALYTICS_ATTEMPTS in api/analytics/_lib/callAnalytics.ts
+const clock = (iso: string) => new Date(iso).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" });
+/** A failed analysis is either waiting for its next automatic try or parked ("attention"): only a person's Retry moves a parked one. */
+function failureNote(analysis: NonNullable<LiveCall["analysis"]>) {
+  if (analysis.analysis_status !== "failed") return null;
+  const failures = analysis.consecutive_failures ?? 0;
+  if (analysis.next_attempt_at && failures < MAX_TRIES) return { parked: false, text: failures ? `Retrying (try ${failures + 1} of ${MAX_TRIES}) at ${clock(analysis.next_attempt_at)}` : `Waiting to retry at ${clock(analysis.next_attempt_at)}` };
+  return { parked: true, text: "Needs attention" };
 }
 
-function DesktopRow({ call, agentOnly, shown, isOpen, rec, ins, autoPlay, audioUrl, hasRec, hasIns, retrying, zoho, zohoOpen, canCall, onRow, onReanalyze, onZoho, onZohoChanged, onCall }: RowProps) {
+const isRunning = (status?: string | null) => status === "pending" || status === "processing";
+
+function Analysis({ call, onRetry, retrying, admin }: { call: LiveCall; onRetry?: (force: boolean, retranscribe?: boolean) => void; retrying?: boolean; admin?: boolean }) {
+  const analysis = call.analysis!;
+  if (analysis.analyzed_by === "CallingFlow MoM" && call.recording?.id) return <MinutesPanel recordingId={call.recording.id} onReanalyze={onRetry ? (r) => onRetry(true, r) : undefined} reanalyzing={!!retrying || isRunning(analysis.analysis_status)} canRetranscribe={admin} />;
+  return <CallIntelligence analysis={analysis} duration={formatDuration(call.billable_seconds)} onReanalyze={onRetry ? (r) => onRetry(true, r) : undefined} reanalyzing={!!retrying || isRunning(analysis.analysis_status)} canRetranscribe={admin} />;
+}
+
+function DesktopRow({ admin, call, agentOnly, shown, isOpen, rec, ins, autoPlay, audioUrl, hasRec, hasIns, retrying, zoho, zohoOpen, canCall, onRow, onReanalyze, onZoho, onZohoChanged, onCall }: RowProps) {
   const ps = usePlayerState();
   const outcome = outcomeOf(call);
   const name = cleanCallerName(call.client_name) ?? cleanCallerName(call.caller_name);
@@ -351,7 +387,8 @@ function DesktopRow({ call, agentOnly, shown, isOpen, rec, ins, autoPlay, audioU
       <div className="cl-avail" data-agent={agentOnly}>
         {hasRec && <span><Waveform size={15} />Recording</span>}
         {call.analysis && isSkipped(call.analysis) && <span title={call.analysis.summary ?? undefined} style={{ color: "var(--l-muted)", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{call.analysis.summary || "Skipped"}</span>}
-        {!hasRec && !(call.analysis && isSkipped(call.analysis)) && <span style={{ color: "var(--disabled)" }}>—</span>}
+        {call.analysis && !hasIns && failureNote(call.analysis) && <span style={{ color: failureNote(call.analysis)!.parked ? "var(--l-danger)" : "var(--accent-text)", minWidth: 0 }}>{failureNote(call.analysis)!.text}</span>}
+        {!hasRec && !(call.analysis && (isSkipped(call.analysis) || failureNote(call.analysis))) && <span style={{ color: "var(--disabled)" }}>—</span>}
       </div>
       <div className="cl-actions" onClick={(event) => event.stopPropagation()}>
         {zoho && <button type="button" onClick={onZoho} aria-expanded={zohoOpen} style={{ border: 0, background: "transparent", padding: 0, cursor: "pointer" }}><ZohoStatusBadge sync={zoho} /></button>}
@@ -359,23 +396,24 @@ function DesktopRow({ call, agentOnly, shown, isOpen, rec, ins, autoPlay, audioU
         {hasIns && <Button variant="outline" sm aria-expanded={isOpen} onClick={onRow}><Sparkle size={14} color="var(--accent-text)" />{isOpen ? "Hide insights" : "Insights"}</Button>}
         {/* Until the first analysis finishes, its status sits where the Insights button will appear. */}
         {isRunning(analysisState) && <span style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, color: "var(--accent-text)" }}><ArrowsClockwise size={14} className="cl-spin" />Analysis running</span>}
-        {analysisState === "failed" && call.recording?.id && <Button variant="outline" sm disabled={retrying} onClick={() => onReanalyze(false)}><ArrowsClockwise size={14} />Retry analysis</Button>}
+        {analysisState === "failed" && call.recording?.id && <Button variant="outline" sm disabled={retrying} onClick={() => onReanalyze(false)}><ArrowsClockwise size={14} />{call.analysis && failureNote(call.analysis)?.parked === false ? "Retry now" : "Retry analysis"}</Button>}
         {!hasRec && !hasIns && outcome !== "answered" && <Button variant="accent-outline" sm disabled={!canCall} title={canCall ? undefined : "Browser phone is not active"} onClick={onCall} style={{ padding: "6px 11px" }}><PhoneCall size={14} />Call back</Button>}
       </div>
     </div>
     {hasRec && shown && <Collapse open={rec}>{audioUrl ? <CallPlayer state={ps} url={audioUrl} fallbackSeconds={call.billable_seconds ?? 0} autoPlay={autoPlay} filename={call.recording?.filename} /> : <p style={{ margin: 0, height: 44, boxSizing: "border-box", padding: "0 0 16px 120px", fontSize: 12.5, color: "var(--l-muted)" }}>Preparing recording…</p>}</Collapse>}
-    {hasIns && shown && call.analysis && <Collapse open={ins}><Analysis call={call} retrying={retrying} onRetry={call.recording?.id ? onReanalyze : undefined} /></Collapse>}
+    {hasIns && shown && call.analysis && <Collapse open={ins}><Analysis call={call} retrying={retrying} admin={admin} onRetry={call.recording?.id ? onReanalyze : undefined} /></Collapse>}
     {zohoOpen && zoho && <div style={{ padding: "0 0 20px" }}><ZohoCallPanel sync={zoho} onChanged={onZohoChanged} /></div>}
   </div>;
 }
 
-function MobileRow({ call, shown, rec, ins, autoPlay, audioUrl, hasRec, hasIns, retrying, zoho, zohoOpen, canCall, onRow, onRec, onReanalyze, onZoho, onZohoChanged, onCall }: RowProps) {
+function MobileRow({ admin, call, shown, rec, ins, autoPlay, audioUrl, hasRec, hasIns, retrying, zoho, zohoOpen, canCall, onRow, onRec, onReanalyze, onZoho, onZohoChanged, onCall }: RowProps) {
   const ps = usePlayerState();
   const spd = rec && ps.playing;
   const outcome = outcomeOf(call);
   const clickable = hasRec || hasIns;
   const time = call.started_at ? timeFormat.format(new Date(call.started_at)).toLowerCase() : "—";
-  const meta = [call.agent_name, sourceOf(call), time].filter(Boolean).join(" · ");
+  const note = call.analysis && !hasIns ? failureNote(call.analysis)?.text : null;
+  const meta = [call.agent_name, sourceOf(call), time, note].filter(Boolean).join(" · ");
   return <div className="cl-mrow">
     <div className="cl-mline" data-click={clickable} onClick={clickable ? onRow : undefined}>
       <span className="cl-mico"><Direction call={call} size={17} /></span>
@@ -385,7 +423,7 @@ function MobileRow({ call, shown, rec, ins, autoPlay, audioUrl, hasRec, hasIns, 
         : outcome !== "answered" ? <button type="button" className="cl-mbtn" data-v="call" aria-label="Call back" disabled={!canCall} onClick={(event) => { event.stopPropagation(); onCall(); }} style={{ justifySelf: "end" }}><PhoneCall size={14} /></button> : <span />}
     </div>
     {hasRec && shown && <Collapse open={rec}><div style={{ padding: "2px 0 14px" }}>{audioUrl ? <CallPlayer state={ps} compact url={audioUrl} fallbackSeconds={call.billable_seconds ?? 0} autoPlay={autoPlay} filename={call.recording?.filename} /> : <p style={{ margin: 0, height: 30, fontSize: 12.5, color: "var(--l-muted)" }}>Preparing recording…</p>}</div></Collapse>}
-    {hasIns && shown && call.analysis && <Collapse open={ins}><div style={{ padding: "2px 0 16px" }}><Analysis call={call} retrying={retrying} onRetry={call.recording?.id ? onReanalyze : undefined} /></div></Collapse>}
+    {hasIns && shown && call.analysis && <Collapse open={ins}><div style={{ padding: "2px 0 16px" }}><Analysis call={call} retrying={retrying} admin={admin} onRetry={call.recording?.id ? onReanalyze : undefined} /></div></Collapse>}
     {shown && (zoho || zohoOpen) && zoho && <div className="cl-mbody">
       <button type="button" onClick={onZoho} aria-expanded={zohoOpen} style={{ border: 0, background: "transparent", padding: 0, textAlign: "left" }}><ZohoStatusBadge sync={zoho} /></button>
       {zohoOpen && <ZohoCallPanel sync={zoho} onChanged={onZohoChanged} />}

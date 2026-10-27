@@ -1,4 +1,6 @@
-// Minutes of Meeting analysis for every non-sales team (sales_agents.team != sales: hr, ops, marketing, admin, founders_office, accounts, technical). Sales calls never come through here.
+// Minutes of Meeting analysis for HR / Ops calls (sales_agents.team = hr | ops). Sales calls never come through here.
+import { analysisModel, modelParams } from "./openaiModel.js";
+
 type AnyRecord = Record<string, any>;
 
 export type ActionItem = { task: string; owner: string | null; due_date: string | null; status: "open" | "done" };
@@ -72,8 +74,8 @@ export async function analyzeMinutes(recording: AnyRecord, transcript: string, o
     method: "POST",
     headers: { Authorization: `Bearer ${openAiKey}`, "Content-Type": "application/json" },
     body: JSON.stringify({
-      model: process.env.OPENAI_ANALYSIS_MODEL || "gpt-4o-mini",
-      temperature: 0,
+      model: analysisModel(),
+      ...modelParams(),
       response_format: MINUTES_SCHEMA,
       messages: [
         { role: "system", content: MINUTES_PROMPT },

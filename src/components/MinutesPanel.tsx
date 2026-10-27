@@ -27,7 +27,7 @@ function ListCard({ label, items, empty }: { label: string; items: string[]; emp
 }
 
 /** Minutes of Meeting for an HR/Ops call. Same shell as CallIntelligence (header, segmented sections, scroller, reanalyze footer). */
-export function MinutesPanel({ recordingId, onReanalyze, reanalyzing }: { recordingId: string; onReanalyze?: (retranscribe: boolean) => void; reanalyzing?: boolean }) {
+export function MinutesPanel({ recordingId, onReanalyze, reanalyzing, canRetranscribe }: { recordingId: string; onReanalyze?: (retranscribe: boolean) => void; reanalyzing?: boolean; canRetranscribe?: boolean }) {
   const [tab, setTab] = useState<Tab>("summary");
   const desktop = useMediaQuery(DESKTOP);
   const { data, isPending, error } = useQuery<CallMinutes | null>({ queryKey: ["callMinutes", recordingId], queryFn: () => fetchCallMinutes(recordingId), staleTime: 5 * 60_000 });
@@ -69,6 +69,6 @@ export function MinutesPanel({ recordingId, onReanalyze, reanalyzing }: { record
         <div className="ci-signal"><span className="cl-labelrow">Next follow-up</span><span>{data.next_follow_up_date ?? "Not set"}</span></div>
       </div>}
     </AutoHeight>
-    {onReanalyze && <ReanalyzeFoot label="Minutes not right?" onReanalyze={onReanalyze} reanalyzing={reanalyzing} />}
+    {onReanalyze && <ReanalyzeFoot label="Minutes not right?" onReanalyze={onReanalyze} reanalyzing={reanalyzing} canRetranscribe={canRetranscribe} />}
   </div>;
 }

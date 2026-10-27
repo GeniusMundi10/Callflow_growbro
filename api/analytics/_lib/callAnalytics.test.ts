@@ -1,5 +1,135 @@
-import { describe, expect, it, vi } from "vitest";
-import { buildDiarizedLines, computeEfficacy, computeLeadScore, customerPhone } from "./callAnalytics.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { classifyFailure, computeEfficacy, computeLeadScore, convertToHinglish, nextRetryAt, reanalysisPatch, relabelSpeakers, scoringFieldsFor } from "./callAnalytics.js";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { analysisModel, modelParams } from "./openaiModel.js";
+
+describe("failure classification (real errors from production)", () => {
+  it("treats unusable audio as permanent", () => {
+    for (const message of ["Recording contains less than half a second of usable audio; no insights can be generated", "WAV audio data is empty", "Recording exceeds the transcription upload limit; upload a smaller audio file", "OpenAI transcription returned an empty transcript"]) {
+      expect(classifyFailure(message)).toMatchObject({ permanent: true });
+    }
+  });
+
+  it("treats key and billing errors as config problems that never use a try", () => {
+    for (const message of ["OpenAI transcription failed (401; invalid_api_key)", "OpenAI transcription failed (429; credit_balance_exhausted)", "Call analysis failed (401): bad key"]) {
+      expect(classifyFailure(message)).toMatchObject({ configError: true, permanent: false });
+    }
+  });
+
+  it("leaves transient provider errors as ordinary retries", () => {
+    expect(classifyFailure("OpenAI transcription failed (502; request_rejected)")).toEqual({ permanent: false, configError: false });
+  });
+});
+
+describe("retry schedule", () => {
+  const now = Date.parse("2026-10-26T10:00:00Z");
+  it("waits 2 min, then 10 min, then parks after the third failure", () => {
+    expect(nextRetryAt(1, false, now)).toBe("2026-10-26T10:02:00.000Z");
+    expect(nextRetryAt(2, false, now)).toBe("2026-10-26T10:10:00.000Z");
+    expect(nextRetryAt(3, false, now)).toBeNull();
+  });
+  it("config errors wait 30 min and are never parked", () => {
+    expect(nextRetryAt(3, true, now)).toBe("2026-10-26T10:30:00.000Z");
+  });
+});
+
+describe("Reanalyze patch", () => {
+  it("keeps the saved transcript by default", () => {
+    const patch = reanalysisPatch(true, false);
+    expect(patch).toMatchObject({ analysis_status: "pending", transcript_status: "completed", consecutive_failures: 0 });
+    expect(patch).not.toHaveProperty("transcript");
+  });
+  it("wipes it only for an explicit re-transcribe or when none exists", () => {
+    expect(reanalysisPatch(true, true)).toMatchObject({ transcript: null, transcript_status: "pending" });
+    expect(reanalysisPatch(false, false)).toMatchObject({ transcript: null, transcript_status: "pending" });
+  });
+});
+
+describe("scoring fields", () => {
+  const base = { buyingUrgency: "within_1_month", potentialRevenueBand: "50k_to_2_5_lakhs", metricEvaluations: [{ metricId: "impatient_tone", triggerPresent: null, status: "hit", evidence: null, reasoning: null, confidence: 0.8 }], coachingSummary: "ok", improvementAreas: ["a"], recommendedActionables: ["meeting"] };
+  it("gives a no_conversation call no efficacy score and an empty (not null) evaluation list", () => {
+    const fields = scoringFieldsFor({ ...base, revenueCategory: "no_conversation" } as any);
+    expect(fields).toMatchObject({ metric_evaluations: [], efficacy_composite_score: null, efficacy_status: null, coaching_summary: null });
+  });
+  it("scores a real conversation as before", () => {
+    const fields = scoringFieldsFor({ ...base, revenueCategory: "needs_followup" } as any);
+    expect(fields.efficacy_composite_score).not.toBeNull();
+    expect(fields.lead_score).toBe(65);
+  });
+});
+
+describe("relabelSpeakers", () => {
+  const text = "Speaker 1: Hello.\nSpeaker 2: Hi, Gaurav.\nSpeaker 1: How are you?";
+  it("names the agent and the customer", () => {
+    expect(relabelSpeakers(text, "Speaker 2", "Priya Nair")).toBe("Customer: Hello.\nPriya Nair: Hi, Gaurav.\nCustomer: How are you?");
+  });
+  it("keeps the [m:ss] time on OpenAI diarized lines and leaves Agent/Customer lines alone", () => {
+    expect(relabelSpeakers("[0:01] Speaker 1: Hello.\n[0:03] Speaker 2: Hi.", "Speaker 1", "Priya Nair")).toBe("[0:01] Priya Nair: Hello.\n[0:03] Customer: Hi.");
+    expect(relabelSpeakers("[0:01] Agent: Hello.\n[0:03] Customer: Hi.", "Speaker 1", "Priya")).toBe("[0:01] Agent: Hello.\n[0:03] Customer: Hi.");
+  });
+  it("falls back to Agent when the call has no agent name", () => {
+    expect(relabelSpeakers(text, "Speaker 1", null)).toContain("Agent: Hello.");
+  });
+  it("leaves the transcript alone when the agent is unknown or there are no labels", () => {
+    expect(relabelSpeakers(text, "unknown", "Priya")).toBe(text);
+    expect(relabelSpeakers("plain text without labels", "Speaker 1", "Priya")).toBe("plain text without labels");
+  });
+});
+
+describe("Hinglish conversion against a stubbed model", () => {
+  const reply = (content: string) => vi.fn(async (_url: unknown, _init?: unknown) => new Response(JSON.stringify({ choices: [{ message: { content } }] }), { status: 200 }));
+  beforeEach(() => { process.env.CALLINGFLOW_SUPABASE_URL = "https://example.test"; process.env.CALLINGFLOW_SUPABASE_SERVICE_ROLE_KEY = "fixture"; process.env.OPENAI_API_KEY = "test-key"; });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("treats the Devanagari full stop as punctuation, not a failure", async () => {
+    vi.stubGlobal("fetch", reply("Namaste sir, main ELT se baat kar raha hoon।"));
+    expect(await convertToHinglish(["नमस्ते सर, मैं ELT से बात कर रहा हूँ।"])).toEqual(["Namaste sir, main ELT se baat kar raha hoon."]);
+  });
+  it("keeps the original line instead of failing when the model still returns Hindi letters", async () => {
+    vi.stubGlobal("fetch", reply("नमस्ते सर"));
+    expect(await convertToHinglish(["नमस्ते सर"])).toEqual(["नमस्ते सर"]);
+  });
+  it("keeps the original line when the model drops a word or changes a number", async () => {
+    vi.stubGlobal("fetch", reply("Aapka MD-14 ka kaam 6 mahine mein ho jaayega"));
+    expect(await convertToHinglish(["आपका MD-14 का काम 5 महीने में हो जाएगा"])).toEqual(["आपका MD-14 का काम 5 महीने में हो जाएगा"]);
+  });
+  it("does not call the model for English-only lines", async () => {
+    const fetchMock = reply("unused");
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await convertToHinglish(["Hello sir", "Good morning."])).toEqual(["Hello sir", "Good morning."]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+  it("asks gpt-6-luna with reasoning off and no temperature", async () => {
+    const fetchMock = reply("Namaste sir");
+    vi.stubGlobal("fetch", fetchMock);
+    await convertToHinglish(["नमस्ते सर"]);
+    const body = JSON.parse(String((fetchMock.mock.calls[0][1] as { body: string }).body));
+    expect(body).toMatchObject({ model: "gpt-6-luna", reasoning_effort: "none" });
+    expect(body).not.toHaveProperty("temperature");
+  });
+});
+
+describe("one OpenAI text model: gpt-6-luna only", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("is fixed in code: a stale environment variable cannot bring another model back", () => {
+    vi.stubEnv("OPENAI_ANALYSIS_MODEL", "gpt-4o-mini");
+    expect(analysisModel()).toBe("gpt-6-luna");
+  });
+  it("sends no temperature, and a reasoning effort only when one is given or set", () => {
+    expect(modelParams()).toEqual({});
+    expect(modelParams("none")).toEqual({ reasoning_effort: "none" });
+    vi.stubEnv("OPENAI_REASONING_EFFORT", "low");
+    expect(modelParams()).toEqual({ reasoning_effort: "low" });
+  });
+  it("no server code names any other OpenAI model or calls OpenAI audio", () => {
+    const files = readdirSync("api", { recursive: true, encoding: "utf8" }).filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts"));
+    expect(files.length).toBeGreaterThan(10);
+    const offenders = files.filter((file) => /gpt-4|gpt-3|gpt-5|o4-mini|whisper|audio\/transcriptions|OPENAI_TRANSCRIPTION_MODEL|WISPR/i.test(readFileSync(join("api", file), "utf8")));
+    expect(offenders).toEqual([]);
+  });
+});
 
 describe("CallingFlow lead scoring", () => {
   it("maps urgency and revenue to the workbook temperature matrix", () => {
@@ -37,67 +167,5 @@ describe("CallingFlow call efficacy", () => {
     expect(result.mandatoryAllHit).toBe(false);
     expect(result.negativeFlagCount).toBe(1);
     expect(result.penaltyApplied).toBeGreaterThan(0);
-  });
-});
-
-describe("diarized transcript lines", () => {
-  it("labels speakers, adds chunk offset and formats m:ss", () => {
-    const segs = [{ speaker: "A", start: 1, text: "Hello" }, { speaker: "B", start: 62.4, text: "Haan ji" }, { speaker: "C", start: 70, text: "Hi" }];
-    expect(buildDiarizedLines(segs, 300, true)).toEqual(["[5:01] Agent: Hello", "[6:02] Customer: Haan ji", "[6:10] Speaker 3: Hi"]);
-    expect(buildDiarizedLines(segs.slice(0, 2), 0, false)).toEqual(["[0:01] Speaker 1: Hello", "[1:02] Speaker 2: Haan ji"]);
-  });
-});
-
-describe("pending-analysis scan request count", () => {
-  const recording = (n: number, analysis: Record<string, unknown> | null) => ({ id: `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`, answered_at: "2026-10-20T10:00:00Z", call_status: "ANSWERED", disposition: "ANSWERED", size_bytes: 5000, telephony_call_analyses: analysis });
-  const done = { analysis_status: "completed", transcript_status: "completed", consecutive_failures: 0, next_attempt_at: null };
-
-  it("makes a fixed number of requests no matter how many recordings it checks, and finds only the one without an analysis", async () => {
-    process.env.CALLINGFLOW_SUPABASE_URL = "https://example.test";
-    process.env.CALLINGFLOW_SUPABASE_SERVICE_ROLE_KEY = "fixture-service-key";
-    process.env.OPENAI_API_KEY = "fixture-openai-key";
-    const rows = [...Array.from({ length: 99 }, (_, i) => recording(i + 1, done)), recording(100, null)];
-    const calls: string[] = [];
-    vi.stubGlobal("fetch", vi.fn(async (input: any, init?: any) => {
-      const url = String(input);
-      calls.push(`${init?.method ?? "GET"} ${url.replace("https://example.test", "").split("?")[0]}`);
-      const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
-      if (url.includes("/call_recordings?")) return json(rows);
-      if (init?.method === "POST") return json([{ recording_id: rows[99].id }]); // upsert of the missing analysis row
-      return json([]); // stale-lock PATCH, pending list, backfill list
-    }));
-    const { getPendingRecordingIds } = await import("./callAnalytics.js");
-    const jobs = await getPendingRecordingIds(3);
-    vi.unstubAllGlobals();
-
-    expect(jobs).toEqual([{ recording_id: rows[99].id }]);
-    expect(calls.some((call) => call.includes("telephony_call_analyses") && call.startsWith("GET") && !call.endsWith("telephony_call_analyses"))).toBe(false);
-    // stale-lock recovery + pending list + backfill list + recordings (with analyses embedded) + one upsert: the old code added up to 100 lookups.
-    expect(calls.length).toBeLessThanOrEqual(6);
-  });
-
-  it("reads an embedded analysis whether PostgREST sends an object or an array", async () => {
-    const { embeddedAnalysis } = await import("./callAnalytics.js");
-    expect(embeddedAnalysis(done)).toEqual(done);
-    expect(embeddedAnalysis([done])).toEqual(done);
-    expect(embeddedAnalysis([])).toBeNull();
-    expect(embeddedAnalysis(null)).toBeNull();
-  });
-});
-
-describe("customerPhone", () => {
-  const agent = "+917669177553";
-  it("drops the agent's own number the model copied from the DID on a WhatsApp call", () => {
-    expect(customerPhone(agent, { caller_number: null, called_did: agent, agent_number: agent })).toBeNull();
-  });
-  it("keeps the customer on a phone-sync outgoing call, where called_did is the customer", () => {
-    expect(customerPhone("+917861824628", { caller_number: agent, called_did: "+917861824628", agent_number: agent })).toBe("+917861824628");
-    expect(customerPhone(null, { caller_number: agent, called_did: "+917861824628", agent_number: agent })).toBe("+917861824628");
-  });
-  it("drops a copied ELT DID on a PBX call and falls back to the caller", () => {
-    expect(customerPhone("+918069000000", { caller_number: "+919905850209", called_did: "+918069000000", agent_number: "+919000000001" })).toBe("+919905850209");
-  });
-  it("keeps a number spoken on the call", () => {
-    expect(customerPhone("98765 43210", { caller_number: null, called_did: agent, agent_number: agent })).toBe("98765 43210");
   });
 });

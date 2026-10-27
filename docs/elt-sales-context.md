@@ -1,6 +1,6 @@
 # ELT sales context (for call analysis)
 
-Generated from `api/analytics/_lib/eltContext.ts`: edit the TS, then regenerate. Source: ELT internal training decks; committed to the repo. Not wired into any prompt.
+Source: ELT internal training decks. Used in the analysis prompt via `api/analytics/_lib/eltContext.ts` (a copy of the text blocks below: edit both together; set `ANALYSIS_ELT_CONTEXT=off` to disable).
 
 ## 0. About ELT
 
@@ -107,4 +107,3 @@ Evidence for MANDATORY metrics (taught on every call): Need discovery (every dec
 Contextual only: references, case studies, similar clients, upselling, fear, legal benefits (taught as situational), price justification/negotiation (only when price comes up).
 Rules of thumb: listen first; never assume the requirement; never guess a regulatory answer; never promise outcomes; acknowledge every message; specific timelines; follow up with context.
 ```
-

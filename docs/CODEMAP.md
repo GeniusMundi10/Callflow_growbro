@@ -3,6 +3,7 @@
 > Read this first. 10-minute orientation. Source of truth for *where things live*.
 > Keep it current: run `npm run map:check` after any pull/merge/new file (see "Keeping this fresh").
 > Ledger revamp steps 1-5 + mobile sync activity (per-call queue, counters, animations; `?only=sync&sim=1` in dev-shell.html) + admin Operations overview (tokens, primitives, shell, agent calling desk + incoming overlay, call logs + intelligence, `/admin` overview with hour chart, 7-day max range) 2026-10-19. WhatsApp recorder module (android/recorder) 2026-10-20. Sync rejection + recorder scope/naming 2026-10-20. Lead Journey (admin Clients / agent Contacts rebuilt, stored lead owner + reassignment history, Playwright e2e) 2026-10-22. Last full audit: 2026-10-17 (per-call Reanalyze on /api/analytics/retry; 5 s mobile sync, unified recording names, folder-driven import; username login added; HR/Ops teams + Minutes of Meeting analysis) @ `origin/main` (v1.8.0, Play release prep) merged with the performance pass (shared layout, query hooks, code splitting, day-wise call paging) + signup teams (marketing/admin/founders_office/accounts/technical, all on the MoM route) (2026-10-27) (branch `Rumman/fixes`).
+> Last full audit: 2026-10-27 (merged origin/main: ElevenLabs Scribe, skip filter, 3-try retries, pgmq worker, retry-failed, callerNameFor; Lead Journey replaces Clients/Contacts; Reanalyze = Retranscribe (admin) / Reanalyze / Cancel; skipped calls show Summary + Transcript only). Earlier: 2026-10-26 (WhatsApp call number/direction from notification listener, app 1.8.1; analytics: 3-try capped retries, skip-before-paying filters, ElevenLabs Scribe provider, gpt-6-luna for all OpenAI text calls, Reanalyze reuses transcript, call-log status UI; pgmq queue + worker, ffmpeg long-call split, ELT context in analysis prompt; earlier: 2026-10-17 (per-call Reanalyze on /api/analytics/retry; 5 s mobile sync, unified recording names, folder-driven import; username login added; HR/Ops teams + Minutes of Meeting analysis) @ `origin/main` (v1.8.0, Play release prep) merged with the performance pass (shared layout, query hooks, code splitting, day-wise call paging) (branch `Rumman/fixes`).)
 
 ## 1. What it is
 A browser + Android softphone and call-ops console for ELT Corporate sales agents.
@@ -37,7 +38,8 @@ flowchart LR
     RT[routing_sync_worker.py]
   end
   AST[Asterisk\ntelephone.eltcorporate.com]
-  OAI[OpenAI / Wispr Flow]
+  OAI[OpenAI gpt-6-luna]
+  EL[ElevenLabs Scribe]
   ZOHO[Zoho CRM]
 
   LIB -- "REST/RPC with user JWT (RLS)" --> SB
@@ -46,6 +48,7 @@ flowchart LR
   PLUG <--> LIB
   A1 & A2 & A3 & A4 & A5 & A6 -- "service-role key" --> SB
   A4 --> OAI
+  A4 --> EL
   A5 --> ZOHO
   UP -- "CDR + WAV upload" --> SB
   EV -- "CDR/CEL events" --> SB
@@ -93,15 +96,17 @@ Provider order (App.tsx): `QueryClient > BrowserRouter > Toast > Auth > SetupGat
 | `/api/operations/health` | GET | admin JWT (`CALLINGFLOW_ADMIN_EMAIL`) | Sanitized pipeline counts (uploads, transcripts, route sync) |
 | `/api/analytics/analyze` | POST | integration secret | Process one recording now |
 | `/api/analytics/webhook` | POST | integration secret | Enqueue/process on upload event |
-| `/api/analytics/process-pending` | GET/POST | `CRON_SECRET` — **cron every minute** | Claims pending/failed-retryable recordings, runs pipeline (max 120 s). Its idle scan is 1 recordings request with each recording's analysis embedded (`getPendingRecordingIds`), not one lookup per recording (was ~147k requests/day, 2026-10-21) |
-| `/api/analytics/retry` | POST | user JWT (admin or the recording's own agent) | Retry one recording's analysis; `force:true` = **Reanalyze** a completed one (`resetForReanalysis`: clears transcript, re-transcribes; 60 s cooldown → 409). Call logs "Reanalyze" button |
+| `/api/analytics/worker` | GET/POST | `CRON_SECRET` (Bearer) | **Queue worker**, woken by the DB (`pg_net`) when a recording is queued: leases ONE job from the `call_analysis` pgmq queue, runs `processRecording` with a 100 s budget, then archives it or (out of time, progress saved) re-queues it at once. ≤ 6 at a time (cap in `analysis_queue_read`) |
+| `/api/analytics/process-pending` | GET/POST | `CRON_SECRET` — cron (still every minute until the queue is verified, then `*/10`) | **Slow sweep**: re-wakes queue workers, then claims pending/failed-retryable/stale rows and runs them (max 120 s). Safety net for retries on backoff, stale locks, uploads that never reached the queue |
+| `/api/analytics/retry` | POST | user JWT (admin or the recording's own agent) | Retry one recording's analysis; `force:true` = **Reanalyze** a completed one (`resetForReanalysis`: keeps the saved transcript, only the analysis re-runs; admin-only `retranscribe:true` wipes it; 60 s cooldown → 409). A plain Retry on a parked call (3 tries used) gives it 3 more. Call logs "Reanalyze" button |
+| `/api/analytics/retry-failed` | POST | user JWT (admin only) | Admin button on Call logs: every call of today (IST) whose analysis failed goes back to pending (fresh 3 tries), is queued in pgmq and the workers are woken once. Locally (no `VERCEL` env) it runs 5 inline instead, because the queue wakes the production workers |
 | `/api/analytics/status/[recording_id]` | GET | – | Public-safe analysis status/result |
 | `/api/analytics/health` | GET | – | Liveness |
 | `/api/zoho/sync-pending` | GET/POST | cron — **every minute** | `runSync`: pushes call logs to Zoho (max 60 s) |
 | `/api/zoho/recording` | GET | HMAC signature | Signed redirect to private Supabase recording (link placed in Zoho) |
 | `/api/zoho/health` | GET | – | Config presence flags |
 
-Shared: `api/_lib/nativeCors.ts` (CORS for the Capacitor origin), `api/zoho/_lib/*`, `api/analytics/_lib/callAnalytics.ts`.
+Shared: `api/_lib/nativeCors.ts` (CORS for the Capacitor origin), `api/zoho/_lib/*`, `api/analytics/_lib/callAnalytics.ts` (+ `audioConvert.ts` ffmpeg decode, `eltContext.ts` prompt context, `minutes.ts`, `adminAuth.ts` (admin check for retry-failed), `openaiModel.ts` single OpenAI text model `gpt-6-luna`, `callFilter.ts` skip-before-paying checks, `elevenLabs.ts` Scribe provider with speaker labels). Retries: 3 tries (2 min, 10 min, then parked = "Needs attention", only the Retry button restarts it); Reanalyze keeps the saved transcript.
 Dev/typecheck: `npm run typecheck:api` (tsconfig.api.json). Handlers are plain `(req, res)`; no framework.
 
 ## 5. Core flows
@@ -113,9 +118,11 @@ single-tab ownership via localStorage lock `callingflow-webrtc-lock:<agent>` (15
 **Call record ingestion.** Asterisk → `ops/telephony_event_sync.py` (CDR/CEL → `telephony_cdr_records`, dedupes duplicates) and
 `ops/recording_uploader.py` (WAV → bucket `call-recordings` + `call_recordings` row) → `telephony_call_identities`.
 
-**Analytics.** Upload → cron `process-pending` (or webhook/analyze) → claim row → download WAV → transcribe (OpenAI
-`gpt-4o-transcribe` or Wispr Flow; resumable chunks) → romanize Indic text → GPT analysis (sales fields, lead score, efficacy
-metrics from `docs/call-scoring-rules.md`) → `telephony_call_analyses`. Pure scoring logic is in `callAnalytics.ts` (tested).
+**Analytics.** Upload finalize (`api/mobile/import.ts` / webhook → `enqueueRecording`) → row + `pushJob` → pgmq queue `call_analysis` (migration `20261026120000_call_analysis_queue`; RPC wrappers `analysis_queue_*`) → `analysis_wake_workers()` posts to `/api/analytics/worker` via `pg_net` (needs vault secrets `analysis_worker_url`/`analysis_worker_secret`; no-op without them) → worker: claim row → download → transcribe (ElevenLabs Scribe only: ≤5 min = the original file in one request; longer = decoded by `ffmpeg-static` (`_lib/audioConvert.ts`), cut into 5 min pieces with a 30 s overlap (`_lib/scribeChunks.ts`), sent one at a time, speakers matched through the overlap, each finished piece checkpointed in `transcription_checkpoint` v3 (`_lib/scribeLong.ts`)) → Hinglish conversion with a per-line check (`_lib/hinglish.ts`) → GPT analysis (sales fields, lead score, efficacy metrics from `docs/call-scoring-rules.md`, prompt extended with `_lib/eltContext.ts` = `docs/elt-sales-context.md`; `sanitizeAnalysis` drops evidence-less "negative" flags and fixes follow-up dates; phone = `customerNumber`) → `telephony_call_analyses`. **Time budget:** every run has `RUN_BUDGET_MS` (100 s of Vercel's 120 s): no transcription piece starts unless ~40 s remain, no analysis unless ~40 s; otherwise progress is saved, the row stays `pending` and the worker re-queues it immediately. OpenAI 429 billing errors (`credit_balance_exhausted`) retry in 30 min WITHOUT counting toward the 6 attempts. If the queue is not installed, `pushJob` fails silently and the sweep still processes the row. Pure scoring logic is in `callAnalytics.ts` (tested).
+
+**Signup username picker.** Signup form order: email -> full name -> username -> mobile -> team -> password. Anon RPCs `username_suggestions(name,email)` and `username_available(username)` (migration `20261017130000_signup_username_picker`; `auth.ts` `usernameSuggestions`/`usernameAvailable`) prefill/validate live; the submit button stays disabled until the username is available and all fields validate. `/api/auth/register` re-checks availability (409 if taken) and sends `username` in auth metadata; `user_profiles_autocreate` uses it, falling back to `pick_username` on a race. Deploy the migration BEFORE the API/UI (the endpoint fails closed if the RPC is missing).
+
+**HR / Ops teams (MoM).** Signup has a Team select (sales/hr/ops) -> auth metadata `team` -> `sales_agents.team` (trigger, migration `20261017120000_hr_ops_minutes`). Login role stays `sales_agent` (same desk); `User.team` carries the team. In `processRecording`, after transcription, `agentTeam(recording.agent_name)` routes hr/ops calls to `api/analytics/_lib/minutes.ts` (`analyzeMinutes`/`normalizeMinutes`) -> `telephony_call_minutes`; the analysis row is completed with `analyzed_by = "CallingFlow MoM"` and `metric_evaluations = []` (non-null so the scoring-backfill sweep skips it). Call logs show `MinutesPanel` instead of the sales insights. Lookup failure falls back to the sales analysis. Not yet: Zoho sync is not gated by team, admin UI to change a team (SQL), cross-call next-steps page.
 
 **Signup username picker.** Signup form order: email -> full name -> username -> mobile -> team -> password. Anon RPCs `username_suggestions(name,email)` and `username_available(username)` (migration `20261017130000_signup_username_picker`; `auth.ts` `usernameSuggestions`/`usernameAvailable`) prefill/validate live; the submit button stays disabled until the username is available and all fields validate. `/api/auth/register` re-checks availability (409 if taken) and sends `username` in auth metadata; `user_profiles_autocreate` uses it, falling back to `pick_username` on a race. Deploy the migration BEFORE the API/UI (the endpoint fails closed if the RPC is missing).
 
@@ -229,6 +236,8 @@ Android library module = a trimmed copy of CallVault (github.com/Ph1nt0m-oss/Cal
 ### `supabase/migrations/` (newest schema changes; add new ones here)
 `20261009043000_durable_browser_ownership` · `20261009044000_prefer_web_ownership` · `20261009050500_resumable_transcription` · `20261009072000_elt_self_registration` · `20261009105000_routing_queue_and_website_number` · `20261009105100_website_number_landline_format` · `20261012090000_realtime_invalidation` · `20261012100000_call_change_feed` · `20261013100000_agent_company_phone` · `20261012120000_user_profiles_username` · `20261017120000_hr_ops_minutes` · `20261017130000_signup_username_picker` · `20261022120000_lead_assignment` (lead owner column, history table, `lead_assignments`/`reassign_lead` RPCs) · `20261027120000_signup_teams` (team check widened to marketing/admin/founders_office/accounts/technical; signup trigger)
 ### `docs/` — `zoho-crm-integration.md`, `call-analytics.md`, `call-scoring-rules.md`, `operations-health.md`, `mobile-recording-upload-reference.md`, and SQL: `callflow_zoho_integration`, `telephony-call-identity`, `telephony-call-scoring`, `telephony_call_analyses`, `mobile-recordings-bucket`.
+### Tests & tooling
+`e2e/lead-journey.spec.ts` + `playwright.config.ts` (Playwright, Lead Journey flows; run with `npx playwright test`, excluded from `npm test`) · `scripts/check-codemap.mjs` (`npm run map:check`) · `src/components/ViewportProbe.tsx` (dev-only viewport readout) · `docs/mobile-pickup-fix.md` (mobile pickup write-up). `android/recorder/**` is documented as a module in the section above, not file by file.
 ### Root config
 `vercel.json` (SPA rewrite, function limits, 2 crons) · `vite.config.ts` (vendor chunk groups: react, query, supabase, sip) · `capacitor.config.ts` · `tsconfig.{app,node,api}.json` · `.oxlintrc.json` · `.env.example`. `README.md` is **outdated — ignore**.
 
@@ -237,7 +246,7 @@ Android library module = a trimmed copy of CallVault (github.com/Ph1nt0m-oss/Cal
 
 ## 9. Env vars
 Client: `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`, `VITE_ZOHO_CRM_URL`.
-Server: `CALLINGFLOW_SUPABASE_URL`, `CALLINGFLOW_SUPABASE_SERVICE_ROLE_KEY` (fallbacks `SUPABASE_*`), `CALLINGFLOW_ADMIN_EMAIL`, `CALLINGFLOW_INTEGRATION_SECRET`/`ANALYTICS_WEBHOOK_SECRET`, `CRON_SECRET`, `WEBRTC_ENDPOINT_PASSWORD`, `OPENAI_API_KEY`, `OPENAI_ANALYSIS_MODEL`, `OPENAI_TRANSCRIPTION_MODEL`, `WISPR_FLOW_API_KEY/URL`, `CALLINGFLOW_TRANSCRIPTION_PROVIDER`, `CALLFLOW_ZOHO_*` (see `.env.example`).
+Server: `CALLINGFLOW_SUPABASE_URL`, `CALLINGFLOW_SUPABASE_SERVICE_ROLE_KEY` (fallbacks `SUPABASE_*`), `CALLINGFLOW_ADMIN_EMAIL`, `CALLINGFLOW_INTEGRATION_SECRET`/`ANALYTICS_WEBHOOK_SECRET`, `CRON_SECRET`, `WEBRTC_ENDPOINT_PASSWORD`, `OPENAI_API_KEY`, `OPENAI_REASONING_EFFORT`, `ELEVENLABS_API_KEY`, `ELEVENLABS_STT_MODEL`, `ELEVENLABS_KEYTERMS`, `ANALYSIS_FILTER`, `ANALYSIS_MIN_SECONDS`, `ANALYSIS_MIN_SPEECH_SHARE`, `CALLFLOW_ZOHO_*` (see `.env.example`).
 
 ## 10. Where does a new feature go? / collision hot-spots
 - New admin page → `pages/admin/` (no `DashboardLayout` wrapper: the layout route provides it), `lazy()` route inside the role's layout route in `App.tsx`, title in `TITLES` (`DashboardLayout.tsx`), link in `Sidebar.tsx` (+`MobileNav.tsx`). Its data → a `useQuery` hook / query options (`lib/queries.ts`), plus its key in `TOPIC_QUERIES` (`liveData.ts`) if realtime should refresh it.

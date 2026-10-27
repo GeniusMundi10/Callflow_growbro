@@ -48,19 +48,19 @@ function parseTranscript(text: string) {
 const isCustomer = (s: string) => /customer|caller|client|speaker\s?2/i.test(s);
 
 /** What Reanalyze opens: redo the speech-to-text too, redo only the analysis on the saved transcript, or back out. */
-export function ReanalyzeChoices({ onPick, onCancel, small, picked }: { onPick: (retranscribe: boolean) => void; onCancel: () => void; small?: boolean; picked?: boolean | null }) {
+export function ReanalyzeChoices({ onPick, onCancel, small, picked, canRetranscribe = true }: { onPick: (retranscribe: boolean) => void; onCancel: () => void; small?: boolean; picked?: boolean | null; canRetranscribe?: boolean }) {
   const s = small ? { height: 34, fontSize: 12.5, padding: "0 12px", borderRadius: 8, gap: 6 } : undefined;
   const busy = picked != null; // once an option is picked every button locks and the picked one shows the running state
   const spin = <ArrowsClockwise size={14} className="cl-spin" />;
   return <span className="ci-choices" role="group" aria-label="Reanalyze options" aria-busy={busy || undefined}>
-    <Button variant="outline" onClick={() => onPick(true)} disabled={busy} style={{ ...s, "--i": 0 } as CSSProperties}>{picked === true && spin}{picked === true ? "Retranscribing…" : "Retranscribe"}</Button>
+    {canRetranscribe && <Button variant="outline" onClick={() => onPick(true)} disabled={busy} style={{ ...s, "--i": 0 } as CSSProperties}>{picked === true && spin}{picked === true ? "Retranscribing…" : "Retranscribe"}</Button>}
     <Button variant="outline" onClick={() => onPick(false)} disabled={busy} style={{ ...s, "--i": 1 } as CSSProperties}>{picked === false ? spin : <ArrowsClockwise size={14} />}{picked === false ? "Reanalyzing…" : "Reanalyze"}</Button>
     <Button variant="outline" onClick={onCancel} disabled={busy} style={{ ...s, "--i": 2 } as CSSProperties}>Cancel</Button>
   </span>;
 }
 
 /** The footer button: first click swaps it for the three choices; picking one keeps them on screen, locked, until the run ends. */
-export function ReanalyzeFoot({ label, onReanalyze, reanalyzing }: { label: string; onReanalyze: (retranscribe: boolean) => void; reanalyzing?: boolean }) {
+export function ReanalyzeFoot({ label, onReanalyze, reanalyzing, canRetranscribe }: { label: string; onReanalyze: (retranscribe: boolean) => void; reanalyzing?: boolean; canRetranscribe?: boolean }) {
   const [choosing, setChoosing] = useState(false);
   const [picked, setPicked] = useState<boolean | null>(null);
   const wasRunning = useRef(false);
@@ -69,7 +69,7 @@ export function ReanalyzeFoot({ label, onReanalyze, reanalyzing }: { label: stri
     wasRunning.current = !!reanalyzing;
   }, [reanalyzing]);
   return <div className="ci-foot"><span>{label}</span>{choosing || picked != null
-    ? <ReanalyzeChoices small picked={picked} onPick={(r) => { setPicked(r); onReanalyze(r); }} onCancel={() => setChoosing(false)} />
+    ? <ReanalyzeChoices small picked={picked} canRetranscribe={canRetranscribe} onPick={(r) => { setPicked(r); onReanalyze(r); }} onCancel={() => setChoosing(false)} />
     : <Button variant="outline" onClick={() => setChoosing(true)} disabled={reanalyzing} style={{ height: 34, fontSize: 12.5, padding: "0 12px", borderRadius: 8, gap: 6 }}><ArrowsClockwise size={14} className={reanalyzing ? "cl-spin" : undefined} />{reanalyzing ? "Reanalyzing…" : "Reanalyze"}</Button>}</div>;
 }
 
@@ -78,7 +78,7 @@ export const FILTER_ANALYST = "CallingFlow Filter";
 export const isSkipped = (analysis: { analyzed_by?: string | null }) => analysis.analyzed_by === FILTER_ANALYST;
 const SKIPPED_TABS = TABS.filter((t) => t.value === "summary" || t.value === "transcript");
 
-export function CallIntelligence({ analysis, duration, onReanalyze, reanalyzing }: { analysis: Analysis; duration: string; onReanalyze?: (retranscribe: boolean) => void; reanalyzing?: boolean }) {
+export function CallIntelligence({ analysis, duration, onReanalyze, reanalyzing, canRetranscribe }: { analysis: Analysis; duration: string; onReanalyze?: (retranscribe: boolean) => void; reanalyzing?: boolean; canRetranscribe?: boolean }) {
   // The last tab sticks for the session, so moving between calls keeps you on the section you were reading.
   const [tabState, setTabState] = useState<Tab>(() => { try { return (sessionStorage.getItem("ci-tab") as Tab | null) ?? "lead"; } catch { return "lead"; } });
   const skipped = isSkipped(analysis);
@@ -156,6 +156,6 @@ export function CallIntelligence({ analysis, duration, onReanalyze, reanalyzing 
       </div>}
       {tab === "summary" && <p className="ci-summary">{analysis.summary || "Summary not available for this recording."}</p>}
     </AutoHeight>
-    {onReanalyze && <ReanalyzeFoot label="Analysis not right?" onReanalyze={onReanalyze} reanalyzing={reanalyzing} />}
+    {onReanalyze && <ReanalyzeFoot label="Analysis not right?" onReanalyze={onReanalyze} reanalyzing={reanalyzing} canRetranscribe={canRetranscribe} />}
   </div>;
 }

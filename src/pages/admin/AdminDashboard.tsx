@@ -302,6 +302,8 @@ function PipelineCard({ health, loading, error, onRefresh, desktop }: { health: 
       <div style={{ display: "flex", flexWrap: "wrap", gap: desktop ? "10px 32px" : "6px 20px", paddingTop: 14, fontSize: 13, color: "var(--l-muted)" }}>
         <span>{recordingFailed} recording failure{recordingFailed === 1 ? "" : "s"}</span><span>{analysisFailed} analytics failure{analysisFailed === 1 ? "" : "s"}</span>
         <span>{health.analytics.scheduled_retries} scheduled analytics {health.analytics.scheduled_retries === 1 ? "retry" : "retries"}</span>
+        <span style={health.analytics.parked ? { color: "var(--accent-text)", fontWeight: 600 } : undefined}>{health.analytics.parked} need attention (3 tries used)</span>
+        <span>{health.analytics.skipped} skipped (nothing to analyse)</span>
         <span>Last call {health.freshness.last_call_at ? new Date(health.freshness.last_call_at).toLocaleString("en-IN") : "not available"}</span>
       </div>
     </>}

@@ -128,7 +128,8 @@ export default function AdminDashboard() {
         <div style={{ display: "flex", height: desktop ? 16 : 12, gap: 3 }} role="img" aria-label={`${stats.answeredN} answered, ${stats.missedN} missed, ${stats.failedN} failed`}>
           {[[stats.answeredN, "var(--ink)"], [stats.missedN, "var(--accent)"], [stats.failedN, FAILED_FILL]].map(([n, bg], i) => n ? <div key={i} style={{ width: `${(Number(n) / total) * 100}%`, background: String(bg), borderRadius: 3 }} /> : null)}
         </div>
-        <div style={{ display: "grid", gridTemplateColumns: desktop ? `${total ? (stats.answeredN / total) * 100 : 33}% ${total ? (stats.missedN / total) * 100 : 33}% ${total ? (stats.failedN / total) * 100 : 33}%` : "repeat(3,1fr)", gap: desktop ? 0 : 8 }}>
+        {/* Columns follow each outcome's share of the bar, but never shrink below their own label (a 0% column would overlap its neighbour). */}
+        <div style={{ display: "grid", gridTemplateColumns: desktop ? [stats.answeredN, stats.missedN, stats.failedN].map((n) => `minmax(max-content, ${total ? n : 1}fr)`).join(" ") : "repeat(3,1fr)", gap: desktop ? "0 20px" : 8 }}>
           {([["Answered", stats.answeredN, undefined], ["Missed", stats.missedN, "var(--accent-text)"], ["Failed", stats.failedN, undefined]] as const).map(([label, n, color]) => <div key={label} style={{ display: "flex", flexDirection: "column", gap: desktop ? 4 : 2, whiteSpace: "nowrap" }}>
             <span style={{ fontSize: desktop ? 13 : 12.5, color: "var(--l-muted)" }}>{label}</span>
             <span style={{ fontSize: desktop ? 32 : 26, fontWeight: 500, letterSpacing: "-0.03em", color }}>{n}{desktop && <> <span style={{ fontFamily: MONO, fontSize: 13, color: "var(--l-faint)", letterSpacing: 0 }}>{pct(n, total)}</span></>}</span>

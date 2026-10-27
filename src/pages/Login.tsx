@@ -5,7 +5,7 @@ import eltLogo from "../assets/elt-corporate-logo.png";
 import { useAuth } from "../context/AuthContext";
 import { AppearanceToggle } from "../components/AppearanceToggle";
 import { registerAccount } from "../lib/registerAccount";
-import { USERNAME_PATTERN, validateRegistration, type Team } from "../lib/registration";
+import { TEAMS, TEAM_LABELS, USERNAME_PATTERN, validateRegistration, type Team } from "../lib/registration";
 import { usernameAvailable, usernameSuggestions } from "../lib/auth";
 import { CorporateFooter } from "../components/CorporateFooter";
 import { ViewportProbe } from "../components/ViewportProbe";
@@ -128,7 +128,7 @@ export function Login() {
                     {suggestions.length > 0 && <div className="mt-1.5 flex flex-wrap items-center gap-1.5"><span className="text-[11px] text-muted">Suggestions:</span>{suggestions.map((name) => <button key={name} type="button" onClick={() => { setUsername(name); setUsernameTouched(true); }} className={`rounded-full border px-2.5 py-1 text-xs font-medium transition ${name === username ? "border-brand bg-cobalt/10 text-brand" : "border-line bg-panel text-secondary hover:bg-subtle"}`}>{name}</button>)}</div>}
                   </div>
                   <label className="block text-sm font-medium text-secondary">Mobile number<span className="relative mt-1.5 block"><Phone size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" /><input required type="tel" autoComplete="tel" maxLength={20} value={mobile} onChange={(event) => setMobile(event.target.value)} placeholder="10-digit mobile number" className="w-full rounded-xl border border-line bg-subtle/60 py-3 pl-10 pr-3 text-sm text-primary outline-none focus:border-brand" /></span></label>
-                  <label className="block text-sm font-medium text-secondary">Team<select value={team} onChange={(event) => setTeam(event.target.value as Team)} className="mt-1.5 w-full rounded-xl border border-line bg-subtle/60 px-3 py-3 text-sm text-primary outline-none focus:border-brand"><option value="sales">Sales</option><option value="hr">HR</option><option value="ops">Operations</option></select></label>
+                  <label className="block text-sm font-medium text-secondary">Team<select value={team} onChange={(event) => setTeam(event.target.value as Team)} className="mt-1.5 w-full rounded-xl border border-line bg-subtle/60 px-3 py-3 text-sm text-primary outline-none focus:border-brand">{TEAMS.map((t) => <option key={t} value={t}>{TEAM_LABELS[t]}</option>)}</select></label>
                 </>}
                 <div className="block text-sm font-medium text-secondary">
                   <label htmlFor="login-password">Password</label>

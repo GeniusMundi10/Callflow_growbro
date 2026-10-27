@@ -116,6 +116,17 @@ final class SyncStore {
         return token != null && !token.isEmpty() && p.getLong("device_token_expires_ms", 0) > System.currentTimeMillis();
     }
 
+    static long tokenExpiresMs(Context context) {
+        return prefs(context).getLong("device_token_expires_ms", 0);
+    }
+
+    /** Stores a renewed token for the same agent, unless a logout or agent switch happened since the run started. */
+    static synchronized boolean renewToken(Context context, long runEpoch, String agentId, String token, long expiresAtMs) {
+        if (epoch(context) != runEpoch || !agentId.equals(agentId(context)) || token.isEmpty() || expiresAtMs <= System.currentTimeMillis()) return false;
+        prefs(context).edit().putString("device_token", token).putLong("device_token_expires_ms", expiresAtMs).apply();
+        return true;
+    }
+
     static String apiBase(Context context) {
         return prefs(context).getString("api_base", DEFAULT_API_BASE);
     }

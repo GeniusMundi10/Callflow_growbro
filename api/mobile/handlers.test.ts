@@ -68,11 +68,13 @@ describe("mobile API handlers (mocked Supabase)", () => {
     expect(second.out.status).toBe(401);
   });
 
-  it("a device token cannot be used where only a login is accepted (device-token endpoint)", async () => {
+  it("a device token renews itself for the same agent (background roll-forward)", async () => {
     const { body } = await signedInDeviceToken();
     const { r, out } = res();
     await deviceToken({ method: "POST", headers: { authorization: `Bearer ${body.token}` } }, r);
-    expect(out.status).toBe(401);
+    expect(out.status).toBe(200);
+    expect(out.body.agent_id).toBe(body.agent_id);
+    expect(out.body.expires_at).toBeGreaterThanOrEqual(body.expires_at);
   });
 
   const call = (number: string) => ({ method: "POST", headers: { authorization: "Bearer user-jwt" }, body: { external_id: "42", remote_number: number, started_at_ms: Date.now() - 600_000, duration_seconds: 30, direction: "incoming", call_type: "answered" } });

@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
-    "test": "vitest run",
+    "test": "vitest run --exclude \"e2e/**\" --exclude \"node_modules/**\"",
     "typecheck:api": "tsc -p tsconfig.api.json",
     "preview": "vite preview",
     "cap:sync": "npm run build && npx cap sync android",

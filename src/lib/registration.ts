@@ -1,4 +1,5 @@
-export const TEAMS = ["sales", "hr", "ops"] as const;
+export const TEAMS = ["sales", "hr", "ops", "marketing", "admin", "founders_office", "accounts", "technical"] as const;
+export const TEAM_LABELS: Record<(typeof TEAMS)[number], string> = { sales: "Sales", hr: "HR", ops: "Operations", marketing: "Marketing", admin: "Admin", founders_office: "Founders Office", accounts: "Accounts", technical: "Technical" };
 export type Team = (typeof TEAMS)[number];
 export type RegistrationInput = { full_name: string; email: string; mobile: string; password: string; team: Team; username: string };
 export const USERNAME_PATTERN = /^[a-z][a-z0-9._-]{1,29}$/;

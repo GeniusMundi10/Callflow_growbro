@@ -39,7 +39,8 @@ import com.baba.callvault.RecorderSetup;
     permissions = {
         @Permission(
             alias = "callLog",
-            strings = { Manifest.permission.READ_CALL_LOG, Manifest.permission.READ_PHONE_STATE }
+            // READ_CONTACTS: WhatsApp recordings name only the contact; sync looks the number up (optional, sync works without it).
+            strings = { Manifest.permission.READ_CALL_LOG, Manifest.permission.READ_PHONE_STATE, Manifest.permission.READ_CONTACTS }
         ),
         @Permission(
             alias = "microphone",

@@ -2,7 +2,7 @@
 
 > Read this first. 10-minute orientation. Source of truth for *where things live*.
 > Keep it current: run `npm run map:check` after any pull/merge/new file (see "Keeping this fresh").
-> Ledger revamp steps 1-5 + mobile sync activity (per-call queue, counters, animations; `?only=sync&sim=1` in dev-shell.html) + admin Operations overview (tokens, primitives, shell, agent calling desk + incoming overlay, call logs + intelligence, `/admin` overview with hour chart, 7-day max range) 2026-10-19. WhatsApp recorder module (android/recorder) 2026-10-20. Sync rejection + recorder scope/naming 2026-10-20. Last full audit: 2026-10-17 (per-call Reanalyze on /api/analytics/retry; 5 s mobile sync, unified recording names, folder-driven import; username login added; HR/Ops teams + Minutes of Meeting analysis) @ `origin/main` (v1.8.0, Play release prep) merged with the performance pass (shared layout, query hooks, code splitting, day-wise call paging) (branch `Rumman/fixes`).
+> Ledger revamp steps 1-5 + mobile sync activity (per-call queue, counters, animations; `?only=sync&sim=1` in dev-shell.html) + admin Operations overview (tokens, primitives, shell, agent calling desk + incoming overlay, call logs + intelligence, `/admin` overview with hour chart, 7-day max range) 2026-10-19. WhatsApp recorder module (android/recorder) 2026-10-20. Sync rejection + recorder scope/naming 2026-10-20. Lead Journey (admin Clients / agent Contacts rebuilt, stored lead owner + reassignment history, Playwright e2e) 2026-10-22. Last full audit: 2026-10-17 (per-call Reanalyze on /api/analytics/retry; 5 s mobile sync, unified recording names, folder-driven import; username login added; HR/Ops teams + Minutes of Meeting analysis) @ `origin/main` (v1.8.0, Play release prep) merged with the performance pass (shared layout, query hooks, code splitting, day-wise call paging) + signup teams (marketing/admin/founders_office/accounts/technical, all on the MoM route) (2026-10-27) (branch `Rumman/fixes`).
 
 ## 1. What it is
 A browser + Android softphone and call-ops console for ELT Corporate sales agents.
@@ -68,11 +68,11 @@ flowchart LR
 | `/admin/calls` | admin | `admin/CallLogsPage.tsx` (+`ZohoCallPanel`) | `useCalls` (`fetchCallDay`), `fetchZohoCallsByKeys` |
 | `/admin/numbers` | admin | `admin/NumbersPage.tsx` (numbers, routing, priority targets) | routes, agents, routing requests, priority targets |
 | `/admin/agents` | admin | `admin/AgentsPage.tsx` | agents, recordings, routes |
-| `/admin/clients` | admin | `admin/ClientsPage.tsx` | clients, recordings |
+| `/admin/clients/:key?` | admin | `LeadJourneyPage.tsx` (`role="admin"`): lead list + lead journey (calls, intelligence, rail, Routing, Reassign). `:key` = last 10 digits of the number | `recordingSummariesQuery`, `leadSignalsQuery`, `leadAssignmentsQuery`, `leadCallsQuery(key)`, `leadHistoryQuery(key)`, agents, routes, priority targets |
 | `/admin/zoho` | admin | `admin/ZohoSyncPage.tsx` | zoho calls/settings/log/user map |
 | `/agent` | sales_agent | `agent/AgentDashboard.tsx` — **calling desk**: `DashboardPhone`, `MobileCallSyncPanel`, `ZohoDialBanner` | `useWebCall`, routes, call preference |
 | `/agent/calls` | sales_agent | `admin/CallLogsPage.tsx` with `agentOnly` | `useCalls(agentName)` |
-| `/agent/contacts` | sales_agent | `agent/ContactsPage.tsx` | `useCalls(agentName)` + `useWebCall` (click-to-dial) |
+| `/agent/contacts/:key?` | sales_agent | `LeadJourneyPage.tsx` (`role="agent"`): own leads only (owned, or unowned and called by them), reassignment history, no Routing/Reassign | same as Clients minus routing + `useWebCall` |
 | `/agent/recordings` | sales_agent | redirect → `/agent/calls` | – |
 | `*` | – | redirect → `/` | – |
 
@@ -87,7 +87,7 @@ Provider order (App.tsx): `QueryClient > BrowserRouter > Toast > Auth > SetupGat
 |---|---|---|---|
 | `/api/webrtc/credentials` | POST | Supabase user JWT | Looks up the caller's browser SIP endpoint (route/agent) and returns SIP creds from `WEBRTC_ENDPOINT_PASSWORD` |
 | `/api/auth/register` | POST/OPTIONS | public (dup-checks) | ELT self-registration: validates, checks `sales_agents` dupes, Supabase `/auth/v1/signup` |
-| `/api/mobile/device-token` | POST/OPTIONS | user JWT | Issues the 60-day device token the Android background worker uses |
+| `/api/mobile/device-token` | POST/OPTIONS | user JWT or device token | Issues the 60-day device token the Android background worker uses; the worker renews its own token when <30 days are left (`renewTokenIfDue`), so sync never lapses for an active agent |
 | `/api/mobile/work-numbers` | GET/OPTIONS | user JWT or device token | ELT's own numbers (last 10 digits of every DID/website number) + `sync_all` (this agent's company-phone flag) |
 | `/api/mobile/import` | POST/OPTIONS | user JWT **or device token** | Mobile (Android) call + recording import: creates upload slot in `call-recordings`, writes `call_recordings`/CDR (`_lib.ts` helpers) |
 | `/api/operations/health` | GET | admin JWT (`CALLINGFLOW_ADMIN_EMAIL`) | Sanitized pipeline counts (uploads, transcripts, route sync) |
@@ -119,7 +119,7 @@ metrics from `docs/call-scoring-rules.md`) → `telephony_call_analyses`. Pure s
 
 **Signup username picker.** Signup form order: email -> full name -> username -> mobile -> team -> password. Anon RPCs `username_suggestions(name,email)` and `username_available(username)` (migration `20261017130000_signup_username_picker`; `auth.ts` `usernameSuggestions`/`usernameAvailable`) prefill/validate live; the submit button stays disabled until the username is available and all fields validate. `/api/auth/register` re-checks availability (409 if taken) and sends `username` in auth metadata; `user_profiles_autocreate` uses it, falling back to `pick_username` on a race. Deploy the migration BEFORE the API/UI (the endpoint fails closed if the RPC is missing).
 
-**HR / Ops teams (MoM).** Signup has a Team select (sales/hr/ops) -> auth metadata `team` -> `sales_agents.team` (trigger, migration `20261017120000_hr_ops_minutes`). Login role stays `sales_agent` (same desk); `User.team` carries the team. In `processRecording`, after transcription, `agentTeam(recording.agent_name)` routes hr/ops calls to `api/analytics/_lib/minutes.ts` (`analyzeMinutes`/`normalizeMinutes`) -> `telephony_call_minutes`; the analysis row is completed with `analyzed_by = "CallingFlow MoM"` and `metric_evaluations = []` (non-null so the scoring-backfill sweep skips it). Call logs show `MinutesPanel` instead of the sales insights. Lookup failure falls back to the sales analysis. Not yet: Zoho sync is not gated by team, admin UI to change a team (SQL), cross-call next-steps page.
+**Teams (MoM for all non-sales).** Signup has a Team select (`TEAMS` in `lib/registration.ts`: sales, hr, ops, marketing, admin, founders_office, accounts, technical) -> auth metadata `team` -> `sales_agents.team` (trigger, migrations `20261017120000_hr_ops_minutes`, `20261027120000_signup_teams`). `admin` team is only a label: the login role is never elevated by signup. Login role stays `sales_agent` (same desk); `User.team` carries the team. In `processRecording`, after transcription, `agentTeam(recording.agent_name)` routes every non-sales team's calls to `api/analytics/_lib/minutes.ts` (`analyzeMinutes`/`normalizeMinutes`) -> `telephony_call_minutes`; the analysis row is completed with `analyzed_by = "CallingFlow MoM"` and `metric_evaluations = []` (non-null so the scoring-backfill sweep skips it). Call logs show `MinutesPanel` instead of the sales insights. Lookup failure falls back to the sales analysis. Not yet: Zoho sync is not gated by team, admin UI to change a team (SQL), cross-call next-steps page.
 
 **Zoho sync.** `callflow_zoho_*` tables (+RPC `callflow_zoho_claim_due`) → cron `sync-pending` → `syncWorker.processCall` builds a
 call via `callBuilder` → matches Lead/Contact/Account/Deal by phone (`zohoClient.findRecordByPhone`) → creates/updates Zoho Call
@@ -177,10 +177,11 @@ Schema is partly in `supabase/migrations/` (newest, applied via CLI/MCP) and par
 | `telephony_cdr_records`, `telephony_call_identities` | call logs (ops writes, UI reads) |
 | `call_recordings` (+ storage bucket `call-recordings`) | recordings, analytics input, signed URLs |
 | `telephony_call_analyses` | AI analysis output |
-| `telephony_call_minutes` | Minutes of Meeting (summary, attendees, decisions, action items, next steps) for HR/Ops calls; RLS = owning agent + admin via `can_read_call_minutes()` |
-| `telephony_clients` | Clients/contacts naming |
+| `telephony_call_minutes` | Minutes of Meeting (summary, attendees, decisions, action items, next steps) for non-sales-team calls; RLS = owning agent + admin via `can_read_call_minutes()` |
+| `telephony_clients` | Clients/contacts naming + `assigned_agent_id` (lead owner). RLS on with no anon policies: read/write ownership only via `lead_assignments()` / `reassign_lead()` |
+| `lead_assignment_history` | append-only reassignments (phone, from/to agent, by, at); anon read |
 | `callflow_zoho_{calls,settings,users,user_map,sync_log,dial_intents,oauth_cache}` | Zoho sync |
-| RPCs | `save_telephony_route_priority_targets`, `apply_routing_request`, `callflow_zoho_{request_resync,set_notes,link_record,upsert_user_map,update_settings,backfill,claim_due}` |
+| RPCs | `lead_assignments`, `reassign_lead` (security definer, callable with the publishable key: no server-side admin check yet), `save_telephony_route_priority_targets`, `apply_routing_request`, `callflow_zoho_{request_resync,set_notes,link_record,upsert_user_map,update_settings,backfill,claim_due}` |
 
 Front-end uses only the **publishable key** (hardcoded fallback in `lib/auth.ts`/`lib/telephony.ts`) + RLS. Only `api/` and `ops/` hold the service-role key.
 
@@ -202,15 +203,17 @@ Front-end uses only the **publishable key** (hardcoded fallback in `lib/auth.ts`
 | `lib/queries.ts` | **page data hooks**: `useCalls` (shared per scope: admin dashboard + call logs share `null`, agent call logs + contacts share the agent name), `useCallZoho`, `fetchNewestCalls`/`loadOlderCalls` day paging, realtime call patching, admin/Zoho query options |
 | `lib/useMediaQuery.ts` | `matchMedia` hook: Clients/Numbers render the table OR the cards, not both |
 | `lib/liveData.ts`, `realtime.ts` | **Live data layer (no polling)**: react-query cache for static lookups (routes/history/clients/agents, 5 min, persisted in localStorage), topic bus + `useLiveReload(reload, topics)`, last-known call-list snapshot (`peekCalls`/`rememberCalls`). `realtime.ts` = one supabase-js websocket (anon key; supabase-js is imported dynamically so it is not in the entry bundle) whose `postgres_changes` events only invalidate cache + emit topics (1.2 s coalesced); also reloads on app resume / reconnect (`@capacitor/app`, `@capacitor/network`, visibilitychange). Writes through `supabaseFetch` invalidate the touched table's cache. Realtime tables: `call_change_feed` (slim, trigger-fed from CDR), `call_recordings`, `telephony_call_analyses`, `telephony_routes`, `routing_change_requests`, `agent_call_preferences`, `callflow_zoho_calls` (migrations `20261012090000`, `20261012100000`). **Never publish `telephony_cdr_records`**: `ops/telephony_event_sync.py` re-upserted every row every 10 s (~4.8M no-op UPDATEs); the worker now skips unchanged rows, the feed trigger only fires on real changes |
-| `lib/callProgress.ts`, `routing.ts`, `contacts.ts`, `registration.ts`, `registerAccount.ts`, `appearance.ts`, `apiUrl.ts` | small pure helpers (most have `*.test.ts`); `apiUrl` prefixes API base for native app |
+| `lib/leads.ts` | **Lead Journey data**: `leadKey` (last 10 digits), list rows from recordings + slim analysis signals + owners (`buildLeadRows`, `visibleTo`, `followUpDue`), per-lead calls (`fetchLeadCalls` → `assembleCalls`), `summarizeLead`, `reassignLead`. Tests in `leads.test.ts` |
+| `lib/callProgress.ts`, `routing.ts`, `registration.ts`, `registerAccount.ts`, `appearance.ts`, `apiUrl.ts` | small pure helpers (most have `*.test.ts`); `apiUrl` prefixes API base for native app |
 | `data/mockData.ts` | `AVATAR_COLORS` for auth (rest is legacy seed data) |
 | `components/` | `MinutesPanel` (MoM view for HR/Ops calls), `DashboardLayout`, `PageFallback`, `Sidebar`, `Topbar`, `MobileNav`, `CorporateFooter`, `Logo`, `AppearanceToggle`, `Modal`, `ui.tsx` (shared primitives), `DashboardPhone` (dial pad), `ZohoCallPanel`, `ZohoDialBanner`, `MobileCallSyncPanel` |
 | `ledger/` | **Ledger design layer** (revamp, `docs/revamp-plan.md`): `tokens.css` (handoff tokens; `--muted/--faint/--success/--danger` renamed `--l-*` to avoid legacy clashes), `fonts.css` (self-hosted Geist), `ledger.css` + `ui.tsx` (Button, IconButton, StatusChip, OutcomeDot, MonoLabel, Segmented, Toggle, SearchInput, Avatar, Kpi, ThinScroll, Collapse, AutoHeight). Legacy RGB-triplet vars in `index.css` are remapped to the Ledger palette, so unrebuilt pages already use it. `AccountActions.tsx` = theme/password/logout menu (Sidebar user block + mobile avatar), `IncomingCallOverlay.tsx` = full-screen incoming browser call (rendered by `WebCallContext`), `ledger/format.ts` = `groupPhone`, `ledger/callLogs.css` = call-log + intelligence styles (desktop/mobile variants by media query), `CallIntelligence.tsx` (shared 6-tab panel, used by admin + agent call logs), `CallPlayer.tsx` (waveform player) |
-| `pages/dev/` (TokensPage, `fixtures.ts` sample calls) | dev-only: `/dev/tokens` swatches/primitives page (route only when `import.meta.env.DEV`); `dev-shell.html` + `shell-main.tsx` + `ShellPage.tsx` render the real shell/desk with a stub user, softphone and data (`/dev-shell.html?role=agent&at=/agent&state=registered|in-call|dialing|offline&overlay=1&only=sync`) |
+| `pages/LeadJourneyPage.tsx` + `ledger/leadJourney.css` | Clients/Contacts lead journey (desktop list 360 | detail | rail 320; mobile list → detail with Journey/Insights tabs and sticky Call footer). Reuses `CallIntelligence` and `CallPlayer card` (real waveform peaks from the decoded recording, `peaksFrom`) |
+| `pages/dev/` (TokensPage, `fixtures.ts` sample calls + `leadFixtures`) | dev-only: `/dev/tokens` swatches/primitives page (route only when `import.meta.env.DEV`); `dev-shell.html` + `shell-main.tsx` + `ShellPage.tsx` render the real shell/desk with a stub user, softphone and data (`/dev-shell.html?role=agent&at=/agent&state=registered|in-call|dialing|offline&overlay=1&only=sync`) |
 | `routes/ProtectedRoute.tsx` | role guard |
 | `index.css`, `tailwind.config.js` | theme tokens (CSS vars, light/dark), Tailwind 3 |
 
-Removed 2026-10-14 (were dead): `CallingModal`, `WebCallPanel` (both), `AudioPlayer`, `MyCallsPage`, `RecordingsPage`, `DataContext` (mock layer; Topbar presence dot is now display-only), deps `recharts`, `date-fns`.
+Removed 2026-10-22: `admin/ClientsPage.tsx`, `agent/ContactsPage.tsx`, `lib/contacts.ts`, `upsertTelephonyClient` (replaced by Lead Journey; manual client-name editing is gone with them). Removed 2026-10-14 (were dead): `CallingModal`, `WebCallPanel` (both), `AudioPlayer`, `MyCallsPage`, `RecordingsPage`, `DataContext` (mock layer; Topbar presence dot is now display-only), deps `recharts`, `date-fns`.
 
 ### `api/` — see §4. Tests sit beside code (`*.test.ts`).
 ### `ops/` (runs on the Asterisk box, not Vercel; Python 3, stdlib only)
@@ -224,13 +227,13 @@ Android library module = a trimmed copy of CallVault (github.com/Ph1nt0m-oss/Cal
 ### Releasing on Google Play
 `docs/play-store-release.md` (keystore, bundle build, Play Console steps, Permissions Declaration + Data safety answers) · `public/privacy.html` (privacy policy served at `/privacy.html`) · release signing reads git-ignored `android/keystore.properties`. `SetupGate` shows a prominent disclosure before any permission prompt (Play User Data policy).
 ### `supabase/migrations/` (newest schema changes; add new ones here)
-`20261009043000_durable_browser_ownership` · `20261009044000_prefer_web_ownership` · `20261009050500_resumable_transcription` · `20261009072000_elt_self_registration` · `20261009105000_routing_queue_and_website_number` · `20261009105100_website_number_landline_format` · `20261012090000_realtime_invalidation` · `20261012100000_call_change_feed` · `20261013100000_agent_company_phone` · `20261012120000_user_profiles_username` · `20261017120000_hr_ops_minutes` · `20261017130000_signup_username_picker`
+`20261009043000_durable_browser_ownership` · `20261009044000_prefer_web_ownership` · `20261009050500_resumable_transcription` · `20261009072000_elt_self_registration` · `20261009105000_routing_queue_and_website_number` · `20261009105100_website_number_landline_format` · `20261012090000_realtime_invalidation` · `20261012100000_call_change_feed` · `20261013100000_agent_company_phone` · `20261012120000_user_profiles_username` · `20261017120000_hr_ops_minutes` · `20261017130000_signup_username_picker` · `20261022120000_lead_assignment` (lead owner column, history table, `lead_assignments`/`reassign_lead` RPCs) · `20261027120000_signup_teams` (team check widened to marketing/admin/founders_office/accounts/technical; signup trigger)
 ### `docs/` — `zoho-crm-integration.md`, `call-analytics.md`, `call-scoring-rules.md`, `operations-health.md`, `mobile-recording-upload-reference.md`, and SQL: `callflow_zoho_integration`, `telephony-call-identity`, `telephony-call-scoring`, `telephony_call_analyses`, `mobile-recordings-bucket`.
 ### Root config
 `vercel.json` (SPA rewrite, function limits, 2 crons) · `vite.config.ts` (vendor chunk groups: react, query, supabase, sip) · `capacitor.config.ts` · `tsconfig.{app,node,api}.json` · `.oxlintrc.json` · `.env.example`. `README.md` is **outdated — ignore**.
 
 ## 8. Commands
-`npm run dev` · `npm run build` (tsc -b + vite) · `npm test` (vitest) · `npm run lint` (oxlint) · `npm run typecheck:api` · `npm run cap:sync` · `npm run android:debug` · `python -m unittest discover ops` (from `ops/`: `python -m unittest test_ingestion test_routing`).
+`npm run dev` · `npm run build` (tsc -b + vite) · `npm test` (vitest) · `npm run lint` (oxlint) · `npx playwright test` (e2e/ against `dev-shell.html`; set `PW_CHROMIUM` to a Chrome path if the pinned browser build is not installed) · `npm run typecheck:api` · `npm run cap:sync` · `npm run android:debug` · `python -m unittest discover ops` (from `ops/`: `python -m unittest test_ingestion test_routing`).
 
 ## 9. Env vars
 Client: `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`, `VITE_ZOHO_CRM_URL`.

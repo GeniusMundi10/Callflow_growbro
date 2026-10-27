@@ -28,13 +28,14 @@ export async function fetchOperationsHealth() {
   return payload as OperationsHealth;
 }
 
-export async function retryCallAnalysis(recordingId: string, force = false) {
+/** force re-runs a finished analysis; retranscribe=false keeps the saved transcript and only re-analyses it. */
+export async function retryCallAnalysis(recordingId: string, force = false, retranscribe = true) {
   const token = currentAccessToken();
   if (!token) throw new Error("Your session has expired. Please sign in again.");
   const response = await fetch(apiUrl("/api/analytics/retry"), {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ recording_id: recordingId, force }),
+    body: JSON.stringify({ recording_id: recordingId, force, retranscribe }),
   });
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(typeof payload?.error === "string" ? payload.error : "Unable to retry analysis");

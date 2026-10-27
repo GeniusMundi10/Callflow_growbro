@@ -2,6 +2,7 @@
 @import "./ledger/tokens.css";
 @import "./ledger/ledger.css";
 @import "./ledger/callLogs.css";
+@import "./ledger/leadJourney.css";
 @tailwind base;
 @tailwind components;
 @tailwind utilities;

@@ -1,4 +1,4 @@
-// Minutes of Meeting analysis for HR / Ops calls (sales_agents.team = hr | ops). Sales calls never come through here.
+// Minutes of Meeting analysis for every non-sales team (sales_agents.team != sales: hr, ops, marketing, admin, founders_office, accounts, technical). Sales calls never come through here.
 type AnyRecord = Record<string, any>;
 
 export type ActionItem = { task: string; owner: string | null; due_date: string | null; status: "open" | "done" };

@@ -13,14 +13,50 @@ export function usePlayerState() {
 }
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 
+/** Bar heights (4 to 22px) from the loudest sample in each of `count` slices of the decoded audio. */
+export function peaksFrom(samples: Float32Array, count = 64) {
+  const size = Math.max(1, Math.floor(samples.length / count));
+  const raw = Array.from({ length: count }, (_, i) => {
+    let max = 0;
+    for (let j = i * size; j < Math.min(samples.length, (i + 1) * size); j++) max = Math.max(max, Math.abs(samples[j]));
+    return max;
+  });
+  const top = Math.max(...raw) || 1;
+  return raw.map((value) => 4 + Math.round((value / top) * 18));
+}
+
+/**
+ * Downloads the recording once: the blob feeds both the audio element and the waveform peaks.
+ * ponytail: decodes the whole file in memory; fine for call-length WAVs, store peaks server-side if files grow.
+ */
+function useRecordingBlob(url: string, enabled: boolean) {
+  const [state, setState] = useState<{ src: string; peaks: number[] } | null>(null);
+  useEffect(() => {
+    if (!enabled) return;
+    let src = "";
+    let cancelled = false;
+    void fetch(url).then((r) => r.arrayBuffer()).then(async (buffer) => {
+      src = URL.createObjectURL(new Blob([buffer]));
+      const context = new AudioContext();
+      const decoded = await context.decodeAudioData(buffer.slice(0)).finally(() => void context.close());
+      if (!cancelled) setState({ src, peaks: peaksFrom(decoded.getChannelData(0)) });
+    }).catch(() => { if (!cancelled) setState({ src: src || url, peaks: [] }); });
+    return () => { cancelled = true; if (src) URL.revokeObjectURL(src); };
+  }, [url, enabled]);
+  return state;
+}
+
 /** Recording player: waveform bars show progress and seek on click. `compact` is the mobile layout (play button, bars, duration). */
-export function CallPlayer({ url, fallbackSeconds, autoPlay, compact, filename, state }: { state: ReturnType<typeof usePlayerState>; url: string; fallbackSeconds: number; autoPlay?: boolean; compact?: boolean; filename?: string }) {
+export function CallPlayer({ url, fallbackSeconds, autoPlay, compact, card, filename, state }: { state: ReturnType<typeof usePlayerState>; url: string; fallbackSeconds: number; autoPlay?: boolean; compact?: boolean; card?: boolean; filename?: string }) {
   const audio = useRef<HTMLAudioElement>(null);
   const [time, setTime] = useState(0);
   const [length, setLength] = useState(fallbackSeconds);
   const { playing, setPlaying, speed, setSpeed } = state;
+  const blob = useRecordingBlob(url, !!card);
+  // Card layout waits for real peaks; until then the bars sit flat rather than showing a made-up shape.
+  const bars = card ? (blob?.peaks.length ? blob.peaks : Array.from({ length: 64 }, () => 4)) : BARS;
   const progress = length > 0 ? time / length : 0;
-  const filled = Math.round(progress * BARS.length);
+  const filled = Math.round(progress * bars.length);
 
   useEffect(() => { if (audio.current) audio.current.playbackRate = speed; }, [speed]);
   useEffect(() => () => setPlaying(false), [setPlaying]); // the audio element goes with the player
@@ -34,8 +70,23 @@ export function CallPlayer({ url, fallbackSeconds, autoPlay, compact, filename, 
 
   const wave = <div className="cl-wave" role="slider" aria-label="Seek recording" aria-valuemin={0} aria-valuemax={Math.round(length)} aria-valuenow={Math.round(time)} tabIndex={0} onClick={seek}
     onKeyDown={(e) => { const a = audio.current; if (!a) return; if (e.key === "ArrowRight") a.currentTime += 5; if (e.key === "ArrowLeft") a.currentTime -= 5; }}>
-    {BARS.map((h, i) => <span key={i} style={{ height: h, background: i < filled ? "var(--accent)" : "var(--wave)" }} />)}
+    {bars.map((h, i) => <span key={i} style={{ height: h, background: i < filled ? "var(--accent)" : "var(--wave)" }} />)}
   </div>;
+  const mono = { fontFamily: "var(--font-mono)", fontSize: 12, color: "var(--l-muted)" };
+
+  if (card) return <>
+    {blob && <audio ref={audio} src={blob.src} autoPlay={autoPlay} className="hidden"
+      onTimeUpdate={(e) => setTime(e.currentTarget.currentTime)}
+      onLoadedMetadata={(e) => { e.currentTarget.playbackRate = speed; if (Number.isFinite(e.currentTarget.duration)) setLength(e.currentTarget.duration); }}
+      onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)} />}
+    <div className="lj-player">
+      <button type="button" className="lj-play" disabled={!blob} aria-label={playing ? "Pause recording" : blob ? "Play recording" : "Loading recording"} onClick={toggle}>{playing ? <Pause size={14} weight="fill" /> : <Play size={14} weight="fill" />}</button>
+      {wave}
+      <span style={mono}>{clock(playing || time > 0 ? time : length)}</span>
+      <button type="button" className="lj-speed" aria-label={`${speed}× playback speed`} onClick={() => setSpeed(nextSpeed(speed))}>{speed}×</button>
+      <a className="lj-dl" href={url} download={filename ?? "recording.wav"} aria-label="Download recording"><DownloadSimple size={17} /></a>
+    </div>
+  </>;
   const playBtn = <button type="button" className="cl-mbtn" aria-label={playing ? "Pause recording" : "Play recording"} onClick={toggle}>{playing ? <Pause size={12} weight="fill" /> : <Play size={12} weight="fill" />}</button>;
 
   return <>

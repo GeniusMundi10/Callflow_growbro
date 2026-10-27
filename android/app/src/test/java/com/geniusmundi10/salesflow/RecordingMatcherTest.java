@@ -69,6 +69,14 @@ public class RecordingMatcherTest {
     }
 
     @Test
+    public void contactNameComesFromTheWhatsAppRecorderName() {
+        assertEquals("Abhishek Kumar", RecordingMatcher.contactFromName("20261023_100726_voip-WhatsApp_unknown_unknown_Abhishek Kumar.ogg"));
+        assertEquals(null, RecordingMatcher.contactFromName("20261023_100726_voip-WhatsApp_unknown_unknown.ogg"));
+        assertEquals(null, RecordingMatcher.contactFromName("20261023_100726_voip-WhatsApp_unknown_9304780181.ogg"));
+        assertEquals(null, RecordingMatcher.contactFromName("Call recording Abhishek_261016_130900.m4a"));
+    }
+
+    @Test
     public void canonicalNameIsTheSameShapeForEverySource() {
         long t = java.time.OffsetDateTime.parse("2026-10-16T13:09:00+05:30").toInstant().toEpochMilli();
         String stamp = new java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(new java.util.Date(t));

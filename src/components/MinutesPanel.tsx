@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowsClockwise, Sparkle } from "@phosphor-icons/react";
-import { AutoHeight, Button, Segmented } from "../ledger/ui";
+import { AutoHeight, Segmented } from "../ledger/ui";
 import { DESKTOP, useMediaQuery } from "../lib/useMediaQuery";
+import { ReanalyzeFoot } from "./CallIntelligence";
 import { fetchCallMinutes, type CallMinutes } from "../lib/telephony";
 
 type Tab = "summary" | "topics" | "decisions" | "actions" | "next";
@@ -26,7 +27,7 @@ function ListCard({ label, items, empty }: { label: string; items: string[]; emp
 }
 
 /** Minutes of Meeting for an HR/Ops call. Same shell as CallIntelligence (header, segmented sections, scroller, reanalyze footer). */
-export function MinutesPanel({ recordingId, onReanalyze, reanalyzing }: { recordingId: string; onReanalyze?: () => void; reanalyzing?: boolean }) {
+export function MinutesPanel({ recordingId, onReanalyze, reanalyzing }: { recordingId: string; onReanalyze?: (retranscribe: boolean) => void; reanalyzing?: boolean }) {
   const [tab, setTab] = useState<Tab>("summary");
   const desktop = useMediaQuery(DESKTOP);
   const { data, isPending, error } = useQuery<CallMinutes | null>({ queryKey: ["callMinutes", recordingId], queryFn: () => fetchCallMinutes(recordingId), staleTime: 5 * 60_000 });
@@ -68,6 +69,6 @@ export function MinutesPanel({ recordingId, onReanalyze, reanalyzing }: { record
         <div className="ci-signal"><span className="cl-labelrow">Next follow-up</span><span>{data.next_follow_up_date ?? "Not set"}</span></div>
       </div>}
     </AutoHeight>
-    {onReanalyze && <div className="ci-foot"><span>Minutes not right?</span><Button variant="outline" onClick={onReanalyze} disabled={reanalyzing} style={{ height: 34, fontSize: 12.5, padding: "0 12px", borderRadius: 8, gap: 6 }}><ArrowsClockwise size={14} className={reanalyzing ? "cl-spin" : undefined} />{reanalyzing ? "Reanalyzing…" : "Reanalyze"}</Button></div>}
+    {onReanalyze && <ReanalyzeFoot label="Minutes not right?" onReanalyze={onReanalyze} reanalyzing={reanalyzing} />}
   </div>;
 }

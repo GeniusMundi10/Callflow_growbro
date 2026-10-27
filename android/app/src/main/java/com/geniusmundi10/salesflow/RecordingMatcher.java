@@ -109,6 +109,17 @@ final class RecordingMatcher {
         return digits(found);
     }
 
+    private static final Pattern VOIP_CONTACT = Pattern.compile("_voip-[^_]+_[^_]+_[^_]+_(.+?)(?:\\.[A-Za-z0-9]+)?$");
+
+    /** Contact name the WhatsApp recorder appends (`..._voip-WhatsApp_unknown_unknown_Abhishek.ogg`), or null. */
+    static String contactFromName(String filename) {
+        if (filename == null) return null;
+        Matcher m = VOIP_CONTACT.matcher(filename);
+        if (!m.find()) return null;
+        String name = m.group(1).trim();
+        return name.isEmpty() ? null : name;
+    }
+
     /** One name for every recording: yyyyMMdd_HHmmss_&lt;source&gt;_&lt;in|out|unknown&gt;_&lt;number|unknown&gt;.&lt;ext&gt; */
     static String canonicalName(long startedMs, String originalName, String direction, String remoteNumber) {
         String number = digits(remoteNumber);

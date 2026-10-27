@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { buildDiarizedLines, computeEfficacy, computeLeadScore } from "./callAnalytics.js";
+import { buildDiarizedLines, computeEfficacy, computeLeadScore, customerPhone } from "./callAnalytics.js";
 
 describe("CallingFlow lead scoring", () => {
   it("maps urgency and revenue to the workbook temperature matrix", () => {
@@ -82,5 +82,22 @@ describe("pending-analysis scan request count", () => {
     expect(embeddedAnalysis([done])).toEqual(done);
     expect(embeddedAnalysis([])).toBeNull();
     expect(embeddedAnalysis(null)).toBeNull();
+  });
+});
+
+describe("customerPhone", () => {
+  const agent = "+917669177553";
+  it("drops the agent's own number the model copied from the DID on a WhatsApp call", () => {
+    expect(customerPhone(agent, { caller_number: null, called_did: agent, agent_number: agent })).toBeNull();
+  });
+  it("keeps the customer on a phone-sync outgoing call, where called_did is the customer", () => {
+    expect(customerPhone("+917861824628", { caller_number: agent, called_did: "+917861824628", agent_number: agent })).toBe("+917861824628");
+    expect(customerPhone(null, { caller_number: agent, called_did: "+917861824628", agent_number: agent })).toBe("+917861824628");
+  });
+  it("drops a copied ELT DID on a PBX call and falls back to the caller", () => {
+    expect(customerPhone("+918069000000", { caller_number: "+919905850209", called_did: "+918069000000", agent_number: "+919000000001" })).toBe("+919905850209");
+  });
+  it("keeps a number spoken on the call", () => {
+    expect(customerPhone("98765 43210", { caller_number: null, called_did: agent, agent_number: agent })).toBe("98765 43210");
   });
 });

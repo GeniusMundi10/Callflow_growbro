@@ -11,6 +11,7 @@ import android.media.MediaMetadataRetriever;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.CallLog;
+import android.provider.ContactsContract;
 import androidx.annotation.NonNull;
 import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
@@ -104,6 +105,8 @@ public class CallSyncWorker extends Worker {
         if (SyncStore.epoch(context) != runEpoch) throw new SwitchedException();
     }
 
+    private static final long RENEW_WHEN_LEFT_MS = 30L * 24 * 60 * 60 * 1000;
+
     private static final class AuthException extends IOException {
         AuthException(String message) { super(message); }
     }
@@ -167,6 +170,7 @@ public class CallSyncWorker extends Worker {
             SyncStore.recordRun(context, "", "Open Salesflow and sign in to enable background sync.");
             return Result.success();
         }
+        renewTokenIfDue(context);
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALL_LOG) != PackageManager.PERMISSION_GRANTED) {
             SyncStore.recordRun(context, "", "Call-log permission is missing.");
             return Result.success();
@@ -272,7 +276,9 @@ public class CallSyncWorker extends Worker {
             long seconds = audioSeconds(context, file);
             if (seconds < MIN_CALL_SECONDS || file.size > MAX_UPLOAD_BYTES) { newlyDone.add(key); continue; }
             Call call = new Call();
-            call.id = key; call.number = RecordingMatcher.numberFromName(file.name); call.name = null;
+            call.id = key; call.number = RecordingMatcher.numberFromName(file.name); call.name = RecordingMatcher.contactFromName(file.name);
+            // WhatsApp calls carry no number, only the saved contact's name: look the number up in the phone's contacts.
+            if (call.number.isEmpty() && call.name != null) call.number = numberForContact(context, call.name);
             call.startedMs = startedMs; call.durationSeconds = seconds; call.direction = "unknown"; call.type = "answered";
             if (!notified) { showNotification(context); notified = true; }
             try {
@@ -332,6 +338,25 @@ public class CallSyncWorker extends Worker {
             }
         }
         return calls;
+    }
+
+    /** The one number saved under this exact contact name, or "" (no permission, no match, or several different numbers). */
+    private String numberForContact(Context context, String name) {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return "";
+        String[] projection = { ContactsContract.CommonDataKinds.Phone.NUMBER };
+        String found = "";
+        try (Cursor cursor = context.getContentResolver().query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI, projection, ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " = ?", new String[] { name }, null)) {
+            if (cursor == null) return "";
+            while (cursor.moveToNext()) {
+                String number = RecordingMatcher.digits(cursor.getString(0));
+                if (number.isEmpty()) continue;
+                if (!found.isEmpty() && !found.equals(number)) return ""; // two people/numbers under one name: don't guess
+                found = number;
+            }
+        } catch (Exception ignored) {
+            return "";
+        }
+        return found;
     }
 
     private List<RecordingMatcher.RecordingFile> listRecordings(Context context, Uri tree, long modifiedAfterMs) {
@@ -435,6 +460,22 @@ public class CallSyncWorker extends Worker {
             return Outcome.EXISTS;
         }
         return Outcome.UPLOADED;
+    }
+
+    /**
+     * Rolls the device token forward in the background once it has under 30 days left, so an agent who never reopens the
+     * app keeps syncing indefinitely. Best effort: a failure leaves the current token in place for the next run.
+     */
+    private void renewTokenIfDue(Context context) {
+        if (SyncStore.tokenExpiresMs(context) - System.currentTimeMillis() > RENEW_WHEN_LEFT_MS) return;
+        try {
+            JSONObject response = postJson(SyncStore.apiBase(context) + "/api/mobile/device-token", runToken, new JSONObject());
+            String agentId = response.optString("agent_id", "");
+            String token = response.optString("token", "");
+            if (SyncStore.renewToken(context, runEpoch, agentId, token, response.optLong("expires_at", 0))) runToken = token;
+        } catch (Exception ignored) {
+            // keep the current token; the next run tries again
+        }
     }
 
     private JSONObject postJson(String url, String token, JSONObject body) throws Exception {

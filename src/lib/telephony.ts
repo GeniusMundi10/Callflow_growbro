@@ -194,7 +194,7 @@ export interface LiveAgent {
   /** Company-owned phone: the Android app uploads all of this agent's calls, not only ELT-number calls. */
   sync_all_calls?: boolean;
   /** Which analysis the pipeline runs: sales = lead/efficacy, hr/ops = Minutes of Meeting. */
-  team?: "sales" | "hr" | "ops";
+  team?: import("./registration").Team;
   created_at: string;
   updated_at: string;
 }
@@ -589,7 +589,7 @@ export function applyCallChanges(current: LiveCall[], changed: LiveCall[]): Live
   return mergeHistoricalRows(kept, changed).sort((a, b) => new Date(b.started_at ?? b.created_at).getTime() - new Date(a.started_at ?? a.created_at).getTime());
 }
 
-async function assembleCalls(cdrRows: LiveCdrRecord[], rawRecordings: LiveRecording[], agentName?: string): Promise<LiveCall[]> {
+export async function assembleCalls(cdrRows: LiveCdrRecord[], rawRecordings: LiveRecording[], agentName?: string): Promise<LiveCall[]> {
   const [clients, routes, history] = await Promise.all([fetchClients(), fetchRoutes(), fetchRouteHistory()]);
   const recordingRows = rawRecordings.map((row) => enrichClient(enrichFilenameMetadata(row, routes, history), clients));
   const analyses = await fetchCallAnalyses(recordingRows.map((recording) => recording.id));
@@ -653,15 +653,6 @@ async function assembleCalls(cdrRows: LiveCdrRecord[], rawRecordings: LiveRecord
 
 export const clientsQuery = staticQuery("clients", () => supabaseFetch<TelephonyClient[]>("/rest/v1/telephony_clients?select=*&order=updated_at.desc&limit=1000"));
 export const fetchClients = () => queryClient.fetchQuery(clientsQuery);
-
-export async function upsertTelephonyClient(input: { phone_number: string; display_name: string | null; notes?: string | null }) {
-  const rows = await supabaseFetch<TelephonyClient[]>("/rest/v1/telephony_clients", {
-    method: "POST",
-    headers: { Prefer: "resolution=merge-duplicates,return=representation" },
-    body: JSON.stringify({ phone_number: input.phone_number, display_name: input.display_name || null, name_source: "manual", lookup_status: input.display_name ? "found" : "not_requested", notes: input.notes ?? null }),
-  });
-  return rows[0];
-}
 
 export const routesQuery = staticQuery("routes", () => supabaseFetch<LiveRoute[]>("/rest/v1/telephony_routes?select=*&order=did_e164.asc&limit=100"));
 export const fetchRoutes = () => queryClient.fetchQuery(routesQuery);

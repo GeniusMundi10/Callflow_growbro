@@ -1,3 +1,4 @@
+import type { Team } from "./lib/registration";
 export type Role = "admin" | "sales_agent";
 
 export type Presence = "available" | "on_call" | "offline";
@@ -8,7 +9,7 @@ export interface User {
   email: string | null;
   role: Role;
   /** HR/Ops users keep role "sales_agent" (same desk) but get Minutes of Meeting instead of sales analysis. */
-  team?: "sales" | "hr" | "ops";
+  team?: Team;
   status: "active" | "inactive";
   presence: Presence;
   avatarColor: string;

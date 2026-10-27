@@ -207,6 +207,24 @@ function validStoragePath(value: string) {
   return value.length > 0 && value.length <= 1024 && !value.startsWith("/") && !value.includes("..") && !/[\u0000-\u001f]/.test(value);
 }
 
+const phoneKey = (value: unknown) => String(value ?? "").replace(/\D/g, "").slice(-10);
+
+/**
+ * The customer's number for the analysis. The model is shown caller/DID metadata and, when the customer's number is never
+ * spoken (always on WhatsApp calls), copies the DID, which there is the agent's own mobile. So an extracted number that is
+ * the agent's or the DID is dropped unless it is the customer. Phone-sync outgoing rows store the agent in caller_number
+ * and the customer in called_did (same rule as customerNumber in src/lib/leads.ts).
+ */
+export function customerPhone(extracted: string | null | undefined, recording: AnyRecord): string | null {
+  const agent = phoneKey(recording.agent_number);
+  const customer = agent && phoneKey(recording.caller_number) === agent ? recording.called_did : recording.caller_number;
+  const customerKey = phoneKey(customer);
+  const key = phoneKey(extracted);
+  const notCustomer = new Set([agent, phoneKey(recording.called_did)].filter((k) => k && k !== customerKey));
+  if (key && !notCustomer.has(key)) return extracted!;
+  return customerKey && customerKey !== agent ? customer : null;
+}
+
 export function validateRecordingId(value: unknown): string {
   if (typeof value !== "string" || !validUuid(value)) throw new Error("recording_id must be a valid UUID");
   return value;
@@ -638,7 +656,7 @@ async function agentTeam(agentName: unknown): Promise<string> {
   try {
     const response = await supabaseRequest(`/rest/v1/sales_agents?select=team&full_name=eq.${encodeURIComponent(agentName)}&limit=1`, { headers: { Accept: "application/json" } });
     const team = ((await response.json()) as AnyRecord[])[0]?.team;
-    return team === "hr" || team === "ops" ? team : "sales";
+    return typeof team === "string" && team ? team : "sales";
   } catch { return "sales"; }
 }
 
@@ -736,7 +754,7 @@ export async function processRecording(recordingId: string) {
       analysis_error: null,
       customer_name: analysis.customerName,
       company_name: analysis.companyName,
-      phone_number: analysis.phoneNumber || recording.caller_number || null,
+      phone_number: customerPhone(analysis.phoneNumber, recording),
       product_requirement: analysis.productRequirement,
       budget_range: analysis.budgetRange,
       timeline_for_purchase: analysis.timelineForPurchase,
@@ -784,7 +802,8 @@ export async function enqueueRecording(recordingId: string) {
 export const REANALYZE_COOLDOWN_MS = 60 * 1000;
 
 /** Agent-requested redo of ONE recording: back to pending with transcript cleared so processRecording re-transcribes and re-analyzes. Old scored fields stay until the new result overwrites them. */
-export async function resetForReanalysis(recordingId: string) {
+/** retranscribe=false keeps the saved transcript (processRecording reuses it) and only re-runs the analysis. */
+export async function resetForReanalysis(recordingId: string, retranscribe = true) {
   validateRecordingId(recordingId);
   const existing = await getExistingAnalysis(recordingId);
   if (!existing || existing.analysis_status === "pending") return;
@@ -793,7 +812,7 @@ export async function resetForReanalysis(recordingId: string) {
   const response = await supabaseRequest(`/rest/v1/${ANALYSIS_TABLE}?recording_id=eq.${encodeURIComponent(recordingId)}&analysis_status=in.(completed,failed)&updated_at=lt.${cooldownEnd}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json", Prefer: "return=representation" },
-    body: JSON.stringify({ analysis_status: "pending", transcript_status: "pending", transcript: null, transcription_checkpoint: null, consecutive_failures: 0, locked_at: null, next_attempt_at: null, analysis_error: null, updated_at: new Date().toISOString() }),
+    body: JSON.stringify({ analysis_status: "pending", ...(retranscribe ? { transcript_status: "pending", transcript: null, transcription_checkpoint: null } : {}), consecutive_failures: 0, locked_at: null, next_attempt_at: null, analysis_error: null, updated_at: new Date().toISOString() }),
   });
   const rows = await response.json() as AnyRecord[];
   if (!rows.length) throw Object.assign(new Error("This call was analyzed a moment ago or is being analyzed. Try again in a minute."), { status: 409 });

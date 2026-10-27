@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { ArrowsClockwise, CheckCircle, Sparkle } from "@phosphor-icons/react";
 import { AutoHeight, Button, Segmented } from "../ledger/ui";
 import { groupPhone } from "../ledger/format";
@@ -35,7 +35,10 @@ function Cell({ d, m, children, dim }: { d: string; m?: string; children: ReactN
 
 const known = (v: string | null | undefined) => (v && v !== "unknown" ? prettyLabel(v) : "Unknown");
 
-const SPEAKER = /^\s*(?:\[?(\d{1,2}:\d{2})\]?\s*)?(Agent|Customer|Caller|Client|Speaker\s?\d+)\s*[:\-–]\s*(.*)$/i;
+// Generic labels, or a real name ("Deepak Prasad: ..."): up to four words before a colon.
+const SPEAKER = /^\s*(?:\[?(\d{1,2}:\d{2})\]?\s*)?(Agent|Customer|Caller|Client|Speaker\s?\d+|\p{L}[\p{L}.'’]*(?:\s\p{L}[\p{L}.'’]*){0,3}(?=\s*:))\s*[:\-–]\s*(.*)$/iu;
+const GENERIC = /^(agent|customer|caller|client|speaker\s?\d+)$/i;
+const speakerLabel = (s: string) => (GENERIC.test(s) ? s[0].toUpperCase() + s.slice(1).toLowerCase() : s);
 function parseTranscript(text: string) {
   return text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((line) => {
     const m = SPEAKER.exec(line);
@@ -44,8 +47,44 @@ function parseTranscript(text: string) {
 }
 const isCustomer = (s: string) => /customer|caller|client|speaker\s?2/i.test(s);
 
-export function CallIntelligence({ analysis, duration, onReanalyze, reanalyzing }: { analysis: Analysis; duration: string; onReanalyze?: () => void; reanalyzing?: boolean }) {
-  const [tab, setTab] = useState<Tab>("lead");
+/** What Reanalyze opens: redo the speech-to-text too, redo only the analysis on the saved transcript, or back out. */
+export function ReanalyzeChoices({ onPick, onCancel, small, picked }: { onPick: (retranscribe: boolean) => void; onCancel: () => void; small?: boolean; picked?: boolean | null }) {
+  const s = small ? { height: 34, fontSize: 12.5, padding: "0 12px", borderRadius: 8, gap: 6 } : undefined;
+  const busy = picked != null; // once an option is picked every button locks and the picked one shows the running state
+  const spin = <ArrowsClockwise size={14} className="cl-spin" />;
+  return <span className="ci-choices" role="group" aria-label="Reanalyze options" aria-busy={busy || undefined}>
+    <Button variant="outline" onClick={() => onPick(true)} disabled={busy} style={{ ...s, "--i": 0 } as CSSProperties}>{picked === true && spin}{picked === true ? "Retranscribing…" : "Retranscribe"}</Button>
+    <Button variant="outline" onClick={() => onPick(false)} disabled={busy} style={{ ...s, "--i": 1 } as CSSProperties}>{picked === false ? spin : <ArrowsClockwise size={14} />}{picked === false ? "Reanalyzing…" : "Reanalyze"}</Button>
+    <Button variant="outline" onClick={onCancel} disabled={busy} style={{ ...s, "--i": 2 } as CSSProperties}>Cancel</Button>
+  </span>;
+}
+
+/** The footer button: first click swaps it for the three choices; picking one keeps them on screen, locked, until the run ends. */
+export function ReanalyzeFoot({ label, onReanalyze, reanalyzing }: { label: string; onReanalyze: (retranscribe: boolean) => void; reanalyzing?: boolean }) {
+  const [choosing, setChoosing] = useState(false);
+  const [picked, setPicked] = useState<boolean | null>(null);
+  const wasRunning = useRef(false);
+  useEffect(() => {
+    if (wasRunning.current && !reanalyzing) { setPicked(null); setChoosing(false); }
+    wasRunning.current = !!reanalyzing;
+  }, [reanalyzing]);
+  return <div className="ci-foot"><span>{label}</span>{choosing || picked != null
+    ? <ReanalyzeChoices small picked={picked} onPick={(r) => { setPicked(r); onReanalyze(r); }} onCancel={() => setChoosing(false)} />
+    : <Button variant="outline" onClick={() => setChoosing(true)} disabled={reanalyzing} style={{ height: 34, fontSize: 12.5, padding: "0 12px", borderRadius: 8, gap: 6 }}><ArrowsClockwise size={14} className={reanalyzing ? "cl-spin" : undefined} />{reanalyzing ? "Reanalyzing…" : "Reanalyze"}</Button>}</div>;
+}
+
+/** analyzed_by of a call the filter skipped (too short, silent, unclear, unreadable): its `summary` holds the reason and there are no scores. */
+export const FILTER_ANALYST = "CallingFlow Filter";
+export const isSkipped = (analysis: { analyzed_by?: string | null }) => analysis.analyzed_by === FILTER_ANALYST;
+const SKIPPED_TABS = TABS.filter((t) => t.value === "summary" || t.value === "transcript");
+
+export function CallIntelligence({ analysis, duration, onReanalyze, reanalyzing }: { analysis: Analysis; duration: string; onReanalyze?: (retranscribe: boolean) => void; reanalyzing?: boolean }) {
+  // The last tab sticks for the session, so moving between calls keeps you on the section you were reading.
+  const [tabState, setTabState] = useState<Tab>(() => { try { return (sessionStorage.getItem("ci-tab") as Tab | null) ?? "lead"; } catch { return "lead"; } });
+  const skipped = isSkipped(analysis);
+  const tabs = skipped ? SKIPPED_TABS : TABS;
+  const tab = tabs.some((t) => t.value === tabState) ? tabState : "summary"; // a skipped call opens on its reason, whatever tab was last used
+  const setTab = (value: Tab) => { setTabState(value); try { sessionStorage.setItem("ci-tab", value); } catch { /* storage blocked: keep it in memory */ } };
   const desktop = useMediaQuery(DESKTOP);
   const metrics = analysis.metric_evaluations;
   const hits = (metrics ?? []).filter((m) => m.status === "hit").length;
@@ -73,9 +112,9 @@ export function CallIntelligence({ analysis, duration, onReanalyze, reanalyzing 
   return <div className="ci" data-busy={reanalyzing || undefined} aria-busy={reanalyzing || undefined}>
     <div className="ci-head">
       <div style={{ display: "flex", flexDirection: "column", gap: 3 }}><span className="ci-title">Call intelligence</span><span className="ci-subt">Lead quality, sales performance, and next actions from this recording</span></div>
-      <span className="ci-ai">{reanalyzing ? <><ArrowsClockwise size={14} className="cl-spin" />Reanalyzing…</> : <><Sparkle size={14} />AI processed</>}</span>
+      <span className="ci-ai">{reanalyzing ? <><ArrowsClockwise size={14} className="cl-spin" />Reanalyzing…</> : <><Sparkle size={14} />{skipped ? "Skipped" : "AI processed"}</>}</span>
     </div>
-    <Segmented label="Call insight sections" options={TABS} value={tab} onChange={setTab} />
+    <Segmented label="Call insight sections" options={tabs} value={tab} onChange={setTab} />
     <AutoHeight max={desktop ? 460 : 380}>
       {tab === "lead" && <div style={{ display: "flex", flexDirection: "column", gap: desktop ? 16 : 12 }}>
         <div className="ci-kpis" style={{ gridTemplateColumns: "repeat(4,minmax(0,1fr))" }}>
@@ -110,13 +149,13 @@ export function CallIntelligence({ analysis, duration, onReanalyze, reanalyzing 
       {tab === "transcript" && <div className="ci-card">
         <div className="ci-cardhead" style={{ padding: desktop ? "12px 20px" : undefined }}><span className="cl-labelrow">Transcript · {duration}</span><span className="cl-labelrow">{speakers ? `${speakers} speakers` : analysis.transcript_language ?? ""}</span></div>
         {lines.length === 0 ? <div className="ci-param"><span className="e">Transcript not available for this recording.</span></div> : lines.map((l, i) => <div key={i} className="ci-trow">
-          <span className="t">{l.time}</span><span className="w" data-c={isCustomer(l.speaker)}>{l.speaker && (l.speaker[0].toUpperCase() + l.speaker.slice(1).toLowerCase())}</span>
-          <span className="m"><b data-c={isCustomer(l.speaker)}>{l.speaker && (l.speaker[0].toUpperCase() + l.speaker.slice(1).toLowerCase())}</b>{l.time && <i>{l.time}</i>}</span>
+          <span className="t">{l.time}</span><span className="w" data-c={isCustomer(l.speaker)}>{l.speaker && speakerLabel(l.speaker)}</span>
+          <span className="m"><b data-c={isCustomer(l.speaker)}>{l.speaker && speakerLabel(l.speaker)}</b>{l.time && <i>{l.time}</i>}</span>
           <span className="x">{l.text}</span>
         </div>)}
       </div>}
       {tab === "summary" && <p className="ci-summary">{analysis.summary || "Summary not available for this recording."}</p>}
     </AutoHeight>
-    {onReanalyze && <div className="ci-foot"><span>Analysis not right?</span><Button variant="outline" onClick={onReanalyze} disabled={reanalyzing} style={{ height: 34, fontSize: 12.5, padding: "0 12px", borderRadius: 8, gap: 6 }}><ArrowsClockwise size={14} className={reanalyzing ? "cl-spin" : undefined} />{reanalyzing ? "Reanalyzing…" : "Reanalyze"}</Button></div>}
+    {onReanalyze && <ReanalyzeFoot label="Analysis not right?" onReanalyze={onReanalyze} reanalyzing={reanalyzing} />}
   </div>;
 }

@@ -3,10 +3,11 @@ import { useQuery } from "@tanstack/react-query";
 import { ArrowsClockwise, Sparkle } from "@phosphor-icons/react";
 import { AutoHeight, Segmented } from "../ledger/ui";
 import { DESKTOP, useMediaQuery } from "../lib/useMediaQuery";
-import { ReanalyzeFoot } from "./CallIntelligence";
+import { ReanalyzeFoot, type TaggingProps } from "./CallIntelligence";
+import { TagEditor } from "./CallTags";
 import { fetchCallMinutes, type CallMinutes } from "../lib/telephony";
 
-type Tab = "summary" | "topics" | "decisions" | "actions" | "next";
+type Tab = "summary" | "topics" | "decisions" | "actions" | "next" | "tags";
 
 const TABS: { value: Tab; label: string }[] = [
   { value: "summary", label: "Summary" },
@@ -27,10 +28,11 @@ function ListCard({ label, items, empty }: { label: string; items: string[]; emp
 }
 
 /** Minutes of Meeting for an HR/Ops call. Same shell as CallIntelligence (header, segmented sections, scroller, reanalyze footer). */
-export function MinutesPanel({ recordingId, onReanalyze, reanalyzing, canRetranscribe }: { recordingId: string; onReanalyze?: (retranscribe: boolean) => void; reanalyzing?: boolean; canRetranscribe?: boolean }) {
+export function MinutesPanel({ recordingId, onReanalyze, reanalyzing, canRetranscribe, tagging }: { recordingId: string; onReanalyze?: (retranscribe: boolean) => void; reanalyzing?: boolean; canRetranscribe?: boolean; tagging?: TaggingProps }) {
   const [tab, setTab] = useState<Tab>("summary");
   const desktop = useMediaQuery(DESKTOP);
   const { data, isPending, error } = useQuery<CallMinutes | null>({ queryKey: ["callMinutes", recordingId], queryFn: () => fetchCallMinutes(recordingId), staleTime: 5 * 60_000 });
+  const tabs = tagging?.defs.length ? [...TABS, { value: "tags" as Tab, label: "Tags" }] : TABS; // every department's calls are tagged; the tags are shown and editable here too
   const stack = { display: "flex", flexDirection: "column", gap: desktop ? 16 : 12 } as const;
 
   return <div className="ci" data-busy={reanalyzing || undefined} aria-busy={reanalyzing || undefined}>
@@ -38,11 +40,12 @@ export function MinutesPanel({ recordingId, onReanalyze, reanalyzing, canRetrans
       <div style={{ display: "flex", flexDirection: "column", gap: 3 }}><span className="ci-title">{data?.meeting_title ?? "Minutes of meeting"}</span><span className="ci-subt">Summary, decisions and next steps from this recording</span></div>
       <span className="ci-ai">{reanalyzing ? <><ArrowsClockwise size={14} className="cl-spin" />Reanalyzing…</> : <><Sparkle size={14} />AI processed</>}</span>
     </div>
-    <Segmented label="Minutes sections" options={TABS} value={tab} onChange={setTab} />
+    <Segmented label="Minutes sections" options={tabs} value={tab} onChange={setTab} />
     <AutoHeight max={desktop ? 460 : 380}>
-      {isPending && <div className="ci-card"><Empty text="Loading minutes…" /></div>}
-      {!isPending && error && <div className="ci-card"><Empty text="Unable to load the minutes." /></div>}
-      {!isPending && !error && !data && <div className="ci-card"><Empty text="Minutes are not available for this call." /></div>}
+      {tab === "tags" && tagging && <TagEditor {...tagging} />}
+      {tab !== "tags" && isPending && <div className="ci-card"><Empty text="Loading minutes…" /></div>}
+      {tab !== "tags" && !isPending && error && <div className="ci-card"><Empty text="Unable to load the minutes." /></div>}
+      {tab !== "tags" && !isPending && !error && !data && <div className="ci-card"><Empty text="Minutes are not available for this call." /></div>}
       {data && tab === "summary" && <div style={stack}>
         <p className="ci-p">{data.summary || "No summary was recorded."}</p>
         <div className="ci-card">

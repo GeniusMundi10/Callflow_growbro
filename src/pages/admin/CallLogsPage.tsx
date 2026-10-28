@@ -390,7 +390,7 @@ const isRunning = (status?: string | null) => status === "pending" || status ===
 function Analysis({ call, onRetry, retrying, admin, tags, defs }: { call: LiveCall; onRetry?: (force: boolean, retranscribe?: boolean) => void; retrying?: boolean; admin?: boolean; tags?: CallTags; defs: TagDef[] }) {
   const tagging: TaggingProps | undefined = call.recording?.id && defs.length ? { recordingId: call.recording.id, tags, defs, canEdit: true } : undefined; // the server allows an admin or the call's own agent
   const analysis = call.analysis!;
-  if (analysis.analyzed_by === "CallingFlow MoM" && call.recording?.id) return <MinutesPanel recordingId={call.recording.id} onReanalyze={onRetry ? (r) => onRetry(true, r) : undefined} reanalyzing={!!retrying || isRunning(analysis.analysis_status)} canRetranscribe={admin} />;
+  if (analysis.analyzed_by === "CallingFlow MoM" && call.recording?.id) return <MinutesPanel recordingId={call.recording.id} onReanalyze={onRetry ? (r) => onRetry(true, r) : undefined} reanalyzing={!!retrying || isRunning(analysis.analysis_status)} canRetranscribe={admin} tagging={tagging} />;
   return <CallIntelligence analysis={analysis} duration={formatDuration(call.billable_seconds)} onReanalyze={onRetry ? (r) => onRetry(true, r) : undefined} reanalyzing={!!retrying || isRunning(analysis.analysis_status)} canRetranscribe={admin} tagging={tagging} />;
 }
 

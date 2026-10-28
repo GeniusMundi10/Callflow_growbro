@@ -4,6 +4,8 @@ import { AutoHeight, Button, Segmented } from "../ledger/ui";
 import { groupPhone } from "../ledger/format";
 import { DESKTOP, useMediaQuery } from "../lib/useMediaQuery";
 import type { LiveCall } from "../lib/telephony";
+import type { CallTags, TagDef } from "../lib/tags";
+import { TagEditor } from "./CallTags";
 // Coaching is intentionally unchanged (not redesigned yet): it keeps its existing markup and data.
 import { Flame, MessageCircleMore, ListChecks } from "lucide-react";
 
@@ -78,7 +80,10 @@ export const FILTER_ANALYST = "CallingFlow Filter";
 export const isSkipped = (analysis: { analyzed_by?: string | null }) => analysis.analyzed_by === FILTER_ANALYST;
 const SKIPPED_TABS = TABS.filter((t) => t.value === "summary" || t.value === "transcript");
 
-export function CallIntelligence({ analysis, duration, onReanalyze, reanalyzing, canRetranscribe }: { analysis: Analysis; duration: string; onReanalyze?: (retranscribe: boolean) => void; reanalyzing?: boolean; canRetranscribe?: boolean }) {
+/** Tags of this call; canEdit shows the edit controls (the server checks admin / the call's own agent again). */
+export interface TaggingProps { recordingId: string; tags?: CallTags; defs: TagDef[]; canEdit: boolean }
+
+export function CallIntelligence({ analysis, duration, onReanalyze, reanalyzing, canRetranscribe, tagging }: { analysis: Analysis; duration: string; onReanalyze?: (retranscribe: boolean) => void; reanalyzing?: boolean; canRetranscribe?: boolean; tagging?: TaggingProps }) {
   // The last tab sticks for the session, so moving between calls keeps you on the section you were reading.
   const [tabState, setTabState] = useState<Tab>(() => { try { return (sessionStorage.getItem("ci-tab") as Tab | null) ?? "lead"; } catch { return "lead"; } });
   const skipped = isSkipped(analysis);
@@ -145,7 +150,7 @@ export function CallIntelligence({ analysis, duration, onReanalyze, reanalyzing,
         <div className="rounded-xl border border-soft bg-subtle/70 p-4"><div className="flex items-center gap-2"><ListChecks size={16} className="text-insight" /><p className="text-xs font-semibold uppercase tracking-wide text-muted">Recommended actionables</p></div><div className="mt-3 flex flex-wrap gap-2">{(analysis.recommended_actionables ?? []).length ? analysis.recommended_actionables!.map((action) => <span key={action} className="rounded-full bg-insight-soft px-2.5 py-1.5 text-xs font-semibold capitalize text-insight">{prettyLabel(action)}</span>) : <span className="text-sm text-muted">No actionables detected.</span>}</div></div>
         <div className="rounded-xl border border-soft bg-panel p-4 lg:col-span-2"><p className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-muted"><Flame size={14} className="text-insight" />Improvement areas</p><ul className="mt-3 space-y-2">{(analysis.improvement_areas ?? []).length ? analysis.improvement_areas!.map((area) => <li key={area} className="flex gap-2 text-sm leading-6 text-primary"><span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-insight" />{area}</li>) : <li className="text-sm text-muted">No specific improvement area was detected.</li>}</ul></div>
       </div>}
-      {tab === "details" && <div className="ci-fields">{fields.map(([label, value]) => <div key={label} className="ci-field"><span className="cl-labelrow">{label}</span><span className="v" data-none={!value} data-phone={label === "Phone number" && !!value}>{value ? (label === "Phone number" ? groupPhone(value) : value) : "Not detected"}</span></div>)}</div>}
+      {tab === "details" && <div>{tagging && <TagEditor {...tagging} />}<div className="ci-fields">{fields.map(([label, value]) => <div key={label} className="ci-field"><span className="cl-labelrow">{label}</span><span className="v" data-none={!value} data-phone={label === "Phone number" && !!value}>{value ? (label === "Phone number" ? groupPhone(value) : value) : "Not detected"}</span></div>)}</div></div>}
       {tab === "transcript" && <div className="ci-card">
         <div className="ci-cardhead" style={{ padding: desktop ? "12px 20px" : undefined }}><span className="cl-labelrow">Transcript · {duration}</span><span className="cl-labelrow">{speakers ? `${speakers} speakers` : analysis.transcript_language ?? ""}</span></div>
         {lines.length === 0 ? <div className="ci-param"><span className="e">Transcript not available for this recording.</span></div> : lines.map((l, i) => <div key={i} className="ci-trow">

@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   ArrowsClockwise, ArrowsLeftRight, Broadcast, CalendarBlank, CaretLeft, Clock, Headset, ListNumbers, MagnifyingGlass, PencilSimple, Phone,
-  PhoneIncoming, PhoneList, PhoneOutgoing, PhoneSlash, Play, Pulse, Signpost, Sparkle, Timer, User, UsersThree,
+  PhoneIncoming, PhoneList, PhoneOutgoing, PhoneSlash, Play, Pulse, Signpost, Sparkle, Tag, Timer, TrendUp, User, UsersThree,
 } from "@phosphor-icons/react";
 import { useAuth } from "../context/AuthContext";
 import { useWebCall } from "../context/WebCallContext";
@@ -14,6 +14,10 @@ import { Button, SearchInput } from "../ledger/ui";
 import { groupPhone } from "../ledger/format";
 import { DESKTOP, useMediaQuery } from "../lib/useMediaQuery";
 import { retryCallAnalysis } from "../lib/operations";
+import { TagChips } from "../components/CallTags";
+import { ClientStage } from "../components/ClientStage";
+import { STAGES, STAGE_LABEL, stateForRecordings, type Stage } from "../lib/clientState";
+import { clientOverridesQuery, defsFor, useCallTags, type CallTags } from "../lib/tags";
 import {
   agentsQuery, callerInitials, createSignedRecordingUrl, fetchAnalysisDetail, formatDuration, priorityTargetsQuery, recordingSummariesQuery, routesQuery,
   type AnalysisDetail, type LiveAgent, type LiveCall,
@@ -78,6 +82,14 @@ export default function LeadJourneyPage({ role }: { role: Role }) {
   const [search, setSearch] = useState("");
   useEffect(() => { const t = window.setTimeout(() => setSearch(query.trim().toLowerCase()), 200); return () => window.clearTimeout(t); }, [query]);
   const [filter, setFilter] = useState<ListFilter>("all");
+  const [service, setService] = useState("");
+  const [stageFilter, setStageFilter] = useState<Stage | "">("");
+  const tagData = useCallTags();
+  const overrides = useQuery(clientOverridesQuery).data;
+  // Where each client stands in the funnel: derived from their calls, with a person's decisions on top.
+  const stateOf = (row: LeadRow) => stateForRecordings(row.recordings, tagData.byRecording, (overrides ?? []).filter((o) => o.lead_key === row.key));
+  // The services a lead has been tagged with, across all their calls.
+  const servicesOf = (row: LeadRow) => [...new Set(row.recordings.flatMap((r) => tagData.byRecording.get(r.id)?.service_line ?? []))];
 
   const rows = useMemo(
     () => buildLeadRows(recordings.data ?? [], signals.data ?? [], assignments.data ?? [], agents.map((agent) => agent.mobile)).filter((row) => visibleTo(row, me)),
@@ -87,6 +99,8 @@ export default function LeadJourneyPage({ role }: { role: Role }) {
     if ((filter === "hot" || filter === "warm" || filter === "cold") && row.temperature !== filter) return false;
     if (filter === "due" && !followUpDue(row.followUp)) return false;
     if (filter === "unassigned" && row.assignedAgentId) return false;
+    if (service && !servicesOf(row).includes(service)) return false;
+    if (stageFilter && stateOf(row).stage !== stageFilter) return false;
     if (!search) return true;
     const digits = search.replace(/\D/g, "");
     return `${row.name ?? ""} ${row.company ?? ""}`.toLowerCase().includes(search) || (digits.length > 2 && row.key.includes(digits));
@@ -113,11 +127,13 @@ export default function LeadJourneyPage({ role }: { role: Role }) {
       <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between" }}><h1>{title}</h1><span className="lj-count">{rows.length} total</span></div>
       <SearchInput icon={<MagnifyingGlass size={18} />} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search name, company or number" aria-label={`Search ${title.toLowerCase()}`} />
       <div className="lj-chips">{chips.filter((chip) => desktop || chip.value !== "all").map((chip) => <button key={chip.value} type="button" aria-pressed={filter === chip.value} onClick={() => setFilter(filter === chip.value && !desktop ? "all" : chip.value)}>{chip.label}</button>)}</div>
+      {tagData.available && <select className="lj-svc" aria-label="Filter by service" value={service} onChange={(event) => setService(event.target.value)}><option value="">All services</option>{defsFor(tagData.defs, "service_line").map((d) => <option key={d.key} value={d.key}>{d.label}</option>)}</select>}
+      {tagData.available && <select className="lj-svc" aria-label="Filter by stage" value={stageFilter} onChange={(event) => setStageFilter(event.target.value as Stage | "")}><option value="">All stages</option>{STAGES.map((stage) => <option key={stage} value={stage}>{STAGE_LABEL[stage]}</option>)}</select>}
     </div>
     {loading && Array.from({ length: 6 }, (_, i) => <div key={i} className="lj-skel" />)}
     {!loading && recordings.error && <p className="lj-empty" role="alert">Unable to load {title.toLowerCase()}. {recordings.error.message}</p>}
     {assignments.error && <p className="lj-empty" role="alert" style={{ padding: "0 16px 12px", textAlign: "left" }}>Lead ownership is unavailable right now.</p>}
-    {!loading && !filtered.length && !recordings.error && <p className="lj-empty">No {title.toLowerCase()} match. {(search || filter !== "all") && <button type="button" className="lj-link" onClick={() => { setQuery(""); setFilter("all"); }}>Clear filters</button>}</p>}
+    {!loading && !filtered.length && !recordings.error && <p className="lj-empty">No {title.toLowerCase()} match. {(search || filter !== "all" || service || stageFilter) && <button type="button" className="lj-link" onClick={() => { setQuery(""); setFilter("all"); setService(""); setStageFilter(""); }}>Clear filters</button>}</p>}
     {!loading && filtered.map((row) => {
       const on = row.key === selectedKey;
       const status = STATUS[row.temperature];
@@ -126,7 +142,8 @@ export default function LeadJourneyPage({ role }: { role: Role }) {
         <span style={{ flex: 1, minWidth: 0 }}>
           <span className="t"><span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{row.name ?? groupPhone(row.phone)}</span><span>{listDate(row.lastCall)}</span></span>
           <span className="c" style={{ display: "block" }}>{row.company ?? (row.name ? groupPhone(row.phone) : " ")}</span>
-          <span className="m"><PhoneList size={13} />{row.calls} call{row.calls === 1 ? "" : "s"}{row.temperature !== "unknown" && <><span className="lj-dot3" /><span data-tone={status.tone}>{status.label}</span></>}</span>
+          {tagData.available && servicesOf(row).length > 0 && <span style={{ display: "block", margin: "2px 0 3px" }}><TagChips tags={{ service_line: servicesOf(row) }} defs={tagData.defs} max={2} /></span>}
+          <span className="m"><PhoneList size={13} />{row.calls} call{row.calls === 1 ? "" : "s"}{tagData.available && (() => { const st = stateOf(row); return st.history.length > 0 || st.stageSource === "manual" ? <><span className="lj-dot3" /><span className="lj-stage" data-stage={st.stage}>{STAGE_LABEL[st.stage]}</span></> : null; })()}{row.temperature !== "unknown" && <><span className="lj-dot3" /><span data-tone={status.tone}>{status.label}</span></>}</span>
         </span>
       </Link>;
     })}
@@ -145,11 +162,19 @@ function LeadDetail({ leadKey, row, role, base, me, agents, desktop, ownerId }: 
 }) {
   const navigate = useNavigate();
   const callsResult = useQuery(leadCallsQuery(leadKey));
+  const tagData = useCallTags();
   const history = useQuery(leadHistoryQuery(leadKey)).data ?? [];
   const routes = useQuery({ ...routesQuery, enabled: role === "admin" }).data ?? [];
   const targets = useQuery({ ...priorityTargetsQuery, enabled: role === "admin" }).data ?? {};
   const { dial, state: phoneState } = useWebCall();
   const calls = callsResult.data ?? NO_CALLS;
+  const overrides = useQuery(clientOverridesQuery).data;
+  // The client's current state: stage, services, open objections and what is next, derived from every call in date order.
+  const clientState = useMemo(() => stateForRecordings(calls.filter((c) => c.recording?.id).map((c) => ({ id: c.recording!.id, at: timeOf(c), agent: c.agent_name })), tagData.byRecording, (overrides ?? []).filter((o) => o.lead_key === leadKey)), [calls, tagData.byRecording, overrides, leadKey]);
+  const topics = useMemo<CallTags | null>(() => {
+    const merged: CallTags = { service_line: clientState.services, objection: clientState.openObjections, next_step: clientState.nextSteps, lead_action: clientState.actions };
+    return Object.values(merged).some((keys) => keys?.length) ? merged : null;
+  }, [clientState]);
   const summary = useMemo(() => summarizeLead(calls), [calls]);
   const agentName = (id: string | null) => agents.find((agent) => agent.id === id)?.full_name ?? null;
   const owner = agentName(ownerId);
@@ -226,6 +251,8 @@ function LeadDetail({ leadKey, row, role, base, me, agents, desktop, ownerId }: 
 
   const rail = <aside className="lj-side">
     <div className="lj-box"><h3><Sparkle size={16} />Lead summary<span className="lj-lab">{reanalyzing ? "Processing" : latest ? "AI processed" : ""}</span></h3><p className={reanalyzing ? "lj-shimmer" : undefined}>{latest?.summary ?? "No analysed call yet."}</p></div>
+    {tagData.available && <div className="lj-box"><h3><TrendUp size={16} />Stage<span className="lj-lab">{STAGE_LABEL[clientState.stage]}</span></h3><ClientStage leadKey={leadKey} state={clientState} canEdit labelOf={(_, key) => tagData.labelOf("objection", key)} /></div>}
+    {topics && <div className="lj-box"><h3><Tag size={16} />Where they stand</h3><TagChips tags={topics} defs={tagData.defs} max={12} /></div>}
     {(latest?.next_action_required || latest?.next_follow_up_date) && <div className="lj-box"><h3><ListNumbers size={16} />Next best action</h3>
       {latest.next_action_required && <div className="lj-nba"><CalendarBlank size={16} />{latest.next_action_required}</div>}
       {latest.next_follow_up_date && <div className="lj-nba"><Clock size={16} />Follow up on {followUpLabel(latest.next_follow_up_date)}</div>}
@@ -246,7 +273,7 @@ function LeadDetail({ leadKey, row, role, base, me, agents, desktop, ownerId }: 
     {callsResult.error && <p className="lj-empty" role="alert">Unable to load calls. {callsResult.error.message}</p>}
     <div className="lj-rail">
       {shown.map((c) => <CallEntry key={c.id} call={c} on={c.id === selected?.id} onSelect={() => setSelectedId(c.id)} reassignedFrom={reassignedAt.get(c.id)} audioUrl={c.recording ? audio[c.recording.id] : undefined}
-        analysis={c.analysis && c.recording && details[c.recording.id] ? { ...c.analysis, ...details[c.recording.id] } : c.analysis} reanalyzing={reanalyzing && c.id === selected?.id} canRetranscribe={role === "admin"} onReanalyze={(r) => void reanalyze(r)} />)}
+        analysis={c.analysis && c.recording && details[c.recording.id] ? { ...c.analysis, ...details[c.recording.id] } : c.analysis} reanalyzing={reanalyzing && c.id === selected?.id} canRetranscribe={role === "admin"} callTags={tagData.byRecording.get(c.recording?.id ?? "")} defs={tagData.defs} onReanalyze={(r) => void reanalyze(r)} />)}
       {first && journeyFilter === "all" && <div className="lj-entry"><span className="lj-node" data-created="true"><Broadcast size={15} /></span><span className="lj-when">Lead created · {day.format(new Date(timeOf(first)))}{first.source_name ? ` · ${first.source_name}` : ""}{first.did_e164 ? ` → ${groupPhone(first.did_e164)}` : ""}</span></div>}
     </div>
   </section>;
@@ -265,7 +292,7 @@ function LeadDetail({ leadKey, row, role, base, me, agents, desktop, ownerId }: 
       <span className="lj-av" data-on="true" style={{ width: 52, height: 52, fontSize: 19 }}>{initials(name, phone)}</span>
       <div style={{ minWidth: 0 }}><h1 style={{ margin: 0, fontSize: 22, fontWeight: 600, letterSpacing: "-0.02em" }}>{name ?? groupPhone(phone)}</h1><span style={{ fontSize: 13, color: "var(--l-muted)" }}>{[company, groupPhone(phone)].filter(Boolean).join(" · ")}</span></div>
     </div>
-    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}><span className="lj-pill" data-tone={status.tone}><Pulse size={13} />{status.label}</span><span className="lj-pill"><Headset size={13} />{owner ?? currentAgent ?? "Unassigned"}</span></div>
+    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}><span className="lj-pill" data-tone={status.tone}><Pulse size={13} />{status.label}</span>{tagData.available && clientState.history.length > 0 && <span className="lj-stage" data-stage={clientState.stage}>{STAGE_LABEL[clientState.stage]}</span>}<span className="lj-pill"><Headset size={13} />{owner ?? currentAgent ?? "Unassigned"}</span></div>
     {(choosing || picked != null) && <ReanalyzeChoices small picked={picked} canRetranscribe={role === "admin"} onPick={(r) => void reanalyze(r)} onCancel={() => setChoosing(false)} />}
     {error && <p className="lj-empty" role="alert" style={{ padding: 0 }}>{error}</p>}
     <div className="lj-stats">{stats.slice(0, 3).map((s) => <div key={s.label}><span className="lj-lab">{s.label}</span><span className="v">{s.value}</span><span className="s">{s.sub}</span></div>)}</div>
@@ -279,7 +306,7 @@ function LeadDetail({ leadKey, row, role, base, me, agents, desktop, ownerId }: 
     <header className="lj-head">
       <span className="lj-av" data-on="true" style={{ width: 56, height: 56, fontSize: 20 }}>{initials(name, phone)}</span>
       <div style={{ minWidth: 0 }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}><h1>{name ?? groupPhone(phone)}</h1><span className="lj-pill" data-tone={status.tone}><Pulse size={13} />{status.label}</span></div>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}><h1>{name ?? groupPhone(phone)}</h1><span className="lj-pill" data-tone={status.tone}><Pulse size={13} />{status.label}</span>{tagData.available && clientState.history.length > 0 && <span className="lj-stage" data-stage={clientState.stage}>{STAGE_LABEL[clientState.stage]}</span>}</div>
         <div className="lj-meta">
           {company && <span><User size={15} />{company}</span>}
           <span className="lj-mono" style={{ fontSize: 12.5 }}><Phone size={15} />{groupPhone(phone)}</span>
@@ -301,8 +328,8 @@ function LeadDetail({ leadKey, row, role, base, me, agents, desktop, ownerId }: 
   </div>;
 }
 
-function CallEntry({ call, on, onSelect, reassignedFrom, audioUrl, analysis, reanalyzing, canRetranscribe, onReanalyze }: {
-  call: LiveCall; on: boolean; onSelect: () => void; reassignedFrom?: string; audioUrl?: string; analysis: LiveCall["analysis"]; reanalyzing: boolean; canRetranscribe: boolean; onReanalyze: (retranscribe: boolean) => void;
+function CallEntry({ call, on, onSelect, reassignedFrom, audioUrl, analysis, reanalyzing, canRetranscribe, onReanalyze, callTags, defs }: {
+  callTags?: CallTags; defs: import("../lib/tags").TagDef[]; call: LiveCall; on: boolean; onSelect: () => void; reassignedFrom?: string; audioUrl?: string; analysis: LiveCall["analysis"]; reanalyzing: boolean; canRetranscribe: boolean; onReanalyze: (retranscribe: boolean) => void;
 }) {
   const player = usePlayerState();
   const ok = connected(call);
@@ -325,11 +352,12 @@ function CallEntry({ call, on, onSelect, reassignedFrom, audioUrl, analysis, rea
       </div>
       {!ok && <p className="lj-note">Rang out. No recording or analysis.</p>}
       {ok && analysis?.summary && <p className={`lj-sum${reanalyzing ? " lj-shimmer" : ""}`}><Sparkle size={15} />{analysis.summary}</p>}
+      {ok && callTags && <TagChips tags={callTags} defs={defs} max={6} />}
       {ok && (tags.length > 0 || analysis?.sentiment) && <div className="lj-tags">{tags.map((tag) => <span key={tag}>{tag}</span>)}{analysis?.sentiment && <span className="lj-sent" data-s={analysis.sentiment}><i />{prettyLabel(analysis.sentiment)}</span>}</div>}
       {hasRecording && (on && audioUrl
         ? <div onClick={(e) => e.stopPropagation()}><CallPlayer card state={player} url={audioUrl} fallbackSeconds={talkSeconds(call)} filename={call.recording?.filename} /></div>
         : <div className="lj-player" aria-hidden={!on}><span className="lj-play"><Play size={14} weight="fill" /></span><span className="cl-wave">{Array.from({ length: 64 }, (_, i) => <span key={i} style={{ height: 4, background: "var(--wave)" }} />)}</span><span className="lj-mono" style={{ fontSize: 12, color: "var(--l-muted)" }}>{formatDuration(talkSeconds(call))}</span></div>)}
-      {on && ok && done && analysis && <div className="lj-intel" onClick={(e) => e.stopPropagation()}><CallIntelligence analysis={analysis} duration={formatDuration(talkSeconds(call))} onReanalyze={onReanalyze} reanalyzing={reanalyzing} canRetranscribe={canRetranscribe} /></div>}
+      {on && ok && done && analysis && <div className="lj-intel" onClick={(e) => e.stopPropagation()}><CallIntelligence analysis={analysis} duration={formatDuration(talkSeconds(call))} onReanalyze={onReanalyze} reanalyzing={reanalyzing} canRetranscribe={canRetranscribe} tagging={call.recording?.id && defs.length ? { recordingId: call.recording.id, tags: callTags, defs, canEdit: true } : undefined} /></div>}
       {on && ok && !done && call.recording && <p className="lj-note">{analysis ? "Analysis is in progress." : "This call has not been analysed yet."}</p>}
     </div>
   </div>;

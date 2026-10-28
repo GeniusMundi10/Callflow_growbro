@@ -31,6 +31,7 @@ export interface LeadRow {
   followUp: string | null;
   agents: string[];
   assignedAgentId: string | null;
+  recordings: { id: string; at: string; agent: string | null }[]; // to join call tags and derive the client's stage
 }
 
 // Newest 500 completed analyses, slim: enough for the list's temperature, company and follow-up chips.
@@ -86,10 +87,11 @@ export function buildLeadRows(recordings: RecordingSummary[], signals: LeadSigna
     const name = cleanCallerName(recording.client_name) ?? cleanCallerName(recording.caller_name);
     let row = rows.get(key);
     if (!row) {
-      row = { key, phone: leadPhone(key), name, company: null, calls: 0, lastCall: time, temperature: "unknown", followUp: null, agents: [], assignedAgentId: ownerByKey.get(key) ?? null };
+      row = { key, phone: leadPhone(key), name, company: null, calls: 0, lastCall: time, temperature: "unknown", followUp: null, agents: [], assignedAgentId: ownerByKey.get(key) ?? null, recordings: [] };
       rows.set(key, row);
     }
     row.calls += 1;
+    row.recordings.push({ id: recording.id, at: time, agent: recording.agent_name?.trim() || null });
     if (time > row.lastCall) row.lastCall = time;
     if (!row.name) row.name = name;
     const agent = recording.agent_name?.trim();

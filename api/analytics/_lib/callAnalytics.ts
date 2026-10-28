@@ -8,6 +8,7 @@ import { analyzeMinutes, type Minutes } from "./minutes.js";
 import { isGarbled, skipBeforeTranscribe, skipForSilence, SKIP_UNREADABLE } from "./callFilter.js";
 import { analysisModel, modelParams } from "./openaiModel.js";
 import { buildKeyterms, scribePiece } from "./elevenLabs.js";
+import { loadTagDefs, saveAiTags, skippedCallTags, tagCall, type TagContext } from "./callTags.js";
 
 const DEFAULT_BUCKET = "call-recordings";
 const ANALYSIS_TABLE = "telephony_call_analyses";
@@ -577,8 +578,33 @@ export function scoringFieldsFor(analysis: CallAnalysis) {
   };
 }
 
+/** Supabase + OpenAI access for the tagging module (call_tags tables, migration 20261028120000). */
+export function tagContext(): TagContext {
+  return { request: supabaseRequest, openAiKey: config().openAiKey };
+}
+
+/** Tags are best effort: a missing table, a model error or a timeout is logged and never changes the analysis result. */
+async function tagBestEffort(recordingId: string, recording: AnyRecord, transcript: string, summary: string | null, deadline: number) {
+  if (process.env.CALL_TAGS === "off" || deadline - Date.now() < 15_000) return;
+  try {
+    await tagCall(tagContext(), recordingId, { transcript, summary, agentName: recording.agent_name, direction: recording.direction }, deadline);
+  } catch (error) { console.warn(`[analytics] tagging failed for ${recordingId}: ${error instanceof Error ? error.message : error}`); }
+}
+
+/** A skipped call needs no model: the reason alone says it was voicemail / silence / too short. */
+async function tagSkipped(recordingId: string, reason: string) {
+  const rows = skippedCallTags(reason);
+  if (!rows || process.env.CALL_TAGS === "off") return;
+  try {
+    const ctx = tagContext();
+    const defs = await loadTagDefs(ctx);
+    if (defs) await saveAiTags(ctx, recordingId, rows.filter((row) => defs.some((def) => def.dimension === row.dimension && def.key === row.tag_key)), 1);
+  } catch (error) { console.warn(`[analytics] tagging skipped call failed for ${recordingId}: ${error instanceof Error ? error.message : error}`); }
+}
+
 /** A call with nothing to analyse is a result, not a failure: completed, no_conversation, no scores, and the reason in summary. */
 export async function saveSkipped(recordingId: string, reason: string, transcript?: { text: string; language: string | null }) {
+  await tagSkipped(recordingId, reason);
   return upsertAnalysis({
     recording_id: recordingId,
     ...(transcript ? { transcript: transcript.text, transcript_language: transcript.language } : {}),
@@ -641,13 +667,15 @@ export async function processRecording(recordingId: string, opts: { deadline?: n
       const minutes = await analyzeMinutes(recording, tx.text, config().openAiKey);
       await upsertMinutes(recordingId, minutes);
       // metric_evaluations = [] (not null) so the scoring-backfill sweep never re-queues a MoM call.
-      return await upsertAnalysis({ recording_id: recordingId, transcript: tx.text, transcript_language: tx.language, transcript_status: "completed", analysis_status: "completed", analysis_error: null, summary: minutes.summary, next_action_required: minutes.next_steps, next_follow_up_date: minutes.next_follow_up_date, metric_evaluations: [], analyzed_by: "CallingFlow MoM", analyzed_at: new Date().toISOString(), next_attempt_at: null, locked_at: null, consecutive_failures: 0, transcription_checkpoint: null });
+      const savedMinutes = await upsertAnalysis({ recording_id: recordingId, transcript: tx.text, transcript_language: tx.language, transcript_status: "completed", analysis_status: "completed", analysis_error: null, summary: minutes.summary, next_action_required: minutes.next_steps, next_follow_up_date: minutes.next_follow_up_date, metric_evaluations: [], analyzed_by: "CallingFlow MoM", analyzed_at: new Date().toISOString(), next_attempt_at: null, locked_at: null, consecutive_failures: 0, transcription_checkpoint: null });
+      await tagBestEffort(recordingId, recording, tx.text, minutes.summary, deadline); // every department's calls are tagged, not only sales
+      return savedMinutes;
     }
     const analysis = sanitizeAnalysis(await analyzeTranscript(recording, tx.text, deadline), callDateOf(recording));
     const scoringFields = scoringFieldsFor(analysis);
     // The backfill also names the speakers: transcripts saved before the neutral "Speaker N" labels may carry guessed Agent/Customer labels (a one-off SQL turns them back into Speaker N first).
     if (scoringBackfill) return await upsertAnalysis({ recording_id: recordingId, transcript: relabelSpeakers(tx.text, analysis.agentSpeaker, recording.agent_name), ...scoringFields, analysis_status: "completed", transcript_status: "completed", analysis_error: null, locked_at: null, next_attempt_at: null, analyzed_at: new Date().toISOString(), consecutive_failures: 0, transcription_checkpoint: null });
-    return await upsertAnalysis({
+    const saved = await upsertAnalysis({
       recording_id: recordingId,
       transcript: relabelSpeakers(tx.text, analysis.agentSpeaker, recording.agent_name),
       transcript_language: tx.language,
@@ -681,6 +709,8 @@ export async function processRecording(recordingId: string, opts: { deadline?: n
       consecutive_failures: 0,
       transcription_checkpoint: null,
     });
+    await tagBestEffort(recordingId, recording, tx.text, analysis.summary, deadline); // after the analysis is saved: tags can never lose it
+    return saved;
   } catch (error) {
     if (error instanceof SkippedCall) return await saveSkipped(recordingId, error.reason);
     const message = error instanceof Error ? error.message : "Analytics processing failed";

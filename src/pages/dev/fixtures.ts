@@ -88,3 +88,33 @@ export function leadFixtures() {
     history: [{ id: "h1", phone_number: `+91${key}`, from_agent_id: "ag-priya", to_agent_id: "ag-arjun", assigned_by: "admin_app", created_at: iso("10-12T10:00") }],
   };
 }
+
+/** Call tags for the dev shell: the real vocabulary (labels) and tags on the sample and Lead Journey calls, so chips, filters, the editor and the analytics page can be seen without a database. */
+export function tagFixtures() {
+  const defs = ([
+    ["call_type", "new_enquiry", "New enquiry"], ["call_type", "follow_up", "Follow-up"], ["call_type", "existing_client", "Existing client"], ["call_type", "price_negotiation", "Price negotiation"], ["call_type", "not_interested", "Not interested"], ["call_type", "wrong_number", "Wrong number"], ["call_type", "unrelated", "Unrelated"], ["call_type", "voicemail_silent", "Voicemail / silent"], ["call_type", "internal", "Internal"],
+    ["service_line", "fssai", "FSSAI"], ["service_line", "medical_device", "Medical device"], ["service_line", "cosmetics", "Cosmetics"], ["service_line", "bis", "BIS"], ["service_line", "import_iec", "Import / IEC"], ["service_line", "legal_metrology", "Legal Metrology"], ["service_line", "other", "Other"],
+    ["objection", "none", "No objection"], ["objection", "price_high", "Price too high"], ["objection", "cheaper_option", "Cheaper option found"], ["objection", "eligibility", "Eligibility / qualification"], ["objection", "needs_time", "Needs time"], ["objection", "other", "Other objection"],
+    ["next_step", "callback", "Callback"], ["next_step", "send_details", "Send details"], ["next_step", "quotation", "Send quotation"], ["next_step", "meeting", "Meeting"], ["next_step", "no_followup", "No follow-up"],
+    ["lead_action", "offer_discount", "Offer a discount"], ["lead_action", "negotiate", "Negotiate / revise quote"], ["lead_action", "educate", "Educate"], ["lead_action", "qualify", "Qualify further"], ["lead_action", "nurture", "Nurture, check back later"], ["lead_action", "none", "No action needed"],
+  ] as const).map(([dimension, key, label], sort) => ({ dimension, key, label, sort }));
+  const t = (recording_id: string, dimension: string, tag_key: string, source = "ai") => ({ recording_id, dimension, tag_key, source, note: null });
+  const spec: [string, string, string[], string[], string[], string[]][] = [
+    ["rec-c1", "new_enquiry", ["medical_device"], ["price_high"], ["quotation"], ["Asha"]],
+    ["rec-c2", "follow_up", ["cosmetics", "import_iec"], ["none"], ["send_details"], ["Ravi"]],
+    ["rec-c7", "price_negotiation", ["fssai"], ["cheaper_option"], ["callback"], ["Asha"]],
+    ["rec-l5", "follow_up", ["bis"], ["none"], ["meeting"], ["Arjun Rao"]],
+    ["rec-l4", "new_enquiry", ["bis"], ["needs_time"], ["send_details"], ["Arjun Rao"]],
+    ["rec-l3", "price_negotiation", ["bis", "legal_metrology"], ["price_high"], ["quotation"], ["Priya Nair"]],
+    ["rec-v1", "voicemail_silent", [], ["none"], ["no_followup"], ["Asha"]],
+    ["rec-v2", "voicemail_silent", [], ["none"], ["no_followup"], ["Ravi"]],
+    ["rec-n1", "new_enquiry", ["medical_device"], ["eligibility"], ["callback"], ["Ravi"]],
+    ["rec-n2", "new_enquiry", ["medical_device"], ["price_high", "cheaper_option"], ["quotation"], ["Asha"]],
+  ];
+  const RESCUE: Record<string, string> = { price_high: "offer_discount", cheaper_option: "negotiate", eligibility: "educate", needs_time: "nurture" };
+  const rows = spec.flatMap(([id, type, services, objections, steps]) => {
+    const actions = type === "voicemail_silent" ? ["none"] : [...new Set(objections.map((k) => RESCUE[k]).filter(Boolean))];
+    return [t(id, "call_type", type), ...services.map((k) => t(id, "service_line", k)), ...objections.map((k) => t(id, "objection", k)), ...steps.map((k) => t(id, "next_step", k)), ...(actions.length ? actions : ["qualify"]).map((k) => t(id, "lead_action", k))];
+  });
+  return { defs, rows };
+}

@@ -1,18 +1,22 @@
 import { Fragment, useDeferredValue, useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowsClockwise, CaretDown, CloudArrowUp, DownloadSimple, Headset, MagnifyingGlass, PhoneCall, PhoneIncoming, PhoneOutgoing, PhoneSlash, PhoneX, Play, Sparkle, Waveform } from "@phosphor-icons/react";
 import whatsappIcon from "../../assets/icons/whatsapp.png";
-import whatsappBusinessIcon from "../../assets/icons/whatsapp-business.png";
+import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { ZohoCallPanel, ZohoStatusBadge } from "../../components/ZohoCallPanel";
 import { MinutesPanel } from "../../components/MinutesPanel";
-import { CallIntelligence, isSkipped } from "../../components/CallIntelligence";
+import { CallIntelligence, isSkipped, type TaggingProps } from "../../components/CallIntelligence";
+import { ROW_TAG_ORDER, TagChips, hasVisibleTags } from "../../components/CallTags";
+import { DIMENSION_LABEL, defsFor, useCallTags, type CallTags, type TagDef, type TagDimension } from "../../lib/tags";
 import { CallPlayer, nextSpeed, usePlayerState } from "../../components/CallPlayer";
 import { type ZohoCallSync } from "../../lib/zohoSync";
 import { useAuth } from "../../context/AuthContext";
 import { useWebCall } from "../../context/WebCallContext";
 import { Button, Collapse, Kpi, MonoLabel, Segmented, SearchInput, StatusChip } from "../../ledger/ui";
 import { groupPhone } from "../../ledger/format";
+import { TEAMS, TEAM_LABELS, type Team } from "../../lib/registration";
 import {
+  agentsQuery,
   cleanCallerName,
   createSignedRecordingUrl,
   fetchAnalysisDetail,
@@ -74,6 +78,12 @@ export default function CallLogsPage({ agentOnly = false }: { agentOnly?: boolea
   const navigate = useNavigate();
   const desktop = useMediaQuery(DESKTOP);
   const agentName = agentOnly ? user?.name : undefined;
+  const tagData = useCallTags();
+  // Department = the calling agent's team (Sales, HR, Operations, ...). Admin view only; an agent who is not in the agents list has none.
+  const agentTeams = useQuery({ ...agentsQuery, enabled: !agentOnly }).data;
+  const teamOfAgent = useMemo(() => new Map((agentTeams ?? []).map((a) => [a.full_name, (a.team ?? "sales") as Team])), [agentTeams]);
+  const teamOf = (call: LiveCall) => (!agentOnly && call.agent_name ? teamOfAgent.get(call.agent_name) : undefined);
+  const departmentOf = (call: LiveCall) => { const team = teamOf(call); return team ? TEAM_LABELS[team] : null; };
   const callsQuery = useCalls(agentName);
   const calls = useMemo(() => callsQuery.data ?? [], [callsQuery.data]);
   const zohoByKey: Record<string, ZohoCallSync> = useCallZoho(agentName, callsQuery.data, callsQuery.dataUpdatedAt).data ?? {};
@@ -87,7 +97,10 @@ export default function CallLogsPage({ agentOnly = false }: { agentOnly?: boolea
   // One day is rendered at a time; scrolling near the end reveals the previous day (fetching it if not loaded yet).
   const [shownDays, setShownDays] = useState(1);
   const [agent, setAgent] = useState("all");
+  const [dept, setDept] = useState<"all" | Team>("all");
   const [status, setStatus] = useState<"all" | "answered" | "missed" | "failed">("all");
+  // Tag filters (also reachable from the tag analytics page via ?type= / ?service= / ?objection=).
+  const [tagFilter, setTagFilter] = useState<Partial<Record<TagDimension, string>>>(() => ({ call_type: searchParams.get("type") ?? undefined, service_line: searchParams.get("service") ?? undefined, objection: searchParams.get("objection") ?? undefined, lead_action: searchParams.get("action") ?? undefined }));
   const [actionError, setError] = useState<string | null>(null);
   const error = actionError ?? (callsQuery.error ? callsQuery.error.message || "Unable to load call history" : null);
   // One call is open at a time; its recording and insights toggle together (row click) or alone (their buttons).
@@ -155,13 +168,16 @@ export default function CallLogsPage({ agentOnly = false }: { agentOnly?: boolea
   };
 
   const agents = useMemo(() => Array.from(new Set(calls.map((call) => call.agent_name).filter(Boolean))) as string[], [calls]);
+  const departments = useMemo(() => TEAMS.filter((team) => calls.some((call) => call.agent_name && teamOfAgent.get(call.agent_name) === team)), [calls, teamOfAgent]);
   // Typing stays instant; the list re-filters a beat later at lower priority.
   const search = useDeferredValue(query.toLowerCase());
   const filtered = useMemo(() => calls.filter((call) => {
-    const haystack = [call.caller_number, call.client_name, call.caller_name, call.did_e164, call.source_name, sourceOf(call), call.agent_name].join(" ").toLowerCase();
+    const haystack = [call.caller_number, call.client_name, call.caller_name, call.did_e164, call.source_name, sourceOf(call), call.agent_name, departmentOf(call)].join(" ").toLowerCase();
     const matchesStatus = status === "all" || (status === "answered" ? answered(call) : status === "failed" ? failed(call) : missed(call));
-    return (!search || haystack.includes(search)) && (agent === "all" || call.agent_name === agent) && matchesStatus;
-  }), [calls, search, agent, status]);
+    const callTags = call.recording?.id ? tagData.byRecording.get(call.recording.id) : undefined;
+    const matchesTags = (Object.keys(tagFilter) as TagDimension[]).every((dimension) => !tagFilter[dimension] || callTags?.[dimension]?.includes(tagFilter[dimension]!));
+    return (!search || haystack.includes(search)) && (agent === "all" || call.agent_name === agent) && (dept === "all" || teamOf(call) === dept) && matchesStatus && matchesTags;
+  }), [calls, search, agent, dept, status, tagFilter, tagData.byRecording, teamOfAgent]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const { answeredCount, analyzedCount, failedCount, missedCount, totalTalkTime } = useMemo(() => {
     const totals = { answeredCount: 0, analyzedCount: 0, failedCount: 0, missedCount: 0, totalTalkTime: 0 };
@@ -184,7 +200,8 @@ export default function CallLogsPage({ agentOnly = false }: { agentOnly?: boolea
     return Array.from(groups.entries());
   }, [filtered]);
   // A search or filter looks across every loaded day; browsing shows one day at a time.
-  const filtering = Boolean(search) || agent !== "all" || status !== "all";
+  const tagFiltering = Object.values(tagFilter).some(Boolean);
+  const filtering = Boolean(search) || agent !== "all" || dept !== "all" || status !== "all" || tagFiltering;
   const grouped = filtering ? days : days.slice(0, shownDays);
   const visibleCount = grouped.reduce((sum, [, dayCalls]) => sum + dayCalls.length, 0);
   const moreDays = shownDays < days.length && !filtering;
@@ -258,7 +275,7 @@ export default function CallLogsPage({ agentOnly = false }: { agentOnly?: boolea
   const canCall = phoneState === "registered";
 
   const exportCsv = () => {
-    const rows = [["Time", "Caller", "Source", "Agent", "Outcome", "Talk (s)"], ...filtered.map((call) => [call.started_at ?? "", call.caller_number ?? "", sourceOf(call), call.agent_name ?? "", OUTCOME[outcomeOf(call)].label, String(call.billable_seconds ?? 0)])];
+    const rows = [["Time", "Caller", "Source", "Agent", "Department", "Outcome", "Talk (s)"], ...filtered.map((call) => [call.started_at ?? "", call.caller_number ?? "", sourceOf(call), call.agent_name ?? "", departmentOf(call) ?? "", OUTCOME[outcomeOf(call)].label, String(call.billable_seconds ?? 0)])];
     const csv = rows.map((row) => row.map((cell) => `"${cell.replaceAll('"', '""')}"`).join(",")).join("\r\n");
     const link = document.createElement("a");
     link.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
@@ -300,9 +317,17 @@ export default function CallLogsPage({ agentOnly = false }: { agentOnly?: boolea
       <div className="cl-toolbar" style={{ marginTop: desktop ? 30 : 20 }}>
         <SearchInput value={query} onChange={(event) => setQuery(event.target.value)} aria-label="Search call logs" placeholder={desktop ? (agentOnly ? "Search by caller, number or source" : "Search by caller, number, source or agent") : "Search caller, number, agent"} icon={<MagnifyingGlass size={17} />} />
         <Segmented label="Call status" options={statusOptions} value={status} onChange={setStatus} />
+        {!agentOnly && departments.length > 1 && <FilterSelect value={dept} onChange={(value) => setDept(value as "all" | Team)} ariaLabel="Department" label={dept === "all" ? "All departments" : TEAM_LABELS[dept]}><option value="all">All departments</option>{departments.map((team) => <option key={team} value={team}>{TEAM_LABELS[team]}</option>)}</FilterSelect>}
         {!agentOnly && <FilterSelect value={agent} onChange={setAgent} ariaLabel="Sales agent" label={agent === "all" ? "All agents" : agent}><option value="all">All agents</option>{agents.map((name) => <option key={name} value={name}>{name}</option>)}</FilterSelect>}
         <div className="cl-pills" role="tablist" aria-label="Call status">{statusOptions.map((o) => <button key={o.value} type="button" role="tab" aria-selected={status === o.value} onClick={() => setStatus(o.value)}>{o.label}</button>)}</div>
       </div>
+      {tagData.available && <div className="cl-tagrow" role="group" aria-label="Filter by tag">
+        {(["call_type", "service_line", "objection", "lead_action"] as const).filter((dimension) => defsFor(tagData.defs, dimension).length > 0).map((dimension) => <select key={dimension} aria-label={`Filter by ${DIMENSION_LABEL[dimension].toLowerCase()}`} value={tagFilter[dimension] ?? ""} onChange={(event) => setTagFilter((current) => ({ ...current, [dimension]: event.target.value || undefined }))}>
+          <option value="">{`All ${dimension === "call_type" ? "call types" : dimension === "service_line" ? "services" : dimension === "objection" ? "objections" : "actions"}`}</option>
+          {defsFor(tagData.defs, dimension).map((d) => <option key={d.key} value={d.key}>{d.label}</option>)}
+        </select>)}
+        {tagFiltering && <button type="button" className="clear" onClick={() => setTagFilter({})}>Clear tag filters</button>}
+      </div>}
       {confirmBulk && <div role="alert" style={{ marginTop: 20, display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10, padding: "10px 14px", background: "var(--warn-bg)", color: "var(--warn-text)", borderRadius: 10, fontSize: 12.5 }}><span style={{ flex: "1 1 240px", minWidth: 0 }}>Queue all of today's failed calls for analysis? Each gets a fresh round of 3 tries. Saved transcripts are reused, so only calls with no transcript are transcribed again.</span><Button variant="outline" sm onClick={() => setConfirmBulk(false)}>Cancel</Button><Button sm disabled={bulkBusy} onClick={() => void processFailedToday()}><ArrowsClockwise size={14} />Process now</Button></div>}
       {notice && <div role="status" style={{ marginTop: 20, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, padding: "12px 16px", borderRadius: 10, background: "var(--success-bg)", color: "var(--l-success)", fontSize: 13 }}><span>{notice}</span><button type="button" onClick={() => setNotice(null)} style={{ border: 0, background: "none", color: "inherit", font: "inherit", fontSize: 12, fontWeight: 600, textDecoration: "underline", cursor: "pointer" }}>Dismiss</button></div>}
 
@@ -316,7 +341,7 @@ export default function CallLogsPage({ agentOnly = false }: { agentOnly?: boolea
         {desktop && <div className="cl-cols" data-agent={agentOnly}><span>TIME</span><span /><span>CALLER</span><span>{agentOnly ? "SOURCE" : "AGENT"}</span><span style={{ textAlign: "right" }}>TALK</span><span style={{ paddingLeft: 28 }}>AVAILABLE</span><span /></div>}
         {groupCalls.map((call) => {
           const c = withDetail(call);
-          const rowProps = { admin: !agentOnly, call: c, agentOnly, shown: open.id === call.id || closingId === call.id, isOpen: isOpen(call), rec: open.id === call.id && open.rec, ins: open.id === call.id && open.ins, autoPlay: open.id === call.id && open.play, audioUrl: audioUrls[call.id]?.url, hasRec: hasRecording(call), hasIns: hasInsights(call), retrying: retryingAnalysisId === call.recording?.id, zoho: zohoByKey[zohoKey(call) ?? ""] ?? null, zohoOpen: zohoId === call.id, canCall };
+          const rowProps = { admin: !agentOnly, department: departmentOf(c), tags: c.recording?.id ? tagData.byRecording.get(c.recording.id) : undefined, defs: tagData.defs, call: c, agentOnly, shown: open.id === call.id || closingId === call.id, isOpen: isOpen(call), rec: open.id === call.id && open.rec, ins: open.id === call.id && open.ins, autoPlay: open.id === call.id && open.play, audioUrl: audioUrls[call.id]?.url, hasRec: hasRecording(call), hasIns: hasInsights(call), retrying: retryingAnalysisId === call.recording?.id, zoho: zohoByKey[zohoKey(call) ?? ""] ?? null, zohoOpen: zohoId === call.id, canCall };
           const handlers = { onRow: () => toggleRow(call), onRec: () => toggleRec(call), onReanalyze: (force: boolean, retranscribe = false) => { if (call.recording?.id) void retryAnalysis(call.recording.id, force, retranscribe); }, onZoho: () => setZohoId(zohoId === call.id ? null : call.id), onZohoChanged: () => void queryClient.invalidateQueries({ queryKey: ["zohoCalls"] }), onCall: () => callBack(call) };
           return <Fragment key={call.id}>{desktop ? <DesktopRow {...rowProps} {...handlers} /> : <MobileRow {...rowProps} {...handlers} />}</Fragment>;
         })}
@@ -327,7 +352,7 @@ export default function CallLogsPage({ agentOnly = false }: { agentOnly?: boolea
 }
 
 type RowProps = {
-  admin: boolean; call: LiveCall; agentOnly: boolean; shown: boolean; isOpen: boolean; rec: boolean; ins: boolean; autoPlay: boolean; audioUrl?: string; hasRec: boolean; hasIns: boolean; retrying: boolean;
+  admin: boolean; department: string | null; tags?: CallTags; defs: TagDef[]; call: LiveCall; agentOnly: boolean; shown: boolean; isOpen: boolean; rec: boolean; ins: boolean; autoPlay: boolean; audioUrl?: string; hasRec: boolean; hasIns: boolean; retrying: boolean;
   zoho: ZohoCallSync | null; zohoOpen: boolean; canCall: boolean;
   onRow: () => void; onRec: () => void; onReanalyze: (force: boolean, retranscribe?: boolean) => void; onZoho: () => void; onZohoChanged: () => void; onCall: () => void;
 };
@@ -342,11 +367,9 @@ function Direction({ call, size }: { call: LiveCall; size: number }) {
   // The WhatsApp glyph draws smaller than the phone glyphs at the same size; one step up (as in the handoff: 18 vs 16) evens them out.
   const wa = size + 2;
   // WhatsApp calls are always answered (only recordings exist), so the fixed-ink artwork never has to show an outcome colour.
-  // Both files draw the bubble at the same pixel scale from the same top-left (186px canvas = wa); the Business file is just wider
-  // (240px) for the badge, so scaling it by 240/186 makes the two bubbles identical and the badge hangs past the wa×wa box.
+  // Business calls use the same WhatsApp logo; the source label still says "WhatsApp Business".
   if (source === "WhatsApp" || source === "WhatsApp Business") {
-    const business = source === "WhatsApp Business";
-    return <span role="img" aria-label={label} title={title} style={{ position: "relative", display: "inline-block", width: wa, height: wa }}><img className="cl-wa" src={business ? whatsappBusinessIcon : whatsappIcon} alt="" style={{ position: "absolute", left: 0, top: 0, width: business ? (wa * 240) / 186 : wa, maxWidth: "none" /* preflight's img max-width:100% would squeeze the wider file */ }} /></span>;
+    return <span role="img" aria-label={label} title={title} style={{ display: "inline-block", width: wa, height: wa }}><img className="cl-wa" src={whatsappIcon} alt="" style={{ display: "block", width: wa, height: wa }} /></span>;
   }
   const Icon = outcome === "missed" ? PhoneX : outcome === "failed" ? PhoneSlash : call.direction === "outbound" ? PhoneOutgoing : PhoneIncoming;
   return <span role="img" aria-label={label} title={title} style={{ display: "inline-flex", color }}><Icon size={size} /></span>;
@@ -364,13 +387,14 @@ function failureNote(analysis: NonNullable<LiveCall["analysis"]>) {
 
 const isRunning = (status?: string | null) => status === "pending" || status === "processing";
 
-function Analysis({ call, onRetry, retrying, admin }: { call: LiveCall; onRetry?: (force: boolean, retranscribe?: boolean) => void; retrying?: boolean; admin?: boolean }) {
+function Analysis({ call, onRetry, retrying, admin, tags, defs }: { call: LiveCall; onRetry?: (force: boolean, retranscribe?: boolean) => void; retrying?: boolean; admin?: boolean; tags?: CallTags; defs: TagDef[] }) {
+  const tagging: TaggingProps | undefined = call.recording?.id && defs.length ? { recordingId: call.recording.id, tags, defs, canEdit: true } : undefined; // the server allows an admin or the call's own agent
   const analysis = call.analysis!;
   if (analysis.analyzed_by === "CallingFlow MoM" && call.recording?.id) return <MinutesPanel recordingId={call.recording.id} onReanalyze={onRetry ? (r) => onRetry(true, r) : undefined} reanalyzing={!!retrying || isRunning(analysis.analysis_status)} canRetranscribe={admin} />;
-  return <CallIntelligence analysis={analysis} duration={formatDuration(call.billable_seconds)} onReanalyze={onRetry ? (r) => onRetry(true, r) : undefined} reanalyzing={!!retrying || isRunning(analysis.analysis_status)} canRetranscribe={admin} />;
+  return <CallIntelligence analysis={analysis} duration={formatDuration(call.billable_seconds)} onReanalyze={onRetry ? (r) => onRetry(true, r) : undefined} reanalyzing={!!retrying || isRunning(analysis.analysis_status)} canRetranscribe={admin} tagging={tagging} />;
 }
 
-function DesktopRow({ admin, call, agentOnly, shown, isOpen, rec, ins, autoPlay, audioUrl, hasRec, hasIns, retrying, zoho, zohoOpen, canCall, onRow, onReanalyze, onZoho, onZohoChanged, onCall }: RowProps) {
+function DesktopRow({ admin, department, tags, defs, call, agentOnly, shown, isOpen, rec, ins, autoPlay, audioUrl, hasRec, hasIns, retrying, zoho, zohoOpen, canCall, onRow, onReanalyze, onZoho, onZohoChanged, onCall }: RowProps) {
   const ps = usePlayerState();
   const outcome = outcomeOf(call);
   const name = cleanCallerName(call.client_name) ?? cleanCallerName(call.caller_name);
@@ -382,7 +406,7 @@ function DesktopRow({ admin, call, agentOnly, shown, isOpen, rec, ins, autoPlay,
       <span className="cl-time">{call.started_at ? timeFormat.format(new Date(call.started_at)).toLowerCase() : "—"}</span>
       <Direction call={call} size={18} />
       <div style={{ display: "flex", flexDirection: "column", minWidth: 0 }}><span className="cl-num">{groupPhone(call.caller_number)}</span><span className="cl-sub">{sub}</span></div>
-      <span style={{ color: "var(--text-2)", fontSize: agentOnly ? 13 : 14, minWidth: 0 }}>{agentOnly ? (call.context === "mobile-import" ? "Mobile handset" : call.source_name ?? "Direct line") : call.agent_name ?? "Unassigned"}</span>
+      <span style={{ color: "var(--text-2)", fontSize: agentOnly ? 13 : 14, minWidth: 0 }}>{agentOnly ? (call.context === "mobile-import" ? "Mobile handset" : call.source_name ?? "Direct line") : call.agent_name ?? "Unassigned"}{department && <span className="cl-sub" style={{ display: "block" }}>{department}</span>}</span>
       <span className="cl-time" style={{ textAlign: "right", color: "var(--ink)" }}>{talkOf(call)}</span>
       <div className="cl-avail" data-agent={agentOnly}>
         {hasRec && <span><Waveform size={15} />Recording</span>}
@@ -400,30 +424,32 @@ function DesktopRow({ admin, call, agentOnly, shown, isOpen, rec, ins, autoPlay,
         {!hasRec && !hasIns && outcome !== "answered" && <Button variant="accent-outline" sm disabled={!canCall} title={canCall ? undefined : "Browser phone is not active"} onClick={onCall} style={{ padding: "6px 11px" }}><PhoneCall size={14} />Call back</Button>}
       </div>
     </div>
+    {hasVisibleTags(tags) && <div className="cl-tagline" onClick={clickable ? onRow : undefined} data-click={clickable}><TagChips tags={tags} defs={defs} max={3} dims={ROW_TAG_ORDER} /></div>}
     {hasRec && shown && <Collapse open={rec}>{audioUrl ? <CallPlayer state={ps} url={audioUrl} fallbackSeconds={call.billable_seconds ?? 0} autoPlay={autoPlay} filename={call.recording?.filename} /> : <p style={{ margin: 0, height: 44, boxSizing: "border-box", padding: "0 0 16px 120px", fontSize: 12.5, color: "var(--l-muted)" }}>Preparing recording…</p>}</Collapse>}
-    {hasIns && shown && call.analysis && <Collapse open={ins}><Analysis call={call} retrying={retrying} admin={admin} onRetry={call.recording?.id ? onReanalyze : undefined} /></Collapse>}
+    {hasIns && shown && call.analysis && <Collapse open={ins}><Analysis call={call} retrying={retrying} admin={admin} tags={tags} defs={defs} onRetry={call.recording?.id ? onReanalyze : undefined} /></Collapse>}
     {zohoOpen && zoho && <div style={{ padding: "0 0 20px" }}><ZohoCallPanel sync={zoho} onChanged={onZohoChanged} /></div>}
   </div>;
 }
 
-function MobileRow({ admin, call, shown, rec, ins, autoPlay, audioUrl, hasRec, hasIns, retrying, zoho, zohoOpen, canCall, onRow, onRec, onReanalyze, onZoho, onZohoChanged, onCall }: RowProps) {
+function MobileRow({ admin, department, tags, defs, call, shown, rec, ins, autoPlay, audioUrl, hasRec, hasIns, retrying, zoho, zohoOpen, canCall, onRow, onRec, onReanalyze, onZoho, onZohoChanged, onCall }: RowProps) {
   const ps = usePlayerState();
   const spd = rec && ps.playing;
   const outcome = outcomeOf(call);
   const clickable = hasRec || hasIns;
   const time = call.started_at ? timeFormat.format(new Date(call.started_at)).toLowerCase() : "—";
   const note = call.analysis && !hasIns ? failureNote(call.analysis)?.text : null;
-  const meta = [call.agent_name, sourceOf(call), time, note].filter(Boolean).join(" · ");
+  const meta = [call.agent_name, department, sourceOf(call), time, note].filter(Boolean).join(" · ");
   return <div className="cl-mrow">
     <div className="cl-mline" data-click={clickable} onClick={clickable ? onRow : undefined}>
       <span className="cl-mico"><Direction call={call} size={17} /></span>
       <span className="cl-num">{groupPhone(call.caller_number)}</span>
       <span className="cl-mmeta">{meta}</span>
+      <TagChips tags={tags} defs={defs} max={3} dims={ROW_TAG_ORDER} />
       {hasRec ? <span className="cl-mplay" onClick={(event) => event.stopPropagation()}><span style={{ fontFamily: "var(--font-mono)", fontSize: 12 }}>{talkOf(call)}</span><button type="button" className="cl-mbtn" data-spd={spd ? String(ps.speed).length : undefined} aria-label={spd ? `Playback speed ${ps.speed}x, tap to change` : rec ? "Hide recording" : "Play recording"} aria-expanded={rec} onClick={spd ? () => ps.setSpeed(nextSpeed(ps.speed)) : onRec}>{spd ? <span key={ps.speed} className="cl-spd-pop">{ps.speed}x</span> : <Play size={11} weight="fill" />}</button></span>
         : outcome !== "answered" ? <button type="button" className="cl-mbtn" data-v="call" aria-label="Call back" disabled={!canCall} onClick={(event) => { event.stopPropagation(); onCall(); }} style={{ justifySelf: "end" }}><PhoneCall size={14} /></button> : <span />}
     </div>
     {hasRec && shown && <Collapse open={rec}><div style={{ padding: "2px 0 14px" }}>{audioUrl ? <CallPlayer state={ps} compact url={audioUrl} fallbackSeconds={call.billable_seconds ?? 0} autoPlay={autoPlay} filename={call.recording?.filename} /> : <p style={{ margin: 0, height: 30, fontSize: 12.5, color: "var(--l-muted)" }}>Preparing recording…</p>}</div></Collapse>}
-    {hasIns && shown && call.analysis && <Collapse open={ins}><div style={{ padding: "2px 0 16px" }}><Analysis call={call} retrying={retrying} admin={admin} onRetry={call.recording?.id ? onReanalyze : undefined} /></div></Collapse>}
+    {hasIns && shown && call.analysis && <Collapse open={ins}><div style={{ padding: "2px 0 16px" }}><Analysis call={call} retrying={retrying} admin={admin} tags={tags} defs={defs} onRetry={call.recording?.id ? onReanalyze : undefined} /></div></Collapse>}
     {shown && (zoho || zohoOpen) && zoho && <div className="cl-mbody">
       <button type="button" onClick={onZoho} aria-expanded={zohoOpen} style={{ border: 0, background: "transparent", padding: 0, textAlign: "left" }}><ZohoStatusBadge sync={zoho} /></button>
       {zohoOpen && <ZohoCallPanel sync={zoho} onChanged={onZohoChanged} />}

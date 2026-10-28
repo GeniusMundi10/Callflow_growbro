@@ -149,3 +149,36 @@
 @media (prefers-reduced-motion: reduce) {
   .lj *, .lj *::before { transition: none !important; animation: none !important; }
 }
+.lj-svc { font: inherit; font-size: 12.5px; padding: 6px 10px; margin-top: 8px; border-radius: 8px; border: 1px solid var(--hairline); background: var(--surface); color: var(--text-2); max-width: 100%; }
+/* Client stage: ordered funnel, history, suggestion and edit controls. */
+.cs { display: flex; flex-direction: column; gap: 12px; }
+.cs-steps { list-style: none; margin: 0; padding: 0; display: flex; gap: 4px; }
+.cs-steps li { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; font-size: 11.5px; color: var(--l-muted); }
+.cs-steps li i { height: 4px; border-radius: 2px; background: var(--hairline); display: block; }
+.cs-steps li[data-state="done"] i { background: var(--ink); }
+.cs-steps li[data-state="now"] i { background: var(--accent-text); }
+.cs-steps li[data-state="now"] { color: var(--ink); font-weight: 600; }
+.cs-steps li[data-state="idle"] { opacity: .5; }
+.cs-off { margin: 0; font-size: 13px; color: var(--accent-text); }
+.cs-off[data-stage="lost"] { color: var(--l-danger); }
+.cs-move { margin: 0; font-size: 12.5px; color: var(--text-2); display: flex; align-items: center; gap: 5px; }
+.cs-suggest { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 10px; background: var(--warn-bg); color: var(--warn-text); font-size: 12.5px; }
+.cs-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.cs-row { display: flex; flex-direction: column; gap: 6px; }
+.cs-lab { font-size: 12px; color: var(--l-muted); }
+.cs-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.cs-x { border: 0; background: none; color: inherit; cursor: pointer; padding: 0 0 0 4px; display: inline-grid; place-items: center; vertical-align: middle; }
+.cs-history summary { cursor: pointer; font-size: 12.5px; color: var(--text-2); }
+.cs-history ul { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; }
+.cs-date { font-family: var(--font-mono); color: var(--l-muted); margin-right: 4px; }
+.cs-why { color: var(--l-muted); }
+.cs-edit { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.cs-edit select { font: inherit; font-size: 13px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--hairline); background: var(--surface); color: var(--ink); }
+.lj-stage { font-size: 11.5px; padding: 2px 8px; border-radius: 99px; border: 1px solid var(--hairline); color: var(--text-2); white-space: nowrap; }
+.lj-stage[data-stage="negotiating"], .lj-stage[data-stage="quoted"] { color: var(--accent-text); border-color: var(--accent-text); }
+.lj-stage[data-stage="won"] { color: var(--l-success); border-color: var(--l-success); }
+.lj-stage[data-stage="lost"] { color: var(--l-danger); border-color: var(--l-danger); }
+.cs-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.cs-steps li { position: relative; }
+.cs-step { margin: 0; font-size: 12.5px; color: var(--text-2); }
+.cs-step b { color: var(--ink); }

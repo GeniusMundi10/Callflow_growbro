@@ -14,7 +14,8 @@ import { leadAssignmentsQuery, leadCallsQuery, leadHistoryQuery, leadSignalsQuer
 import LeadJourneyPage from "../LeadJourneyPage";
 import { callsKey } from "../../lib/queries";
 import CallLogsPage from "../admin/CallLogsPage";
-import { leadFixtures, sampleCalls, todayCalls } from "./fixtures";
+import { leadFixtures, sampleCalls, tagFixtures, todayCalls } from "./fixtures";
+import { clientOverridesQuery, tagDefsQuery, tagRowsQuery } from "../../lib/tags";
 import AdminDashboard from "../admin/AdminDashboard";
 import { opsHealthQuery } from "../../lib/queries";
 import type { User } from "../../types";
@@ -29,10 +30,17 @@ const Page = ({ name }: { name: string }) => <div style={{ padding: 20 }}>{name}
 const route = { id: "r1", did_e164: "+911144454642", source_name: "Youtube Legal Reg", agent_name: stub.name, agent_mobile: "", route_type: "website", delivery_mode: "web", web_username: "x", record_call: true, enabled: true, server_sync_status: "applied", updated_at: "", agent_id: "a" } as LiveRoute;
 queryClient.setQueryData(routesQuery.queryKey, [route, { ...route, id: "r2", did_e164: "+918041201200", source_name: "Website form", agent_name: "Arjun Rao" }]);
 const leads = leadFixtures();
-queryClient.setQueryData(agentsQuery.queryKey, leads.agents as never);
+// Teams (departments) for the demo agents, so Call logs can show each call's department.
+const demoTeams: Record<string, string> = { Bhavya: "sales", Jatin: "ops", "Saiansh Arora": "sales", "Himanshu Dubey": "hr", "Deepak Prasad": "sales" };
+queryClient.setQueryData(agentsQuery.queryKey, [...leads.agents, ...Object.entries(demoTeams).map(([full_name, team], i) => ({ id: `demo-${i}`, full_name, mobile: "", active: true, team }))] as never);
 queryClient.setQueryData(recordingSummariesQuery.queryKey, leads.recordings as never);
 queryClient.setQueryData(leadSignalsQuery.queryKey, leads.signals as never);
 queryClient.setQueryData(leadAssignmentsQuery.queryKey, leads.assignments);
+const tagFx = tagFixtures();
+queryClient.setQueryData(tagDefsQuery.queryKey, tagFx.defs);
+queryClient.setQueryData(tagRowsQuery.queryKey, tagFx.rows as never);
+// ?override=1: a person set this client to Negotiating before the later calls (shows the "calls disagree" suggestion).
+queryClient.setQueryData(clientOverridesQuery.queryKey, q.get("override") === "1" ? [{ lead_key: leads.key, dimension: "stage", tag_key: "negotiating", action: "set", set_by: "priya.nair@eltcorporate.com", set_at: "2026-10-10T00:00:00Z" }] as never : []);
 queryClient.setQueryData(leadCallsQuery(leads.key).queryKey, leads.calls);
 queryClient.setQueryData(leadHistoryQuery(leads.key).queryKey, leads.history);
 queryClient.setQueryData(priorityTargetsQuery.queryKey, { r2: ["Arjun Rao", "Priya Nair", "Meera Iyer"].map((agent_name, priority) => ({ route_id: "r2", priority, agent_id: agent_name, agent_name, agent_mobile: "", ring_seconds: 20, enabled: true })) });

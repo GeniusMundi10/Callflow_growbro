@@ -250,7 +250,6 @@ function LeadDetail({ leadKey, row, role, base, me, agents, desktop, ownerId }: 
   ].filter((fact): fact is [string, string] => !!fact[1]) : [];
 
   const rail = <aside className="lj-side">
-    <div className="lj-box"><h3><Sparkle size={16} />Lead summary<span className="lj-lab">{reanalyzing ? "Processing" : latest ? "AI processed" : ""}</span></h3><p className={reanalyzing ? "lj-shimmer" : undefined}>{latest?.summary ?? "No analysed call yet."}</p></div>
     {tagData.available && <div className="lj-box"><h3><TrendUp size={16} />Stage<span className="lj-lab">{STAGE_LABEL[clientState.stage]}</span></h3><ClientStage leadKey={leadKey} state={clientState} canEdit labelOf={(_, key) => tagData.labelOf("objection", key)} /></div>}
     {topics && <div className="lj-box"><h3><Tag size={16} />Where they stand</h3><TagChips tags={topics} defs={tagData.defs} max={12} /></div>}
     {(latest?.next_action_required || latest?.next_follow_up_date) && <div className="lj-box"><h3><ListNumbers size={16} />Next best action</h3>

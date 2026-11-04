@@ -24,7 +24,7 @@ interface AuthContextValue {
   changePassword: (password: string) => Promise<void>;
 }
 
-const AuthContext = createContext<AuthContextValue | null>(null);
+export const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   // Open straight into the app as the saved user; the server check below runs in the background.

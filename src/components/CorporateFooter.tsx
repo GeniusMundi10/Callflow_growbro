@@ -2,8 +2,8 @@ import { PoweredBy } from "./AppearanceToggle";
 const ELT_URL = "https://eltcorporate.com/in/";
 
 export function CorporateFooter({ className = "" }: { className?: string }) {
-  return <footer className={`corporate-footer flex flex-col items-center justify-between gap-2 text-center sm:flex-row sm:text-left ${className}`}>
-    <p className="text-[10px] text-muted">© 2026 <a href={ELT_URL} target="_blank" rel="noreferrer" className="font-medium hover:text-primary">ELT Corporate</a>. All rights reserved.</p>
+  return <footer className={`corporate-footer flex flex-col items-start justify-between gap-1 sm:flex-row sm:items-center sm:gap-0 ${className}`} style={{ fontSize: 12, color: "var(--l-faint)" }}>
+    <span>© 2026 <a href={ELT_URL} target="_blank" rel="noreferrer" style={{ color: "inherit", textDecoration: "none" }}>ELT Corporate</a>. All rights reserved.</span>
     <PoweredBy />
   </footer>;
 }

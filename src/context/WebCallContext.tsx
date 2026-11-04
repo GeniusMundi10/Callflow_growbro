@@ -1,3 +1,4 @@
+import { IncomingCallOverlay } from "../components/IncomingCallOverlay";
 import { apiUrl } from "../lib/apiUrl";
 import {
   createContext,
@@ -9,15 +10,10 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import {
-  BellRing,
-  Phone,
-  PhoneOff,
-} from "lucide-react";
 import type { Invitation, Registerer, RegistererState, Session, TransportState, UserAgent } from "sip.js";
 import { useAuth } from "./AuthContext";
 import { useLiveReload } from "../lib/liveData";
-import { currentAccessToken, restoreSession } from "../lib/auth";
+import { currentAccessToken, ensureFreshSession } from "../lib/auth";
 import { mediaWarning, outboundTone, sipFailure, sipProgress, summarizeMediaStats, type CallPhase, type MediaSnapshot } from "../lib/callProgress";
 import {
   fetchAgentCallPreference,
@@ -61,9 +57,9 @@ interface WebCallContextValue {
   hangup: () => Promise<void>;
 }
 
-const WebCallContext = createContext<WebCallContextValue | null>(null);
+export const WebCallContext = createContext<WebCallContextValue | null>(null);
 /** The dial-pad text changes on every keystroke, so it lives in its own context: typing re-renders only the dial pad. */
-const DestinationContext = createContext<{ destination: string; setDestination: (value: string) => void } | null>(null);
+export const DestinationContext = createContext<{ destination: string; setDestination: (value: string) => void } | null>(null);
 const WSS_SERVER = "wss://telephone.eltcorporate.com:8089/ws";
 const SIP_DOMAIN = "telephone.eltcorporate.com";
 const WEBRTC_LOCK_TTL_MS = 15000;
@@ -121,6 +117,8 @@ function waitForSipRegistration(userAgent: UserAgent, registerer: Registerer, ti
     check();
   });
 }
+
+const MAX_AUTO_RECONNECTS = 6; // backoff 1, 2, 4, 8, 15, 15 s
 
 export function WebCallProvider({ children }: { children: ReactNode }) {
   const { user } = useAuth();
@@ -470,7 +468,7 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
     setState("connecting");
     setMessage("Connecting the protected browser phone…");
     try {
-      await restoreSession();
+      await ensureFreshSession(); // not restoreSession: that re-checked the account (3 requests) on every attempt
       const token = currentAccessToken();
       if (!token) throw new Error("Your session expired. Please sign in again.");
       const response = await fetch(apiUrl("/api/webrtc/credentials"), {
@@ -606,6 +604,10 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!enabled || !endpointKey || intentionalDisconnectRef.current || state !== "error") return;
     if (reconnectTimerRef.current !== null) return;
+    // Give up after a few tries (the Reconnect button starts over) instead of retrying, and re-authenticating, for ever.
+    // The lock error ("already active in another tab") must NOT stop retries: after an app update or restart the old process's lock lasts up to
+    // 15 s, and giving up on it left the phone unregistered, so incoming calls never showed. Six tries (about 45 s) outlast the lock.
+    if (reconnectAttemptRef.current >= MAX_AUTO_RECONNECTS) return;
     const delay = Math.min(1000 * 2 ** reconnectAttemptRef.current, 15000);
     reconnectAttemptRef.current += 1;
     reconnectTimerRef.current = window.setTimeout(() => {
@@ -620,6 +622,21 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
       }
     };
   }, [connect, enabled, endpointKey, state]);
+
+  // After the automatic tries were used up, coming back online or returning to the app starts over: the connection must not stay dead until someone taps Reconnect.
+  const stateRef = useRef(state);
+  useEffect(() => { stateRef.current = state; }, [state]);
+  useEffect(() => {
+    const wake = () => {
+      if (document.visibilityState === "hidden" || !enabled || stateRef.current !== "error" || connectionAttemptRef.current) return;
+      reconnectAttemptRef.current = 0;
+      attemptedEndpointKeyRef.current = "";
+      void connect();
+    };
+    window.addEventListener("online", wake);
+    document.addEventListener("visibilitychange", wake);
+    return () => { window.removeEventListener("online", wake); document.removeEventListener("visibilitychange", wake); };
+  }, [connect, enabled]);
 
   useEffect(() => {
     if (!enabled) {
@@ -735,6 +752,7 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
   }, [enabled]);
 
   const reconnect = useCallback(async () => {
+    reconnectAttemptRef.current = 0;
     await clearConnections(false);
     setState("offline");
     await connect();
@@ -826,31 +844,7 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
     <WebCallContext.Provider value={value}>
       <DestinationContext.Provider value={destinationValue}>
       {children}
-      {incoming && (
-        <div
-          className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-[2px]"
-          role="alertdialog"
-          aria-live="assertive"
-          aria-label="Incoming browser call"
-        >
-          <div className="w-full max-w-md rounded-3xl border border-red-200 bg-white p-6 text-center shadow-2xl shadow-red-950/25 ring-8 ring-red-100/70 sm:p-8">
-            <div className="live-dot mx-auto flex h-20 w-20 items-center justify-center rounded-full bg-red-50 text-red-600">
-              <BellRing size={36} />
-            </div>
-            <p className="mt-5 text-xs font-bold uppercase tracking-[0.2em] text-red-500">Incoming browser call</p>
-            <p className="mt-2 truncate text-2xl font-semibold text-ink">{remoteName || "Incoming caller"}</p>
-            <p className="mt-2 text-sm leading-relaxed text-slate-500">Your browser phone is ringing. Answer to speak or decline the call.</p>
-            <div className="mt-7 grid grid-cols-2 gap-3">
-              <button onClick={() => void reject()} className="inline-flex items-center justify-center gap-2 rounded-2xl bg-red-50 px-4 py-3.5 text-sm font-semibold text-red-700 hover:bg-red-100">
-                <PhoneOff size={18} /> Decline
-              </button>
-              <button onClick={() => void answer()} className="inline-flex items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-4 py-3.5 text-sm font-semibold text-white hover:bg-emerald-700">
-                <Phone size={18} /> Answer
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {incoming && <IncomingCallOverlay caller={remoteName} onAnswer={() => void answer()} onDecline={() => void reject()} />}
       <audio ref={audioRef} autoPlay className="hidden" />
       </DestinationContext.Provider>
     </WebCallContext.Provider>

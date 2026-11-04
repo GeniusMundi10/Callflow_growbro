@@ -1,0 +1,46 @@
+// Embedded CallVault recorder (GPL-3.0-or-later; see NOTICE.md). Source: github.com/Ph1nt0m-oss/Callvault
+plugins {
+    id 'com.android.library'
+    id 'org.jetbrains.kotlin.android'
+    id 'com.google.devtools.ksp'
+    id 'org.jetbrains.kotlin.plugin.parcelize'
+}
+
+android {
+    namespace = "com.baba.callvault"
+    compileSdk = rootProject.ext.compileSdkVersion
+
+    defaultConfig {
+        minSdkVersion rootProject.ext.minSdkVersion
+        buildConfigField "int", "VERSION_CODE", "1"
+        buildConfigField "String", "VERSION_NAME", '"embedded"'
+        buildConfigField "String", "SCRCPY_VERSION", '""'
+        buildConfigField "String", "SCRCPY_SERVER_SHA256", '""'
+        buildConfigField "String", "SCRCPY_SERVER_ASSET_NAME", '""'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_21
+        targetCompatibility JavaVersion.VERSION_21
+    }
+    kotlinOptions { jvmTarget = "21" }
+    buildFeatures {
+        // The app and the shell-uid app_process daemon talk over generated AIDL stubs.
+        aidl = true
+        buildConfig = true
+    }
+}
+
+dependencies {
+    implementation "androidx.core:core-ktx:1.17.0"
+    implementation "androidx.documentfile:documentfile:1.1.0"
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "androidx.work:work-runtime-ktx:2.10.0"
+    implementation "androidx.room:room-runtime:2.8.4"
+    implementation "androidx.room:room-ktx:2.8.4"
+    ksp "androidx.room:room-compiler:2.8.4"
+    implementation "com.googlecode.libphonenumber:libphonenumber:9.0.31"
+    implementation "com.github.MuntashirAkon:libadb-android:3.1.1"
+    compileOnly "org.bouncycastle:bcprov-jdk15to18:1.81"
+    // Needed by libadb-android for ADB TLS pairing on Android 14+/OEM builds.
+    implementation "org.conscrypt:conscrypt-android:2.5.2"
+}

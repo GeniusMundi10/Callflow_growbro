@@ -1,4 +1,4 @@
-import { Capacitor, registerPlugin } from "@capacitor/core";
+import { Capacitor, registerPlugin, type PluginListenerHandle } from "@capacitor/core";
 
 export type MobileCall = {
   external_id: string;
@@ -18,7 +18,23 @@ export type MobileRecordingFile = {
   content_type: string;
 };
 
+/** One call in the background worker's pipeline (docs/04-call-sync-lifecycle.md). Uploaded items linger ~30 s natively, then drop. */
+export type SyncItem = {
+  id: string;
+  number: string;
+  direction: "incoming" | "outgoing" | "";
+  startedMs: number;
+  durationSeconds: number;
+  state: "queued" | "uploading" | "uploaded" | "failed";
+  progress: number;
+  error: string;
+  retryAtMs: number;
+};
+
 export type SetupStatus = {
+  queue?: SyncItem[];
+  uploadedTotal?: number;
+  pbxTotal?: number;
   micGranted: boolean;
   callLogGranted: boolean;
   notificationsGranted: boolean;
@@ -30,6 +46,18 @@ export type SetupStatus = {
   lastRunMs: number;
   lastSummary: string;
   lastError: string;
+};
+
+/** Embedded WhatsApp call recorder (android/recorder). `ready` = a WhatsApp call would be recorded right now. */
+export type RecorderStatus = {
+  supported: boolean;
+  paired: boolean;
+  daemonRunning: boolean;
+  usbDebugging: boolean;
+  loopbackArmed: boolean;
+  whatsappEnabled: boolean;
+  folderWritable: boolean;
+  ready: boolean;
 };
 
 export type PermissionGroup = "microphone" | "callLog" | "notifications";
@@ -46,6 +74,11 @@ type MobileCallSyncPlugin = {
   requestPermissions(): Promise<{ callLogGranted: boolean; recordingFolderSelected: boolean }>;
   pickRecordingFolder(): Promise<{ recordingFolderSelected: boolean; recordingFolderUri: string }>;
   clearRecordingFolder(): Promise<void>;
+  addListener(eventName: "syncChanged", listener: () => void): Promise<PluginListenerHandle>;
+  getRecorderStatus(): Promise<RecorderStatus>;
+  getRecorderLog(): Promise<{ log: string }>;
+  startRecorderPairing(): Promise<void>;
+  ensureRecorder(): Promise<RecorderStatus>;
   getCallLog(options?: { limit?: number }): Promise<{ calls: MobileCall[] }>;
   listRecordingFiles(options?: { limit?: number }): Promise<{ files: MobileRecordingFile[]; folderName?: string }>;
   readRecordingFile(options: { uri: string; size_bytes?: number }): Promise<{ base64: string; content_type: string }>;

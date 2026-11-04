@@ -11,10 +11,10 @@ describe("ELT registration validation", () => {
   it.each([{ full_name: "" }, { mobile: "123" }, { mobile: "5000000000" }, { password: "short" }])("requires valid profile and password %j", (patch) => {
     expect(() => validateRegistration({ ...valid, ...patch })).toThrow();
   });
-  it("accepts hr/ops teams and falls back to sales for anything else", () => {
+  it("accepts listed teams and falls back to sales for anything else", () => {
     expect(validateRegistration({ ...valid, team: "hr" }).team).toBe("hr");
     expect(validateRegistration({ ...valid, team: "ops" }).team).toBe("ops");
-    expect(validateRegistration({ ...valid, team: "admin" }).team).toBe("sales");
+    expect(validateRegistration({ ...valid, team: "bogus" }).team).toBe("sales");
   });
   it("lowercases the username and rejects malformed ones", () => {
     expect(validateRegistration({ ...valid, username: " New.Agent " }).username).toBe("new.agent");

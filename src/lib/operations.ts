@@ -38,6 +38,7 @@ export async function retryFailedToday() {
   return payload as { found: number; queued: number; processed?: number };
 }
 
+/** force re-runs a finished analysis and keeps its saved transcript; retranscribe (admin only, the server ignores it otherwise) sends the audio again. */
 export async function retryCallAnalysis(recordingId: string, force = false, retranscribe = false) {
   const token = currentAccessToken();
   if (!token) throw new Error("Your session has expired. Please sign in again.");

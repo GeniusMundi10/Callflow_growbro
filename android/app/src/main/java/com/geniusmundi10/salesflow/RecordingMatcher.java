@@ -89,9 +89,10 @@ final class RecordingMatcher {
         return t > 0 ? t : file.modifiedMs;
     }
 
-    /** "whatsapp", "phone" (native recorder) or "other". */
+    /** "whatsappbusiness", "whatsapp", "phone" (native recorder) or "other". One token, no underscore, so the stored name keeps its 5 parts. */
     static String source(String filename) {
         String lower = filename == null ? "" : filename.toLowerCase(Locale.US);
+        if (lower.contains("whatsappbusiness") || lower.contains("whatsapp business") || lower.contains("w4b")) return "whatsappbusiness";
         if (lower.contains("whatsapp")) return "whatsapp";
         if (lower.startsWith("call recording") || lower.startsWith("call_")) return "phone";
         return "other";
@@ -106,6 +107,17 @@ final class RecordingMatcher {
         String found = "";
         while (number.find()) found = number.group();
         return digits(found);
+    }
+
+    private static final Pattern VOIP_CONTACT = Pattern.compile("_voip-[^_]+_[^_]+_[^_]+_(.+?)(?:\\.[A-Za-z0-9]+)?$");
+
+    /** Contact name the WhatsApp recorder appends (`..._voip-WhatsApp_unknown_unknown_Abhishek.ogg`), or null. */
+    static String contactFromName(String filename) {
+        if (filename == null) return null;
+        Matcher m = VOIP_CONTACT.matcher(filename);
+        if (!m.find()) return null;
+        String name = m.group(1).trim();
+        return name.isEmpty() ? null : name;
     }
 
     /** One name for every recording: yyyyMMdd_HHmmss_&lt;source&gt;_&lt;in|out|unknown&gt;_&lt;number|unknown&gt;.&lt;ext&gt; */

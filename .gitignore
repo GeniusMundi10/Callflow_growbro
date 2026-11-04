@@ -13,3 +13,14 @@ docs/fixes/
 
 # Built Android packages
 *.apk
+
+# Ledger design handoff (reference only, used while building)
+design_handoff_callingflow_ledger/
+
+# Lead Journey design handoff (reference only)
+design_handoff_lead_journey/
+
+# Playwright output
+test-results/
+playwright-report/
+

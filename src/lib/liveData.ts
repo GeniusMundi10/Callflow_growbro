@@ -56,13 +56,13 @@ const TABLE_KEYS: Record<string, string[]> = {
 
 /** Query keys each realtime topic refreshes. invalidateQueries refetches only what is on screen; the rest refetch on next view. */
 const TOPIC_QUERIES: Record<Topic, string[]> = {
-  calls: ["calls", "zohoCalls", "opsHealth"],
+  calls: ["calls", "zohoCalls", "opsHealth", "leadCalls", "leadSignals"],
   routes: ["routes"],
   prefs: ["callPreference"],
   routing: ["routingStatus", "priorityTargets"],
   zoho: ["zohoCalls", "zohoList"],
   agents: ["agents"],
-  clients: ["clients"],
+  clients: ["clients", "leadAssignments"],
 };
 
 export function invalidateTable(table: string) {

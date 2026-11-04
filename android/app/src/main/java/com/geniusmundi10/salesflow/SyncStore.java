@@ -35,15 +35,21 @@ final class SyncStore {
      */
     static void saveConfig(Context context, String deviceToken, long expiresAtMs, String apiBase, String agentId) {
         SharedPreferences p = prefs(context);
-        boolean switched = agentSwitched(p.getString("agent_id", ""), agentId, !p.getString("device_token", "").isEmpty());
+        boolean switched = SyncRules.startsFreshWindow(p.getString("agent_id", ""), agentId);
         SharedPreferences.Editor editor = p.edit()
             .putString("device_token", deviceToken)
             .putLong("device_token_expires_ms", expiresAtMs)
             .putString("api_base", apiBase == null || apiBase.isEmpty() ? DEFAULT_API_BASE : apiBase)
             .putString("agent_id", agentId);
         if (switched) {
-            editor.putLong("last_sync_ms", System.currentTimeMillis())
-                .putString("done_ids", "[]")
+            // Another agent is signing in on this phone. Their window starts NOW (floor_ms is a hard lower bound for every
+            // read, including the "company phone" rewind), the previous agent's list/queue/counters are dropped, and the
+            // epoch changes so a run still in flight for the previous agent stops before it writes anything.
+            long now = System.currentTimeMillis();
+            editor.putLong("last_sync_ms", now).putLong("floor_ms", now)
+                .putString("done_ids", "[]").putString("sync_queue", "[]")
+                .putLong("uploaded_total", 0).putLong("pbx_total", 0)
+                .putLong("epoch", epoch(context) + 1)
                 .remove("work_numbers").remove("work_numbers_at").putBoolean("sync_all", false);
         }
         editor.apply();
@@ -51,7 +57,49 @@ final class SyncStore {
 
     /** Logout: stop uploading immediately. The agent id and sync window are kept so the same agent resumes where they left off. */
     static void clearToken(Context context) {
-        prefs(context).edit().remove("device_token").remove("device_token_expires_ms").apply();
+        prefs(context).edit().remove("device_token").remove("device_token_expires_ms").putLong("epoch", epoch(context) + 1).apply();
+    }
+
+    /** Changes on logout and on an agent switch; a sync run that started under an older epoch must not write anything. */
+    static long epoch(Context context) {
+        return prefs(context).getLong("epoch", 0);
+    }
+
+    /** The moment the current agent signed in on this phone (0 = never switched): nothing older is ever read. */
+    static long floorMs(Context context) {
+        return prefs(context).getLong("floor_ms", 0);
+    }
+
+    // ---- phone-level ledger: calls/recordings already handled on THIS phone, whoever was signed in -----------------
+    // Kept in its own file and never cleared on logout or an agent switch, so one agent's calls can never be uploaded again
+    // under another agent (see SyncRules.callKey / fileKey).
+
+    private static final int MAX_SEEN = 4000;
+
+    private static SharedPreferences ledger(Context context) {
+        return context.getApplicationContext().getSharedPreferences("salesflow_seen_ledger", Context.MODE_PRIVATE);
+    }
+
+    static Set<String> seen(Context context) {
+        Set<String> keys = new LinkedHashSet<>();
+        try {
+            JSONArray array = new JSONArray(ledger(context).getString("keys", "[]"));
+            for (int i = 0; i < array.length(); i++) keys.add(array.getString(i));
+        } catch (Exception ignored) {
+            // A corrupt ledger only means the floor and the server's duplicate check carry the load.
+        }
+        return keys;
+    }
+
+    static void markSeen(Context context, Set<String> newKeys) {
+        if (newKeys.isEmpty()) return;
+        Set<String> keys = seen(context);
+        keys.addAll(newKeys);
+        JSONArray array = new JSONArray();
+        int skip = Math.max(0, keys.size() - MAX_SEEN);
+        int index = 0;
+        for (String key : keys) if (index++ >= skip) array.put(key);
+        ledger(context).edit().putString("keys", array.toString()).apply();
     }
 
     static String agentId(Context context) {
@@ -66,6 +114,17 @@ final class SyncStore {
         SharedPreferences p = prefs(context);
         String token = p.getString("device_token", "");
         return token != null && !token.isEmpty() && p.getLong("device_token_expires_ms", 0) > System.currentTimeMillis();
+    }
+
+    static long tokenExpiresMs(Context context) {
+        return prefs(context).getLong("device_token_expires_ms", 0);
+    }
+
+    /** Stores a renewed token for the same agent, unless a logout or agent switch happened since the run started. */
+    static synchronized boolean renewToken(Context context, long runEpoch, String agentId, String token, long expiresAtMs) {
+        if (epoch(context) != runEpoch || !agentId.equals(agentId(context)) || token.isEmpty() || expiresAtMs <= System.currentTimeMillis()) return false;
+        prefs(context).edit().putString("device_token", token).putLong("device_token_expires_ms", expiresAtMs).apply();
+        return true;
     }
 
     static String apiBase(Context context) {
@@ -149,6 +208,102 @@ final class SyncStore {
 
     static void resetRetry(Context context) {
         prefs(context).edit().putInt("retry_step", 0).apply();
+    }
+
+    // ---- per-call activity shown in the app's "Automatic background sync" section --------------------------------
+    // Items: {id, number, direction, durationSeconds, startedMs, state: queued|uploading|uploaded|failed, progress 0-100,
+    // error, retryAtMs}. Uploaded items are kept ~30 s (so the app can animate them out), failed ones for a day.
+
+    /** Set by the plugin while the WebView is alive: told whenever the activity list changes, so the screen shows real progress at once instead of polling. */
+    static volatile Runnable changeListener;
+
+    private static void changed() {
+        Runnable listener = changeListener;
+        if (listener != null) {
+            try { listener.run(); } catch (Exception ignored) { /* cosmetic */ }
+        }
+    }
+
+    private static final long UPLOADED_KEEP_MS = 30_000;
+    private static final long FAILED_KEEP_MS = 24L * 60 * 60 * 1000;
+    private static final Object QUEUE_LOCK = new Object();
+
+    static JSONArray queue(Context context) {
+        synchronized (QUEUE_LOCK) { return readQueue(context); }
+    }
+
+    private static JSONArray readQueue(Context context) {
+        try {
+            return new JSONArray(prefs(context).getString("sync_queue", "[]"));
+        } catch (Exception corrupt) {
+            return new JSONArray();
+        }
+    }
+
+    /** Inserts or updates one item. Pass the call's fields on every update; the stored item is replaced. */
+    static void setItem(Context context, String id, String number, String direction, long startedMs, long durationSeconds,
+                        String state, int progress, String error, long retryAtMs) {
+        synchronized (QUEUE_LOCK) {
+            try {
+                long now = System.currentTimeMillis();
+                JSONArray old = readQueue(context);
+                JSONArray next = new JSONArray();
+                for (int i = 0; i < old.length(); i++) {
+                    org.json.JSONObject item = old.getJSONObject(i);
+                    if (id.equals(item.optString("id"))) continue;
+                    String s = item.optString("state");
+                    long at = item.optLong("updatedMs", 0);
+                    if ("uploaded".equals(s) && now - at > UPLOADED_KEEP_MS) continue;
+                    if ("failed".equals(s) && now - at > FAILED_KEEP_MS) continue;
+                    next.put(item);
+                }
+                next.put(new org.json.JSONObject()
+                    .put("id", id).put("number", number == null ? "" : number).put("direction", direction == null ? "" : direction)
+                    .put("startedMs", startedMs).put("durationSeconds", durationSeconds).put("state", state)
+                    .put("progress", Math.max(0, Math.min(100, progress))).put("error", error == null ? "" : error)
+                    .put("retryAtMs", retryAtMs).put("updatedMs", now));
+                SharedPreferences.Editor editor = prefs(context).edit().putString("sync_queue", next.toString());
+                if ("uploaded".equals(state)) editor.putLong("uploaded_total", prefs(context).getLong("uploaded_total", 0) + 1);
+                editor.apply();
+                changed();
+            } catch (Exception ignored) {
+                // The activity list is cosmetic; it must never stop a sync.
+            }
+        }
+    }
+
+    /** Drops an item without counting it as uploaded (e.g. the call was already on the PBX). */
+    static void removeItem(Context context, String id, boolean onPbx) {
+        synchronized (QUEUE_LOCK) {
+            try {
+                JSONArray old = readQueue(context);
+                JSONArray next = new JSONArray();
+                for (int i = 0; i < old.length(); i++) if (!id.equals(old.getJSONObject(i).optString("id"))) next.put(old.get(i));
+                SharedPreferences.Editor editor = prefs(context).edit().putString("sync_queue", next.toString());
+                if (onPbx) editor.putLong("pbx_total", prefs(context).getLong("pbx_total", 0) + 1);
+                editor.apply();
+                changed();
+            } catch (Exception ignored) {
+                // Cosmetic only.
+            }
+        }
+    }
+
+    /** Whatever was mid-upload when the process died is queued again (the next run retries it). */
+    static void requeueInterrupted(Context context) {
+        synchronized (QUEUE_LOCK) {
+            try {
+                JSONArray old = readQueue(context);
+                boolean changed = false;
+                for (int i = 0; i < old.length(); i++) {
+                    org.json.JSONObject item = old.getJSONObject(i);
+                    if ("uploading".equals(item.optString("state"))) { item.put("state", "queued").put("progress", 0); changed = true; }
+                }
+                if (changed) prefs(context).edit().putString("sync_queue", old.toString()).apply();
+            } catch (Exception ignored) {
+                // Cosmetic only.
+            }
+        }
     }
 
     static void recordRun(Context context, String summary, String error) {

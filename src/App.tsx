@@ -18,10 +18,10 @@ const AdminDashboard = lazy(() => import("./pages/admin/AdminDashboard"));
 const NumbersPage = lazy(() => import("./pages/admin/NumbersPage"));
 const AgentsPage = lazy(() => import("./pages/admin/AgentsPage"));
 const CallLogsPage = lazy(() => import("./pages/admin/CallLogsPage"));
-const ClientsPage = lazy(() => import("./pages/admin/ClientsPage"));
+const LeadJourneyPage = lazy(() => import("./pages/LeadJourneyPage"));
 const ZohoSyncPage = lazy(() => import("./pages/admin/ZohoSyncPage"));
 const AgentDashboard = lazy(() => import("./pages/agent/AgentDashboard"));
-const ContactsPage = lazy(() => import("./pages/agent/ContactsPage"));
+const TokensPage = lazy(() => import("./pages/dev/TokensPage"));
 import { captureZohoDialFromUrl } from "./lib/zohoSync";
 
 function RootRedirect() {
@@ -39,20 +39,21 @@ function AppRoutes() {
         <Route path="/" element={<RootRedirect />} />
         <Route path="/login" element={<Login />} />
         <Route path="/home" element={<HomePage />} />
+        {import.meta.env.DEV && <Route path="/dev/tokens" element={<TokensPage />} />}
 
         <Route element={<ProtectedRoute role="admin"><DashboardLayout /></ProtectedRoute>}>
           <Route path="/admin" element={<AdminDashboard />} />
           <Route path="/admin/numbers" element={<NumbersPage />} />
           <Route path="/admin/agents" element={<AgentsPage />} />
           <Route path="/admin/calls" element={<CallLogsPage />} />
-          <Route path="/admin/clients" element={<ClientsPage />} />
+          <Route path="/admin/clients/:key?" element={<LeadJourneyPage role="admin" />} />
           <Route path="/admin/zoho" element={<ZohoSyncPage />} />
         </Route>
 
         <Route element={<ProtectedRoute role="sales_agent"><DashboardLayout /></ProtectedRoute>}>
           <Route path="/agent" element={<AgentDashboard />} />
           <Route path="/agent/calls" element={<CallLogsPage agentOnly />} />
-          <Route path="/agent/contacts" element={<ContactsPage />} />
+          <Route path="/agent/contacts/:key?" element={<LeadJourneyPage role="agent" />} />
           <Route path="/agent/recordings" element={<Navigate to="/agent/calls" replace />} />
         </Route>
 

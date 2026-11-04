@@ -5,9 +5,10 @@ import eltLogo from "../assets/elt-corporate-logo.png";
 import { useAuth } from "../context/AuthContext";
 import { AppearanceToggle } from "../components/AppearanceToggle";
 import { registerAccount } from "../lib/registerAccount";
-import { USERNAME_PATTERN, validateRegistration, type Team } from "../lib/registration";
+import { TEAMS, TEAM_LABELS, USERNAME_PATTERN, validateRegistration, type Team } from "../lib/registration";
 import { usernameAvailable, usernameSuggestions } from "../lib/auth";
 import { CorporateFooter } from "../components/CorporateFooter";
+import { ViewportProbe } from "../components/ViewportProbe";
 
 export function Login() {
   const { login, loading: restoring } = useAuth();
@@ -85,8 +86,9 @@ export function Login() {
   };
 
   return (
-    <div className="min-h-screen bg-canvas px-4 py-6 text-primary sm:px-6 sm:py-10">
-      <div className="mx-auto flex min-h-[calc(100vh-3rem)] w-full max-w-5xl items-center justify-center">
+    <div className="min-h-[100dvh] bg-canvas px-4 py-6 text-primary sm:px-6 sm:py-10">
+      {import.meta.env.DEV && searchParams.get("vv") && <ViewportProbe />}
+      <div className="mx-auto flex min-h-[calc(100dvh-3rem)] w-full max-w-5xl items-start justify-center lg:items-center">
         <div className="login-shell grid w-full overflow-hidden rounded-[30px] border border-line bg-panel shadow-[0_30px_90px_-55px_rgba(15,21,38,0.5)] lg:grid-cols-[0.9fr_1.1fr]">
           <section className="login-hero relative hidden min-h-[620px] overflow-hidden bg-action p-10 text-white lg:flex lg:flex-col lg:justify-between">
             <div className="absolute -right-24 -top-24 h-72 w-72 rounded-full bg-cobalt/25 blur-3xl" />
@@ -100,7 +102,7 @@ export function Login() {
             <div className="relative flex items-center gap-3 text-xs text-muted"><span className="h-2 w-2 rounded-full bg-emerald-400" /> ELT Corporate team workspace</div>
           </section>
 
-          <section className="flex min-h-[620px] flex-col justify-center p-6 sm:p-10 lg:p-12">
+          <section className="flex flex-col justify-center p-6 sm:p-10 lg:p-12">
             <div className="mb-8 lg:hidden"><img src={eltLogo} alt="ELT Corporate" className="brand-logo-frame h-16 w-auto object-contain" /><p className="mt-3 text-xs font-bold uppercase tracking-[0.2em] text-brand">CallingFlow</p></div>
             <div className="max-w-md">
               <div className="mb-5 flex justify-end"><AppearanceToggle /></div>
@@ -126,16 +128,16 @@ export function Login() {
                     {suggestions.length > 0 && <div className="mt-1.5 flex flex-wrap items-center gap-1.5"><span className="text-[11px] text-muted">Suggestions:</span>{suggestions.map((name) => <button key={name} type="button" onClick={() => { setUsername(name); setUsernameTouched(true); }} className={`rounded-full border px-2.5 py-1 text-xs font-medium transition ${name === username ? "border-brand bg-cobalt/10 text-brand" : "border-line bg-panel text-secondary hover:bg-subtle"}`}>{name}</button>)}</div>}
                   </div>
                   <label className="block text-sm font-medium text-secondary">Mobile number<span className="relative mt-1.5 block"><Phone size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" /><input required type="tel" autoComplete="tel" maxLength={20} value={mobile} onChange={(event) => setMobile(event.target.value)} placeholder="10-digit mobile number" className="w-full rounded-xl border border-line bg-subtle/60 py-3 pl-10 pr-3 text-sm text-primary outline-none focus:border-brand" /></span></label>
-                  <label className="block text-sm font-medium text-secondary">Team<select value={team} onChange={(event) => setTeam(event.target.value as Team)} className="mt-1.5 w-full rounded-xl border border-line bg-subtle/60 px-3 py-3 text-sm text-primary outline-none focus:border-brand"><option value="sales">Sales</option><option value="hr">HR</option><option value="ops">Operations</option></select></label>
+                  <label className="block text-sm font-medium text-secondary">Team<select value={team} onChange={(event) => setTeam(event.target.value as Team)} className="mt-1.5 w-full rounded-xl border border-line bg-subtle/60 px-3 py-3 text-sm text-primary outline-none focus:border-brand">{TEAMS.map((t) => <option key={t} value={t}>{TEAM_LABELS[t]}</option>)}</select></label>
                 </>}
-                <label className="block text-sm font-medium text-secondary">
-                  Password
+                <div className="block text-sm font-medium text-secondary">
+                  <label htmlFor="login-password">Password</label>
                   <span className="relative mt-1.5 block">
                     <KeyRound size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
-                    <input required minLength={creating ? 8 : undefined} maxLength={128} type={showPassword ? "text" : "password"} autoComplete={creating ? "new-password" : "current-password"} value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Enter your password" className="w-full rounded-xl border border-line bg-subtle/60 py-3.5 pl-10 pr-11 text-sm text-primary outline-none transition placeholder:text-muted focus:border-brand focus:bg-panel focus:ring-2 focus:ring-cobalt/10" />
-                    <button type="button" onClick={() => setShowPassword((visible) => !visible)} className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-muted hover:bg-raised hover:text-secondary" aria-label={showPassword ? "Hide password" : "Show password"}>{showPassword ? <EyeOff size={16} /> : <Eye size={16} />}</button>
+                    <input id="login-password" required minLength={creating ? 8 : undefined} maxLength={128} type={showPassword ? "text" : "password"} autoComplete={creating ? "new-password" : "current-password"} value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Enter your password" className="w-full rounded-xl border border-line bg-subtle/60 py-3.5 pl-10 pr-11 text-sm text-primary outline-none transition placeholder:text-muted focus:border-brand focus:bg-panel focus:ring-2 focus:ring-cobalt/10" />
+                    <button type="button" tabIndex={-1} onPointerDown={(event) => event.preventDefault()} onMouseDown={(event) => event.preventDefault()} onClick={() => setShowPassword((visible) => !visible)} className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-muted hover:bg-raised hover:text-secondary" aria-label={showPassword ? "Hide password" : "Show password"}>{showPassword ? <EyeOff size={16} /> : <Eye size={16} />}</button>
                   </span>
-                </label>
+                </div>
                 {creating && <label className="block text-sm font-medium text-secondary">Confirm password<input required type="password" autoComplete="new-password" value={confirmation} onChange={(event) => setConfirmation(event.target.value)} placeholder="Enter password again" className="mt-1.5 w-full rounded-xl border border-line bg-subtle/60 px-3 py-3 text-sm text-primary outline-none focus:border-brand" /><span className="mt-1.5 block text-[11px] text-muted">Use at least 8 characters. Admin assigns calling numbers after registration.</span></label>}
                 {error && <div role="alert" className="rounded-xl border border-danger/20 bg-danger-soft px-3.5 py-3 text-sm leading-5 text-danger">{error}</div>}
                 <button type="submit" disabled={submitting || restoring || (creating && !registrationReady)} className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-cobalt px-4 py-3.5 text-sm font-semibold text-white transition hover:bg-navy-800 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-60">

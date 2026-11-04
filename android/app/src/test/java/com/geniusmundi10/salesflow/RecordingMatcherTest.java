@@ -45,7 +45,9 @@ public class RecordingMatcherTest {
 
     private static final String SAVED = "Call recording Md Rumman Alam_261014_194931.m4a";
     private static final String UNSAVED = "Call recording 9304780181_261014_005340.m4a";
-    private static final String WHATSAPP = "20261016_130900.282+0530_voip-WhatsApp Business_+919304780181.ogg";
+    private static final String WHATSAPP = "20261016_130900.282+0530_voip-WhatsApp_unknown_9304780181.ogg";
+    private static final String WHATSAPP_BUSINESS = "20261016_130900.282+0530_voip-WhatsAppBusiness_unknown_9304780181_Lali ji.ogg";
+    private static final String WHATSAPP_OLD = "20261016_130900.282+0530_voip-WhatsApp Business_+919304780181.ogg"; // names written before the naming change
 
     @Test
     public void parsesTimeNumberAndSourceFromEveryKnownName() {
@@ -59,7 +61,19 @@ public class RecordingMatcherTest {
         assertEquals("phone", RecordingMatcher.source(SAVED));
         assertEquals("phone", RecordingMatcher.source(UNSAVED));
         assertEquals("whatsapp", RecordingMatcher.source(WHATSAPP));
+        assertEquals("whatsappbusiness", RecordingMatcher.source(WHATSAPP_BUSINESS));
+        assertEquals("whatsappbusiness", RecordingMatcher.source(WHATSAPP_OLD));
+        assertEquals("9304780181", RecordingMatcher.numberFromName(WHATSAPP_BUSINESS));
+        assertEquals("9304780181", RecordingMatcher.numberFromName(WHATSAPP_OLD));
         assertEquals("other", RecordingMatcher.source("voice.m4a"));
+    }
+
+    @Test
+    public void contactNameComesFromTheWhatsAppRecorderName() {
+        assertEquals("Abhishek Kumar", RecordingMatcher.contactFromName("20261023_100726_voip-WhatsApp_unknown_unknown_Abhishek Kumar.ogg"));
+        assertEquals(null, RecordingMatcher.contactFromName("20261023_100726_voip-WhatsApp_unknown_unknown.ogg"));
+        assertEquals(null, RecordingMatcher.contactFromName("20261023_100726_voip-WhatsApp_unknown_9304780181.ogg"));
+        assertEquals(null, RecordingMatcher.contactFromName("Call recording Abhishek_261016_130900.m4a"));
     }
 
     @Test
@@ -67,6 +81,7 @@ public class RecordingMatcherTest {
         long t = java.time.OffsetDateTime.parse("2026-10-16T13:09:00+05:30").toInstant().toEpochMilli();
         String stamp = new java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(new java.util.Date(t));
         assertEquals(stamp + "_whatsapp_unknown_9304780181.ogg", RecordingMatcher.canonicalName(t, WHATSAPP, "unknown", null));
+        assertEquals(stamp + "_whatsappbusiness_unknown_9304780181.ogg", RecordingMatcher.canonicalName(t, WHATSAPP_BUSINESS, "unknown", null));
         assertEquals(stamp + "_phone_out_9304780181.m4a", RecordingMatcher.canonicalName(t, SAVED, "outgoing", "+91 93047 80181"));
         assertEquals(stamp + "_phone_in_9304780181.m4a", RecordingMatcher.canonicalName(t, UNSAVED, "incoming", null));
         assertEquals(stamp + "_other_unknown_unknown.m4a", RecordingMatcher.canonicalName(t, "voice.m4a", "unknown", null));

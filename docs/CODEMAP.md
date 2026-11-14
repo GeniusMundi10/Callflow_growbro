@@ -184,11 +184,20 @@ Schema is partly in `supabase/migrations/` (newest, applied via CLI/MCP) and par
 | `call_recordings` (+ storage bucket `call-recordings`) | recordings, analytics input, signed URLs |
 | `telephony_call_analyses` | AI analysis output |
 | `telephony_call_minutes` | Minutes of Meeting (summary, attendees, decisions, action items, next steps) for HR/Ops calls; RLS = owning agent + admin via `can_read_call_minutes()` |
+| Docflow CRM call sync (DB-only, migration `20261114120000_crm_call_sync_fixes`) | `call_sync_*` functions push calls into Docflow deals. Agent on a call = recorded agent; only a missing/shared `PhoneN` agent falls back to the name spoken in the transcript (`telephony_call_analyses.spoken_agent_name` → `resolve_spoken_agent()` in the `docflow_call_log` view). Sync never changes Lead Status (new leads start "Not Started"). `deal_call_insights.summary` = every call's summary via `call_sync_all_summaries()`. |
 | `telephony_clients` | Clients/contacts naming |
 | `callflow_zoho_{calls,settings,users,user_map,sync_log,dial_intents,oauth_cache}` | Zoho sync |
 | RPCs | `save_telephony_route_priority_targets`, `apply_routing_request`, `callflow_zoho_{request_resync,set_notes,link_record,upsert_user_map,update_settings,backfill,claim_due}` |
 
 Front-end uses only the **publishable key** (hardcoded fallback in `lib/auth.ts`/`lib/telephony.ts`) + RLS. Only `api/` and `ops/` hold the service-role key.
+
+## 6b. Docflow CRM call sync (DB-only: not in this repo, edit via Supabase)
+Project `zdhhylubcwfycviccwdh` is **Docflow**, the CRM, and also this app's database. "Docflow CRM" = its `deals` (leads are `crm_metadata.recordType = lead`), `deal_activities` (the timeline) and `deal_call_insights`.
+- **Pipeline:** `call_sync_run` / `call_sync_run_keys` → `call_sync_classify` (match call to lead, outcome enrich / create_lead / review / skipped) → `call_sync_create_lead` → `call_sync_apply` (timeline row per call + `deal_call_insights`) → `call_sync_fill_dry_run` / `call_sync_fill_apply` (company, follow-up date). State: `call_sync_state`, `call_sync_review`, `call_sync_settings` (mode off / dry_run / live).
+- **Source view:** `docflow_call_log` (CDR + recording + analysis). It is slow when unfiltered: filter by `call_key = any (array(select ...))` like `call_sync_apply` does, or the statement times out.
+- **Rules:** Lead Status is never changed by the sync (new leads start Not Started). A call's agent is the recorded agent; only a missing or `PhoneN` agent falls back to the spoken name (`resolve_spoken_agent`). `deal_call_insights.summary` = all summaries (`call_sync_all_summaries`). A call entry's text is replaced only while it still equals `deal_activities.sync_details`, so people's comments survive.
+- **How to change a function:** the bodies are large. Patch by text replacement inside a `do` block (`pg_get_functiondef` → `replace` → `execute`, raise if the anchor is missing), as in migrations `20261114120000` and `20261114130000`. Mind quote escaping: `` inside a string literal. Apply large backfills in batches (`abs(hashtext(id)) % 8`) because of the statement timeout.
+- **Gaps:** many sales agents have no `agent_employee_map` row, so their new leads go to review as "unmapped agent".
 
 ## 7. File index
 

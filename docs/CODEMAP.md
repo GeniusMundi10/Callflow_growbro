@@ -184,6 +184,7 @@ Schema is partly in `supabase/migrations/` (newest, applied via CLI/MCP) and par
 | `call_recordings` (+ storage bucket `call-recordings`) | recordings, analytics input, signed URLs |
 | `telephony_call_analyses` | AI analysis output |
 | `telephony_call_minutes` | Minutes of Meeting (summary, attendees, decisions, action items, next steps) for HR/Ops calls; RLS = owning agent + admin via `can_read_call_minutes()` |
+| Docflow CRM call sync (DB-only, migration `20261114120000_crm_call_sync_fixes`) | `call_sync_*` functions push calls into Docflow deals. Agent on a call = recorded agent; only a missing/shared `PhoneN` agent falls back to the name spoken in the transcript (`telephony_call_analyses.spoken_agent_name` → `resolve_spoken_agent()` in the `docflow_call_log` view). Sync never changes Lead Status (new leads start "Not Started"). `deal_call_insights.summary` = every call's summary via `call_sync_all_summaries()`. |
 | `telephony_clients` | Clients/contacts naming |
 | `callflow_zoho_{calls,settings,users,user_map,sync_log,dial_intents,oauth_cache}` | Zoho sync |
 | RPCs | `save_telephony_route_priority_targets`, `apply_routing_request`, `callflow_zoho_{request_resync,set_notes,link_record,upsert_user_map,update_settings,backfill,claim_due}` |

@@ -146,7 +146,7 @@
     <string name="voip_recording_warning_continue">I understand, turn it on</string>
     <string name="voip_recording_arming">Preparing VoIP recording…</string>
     <string name="notif_voip_recording_title">Recording VoIP call</string>
-    <string name="notif_voip_recording_text">CallVault is recording an app call.</string>
+    <string name="notif_voip_recording_text">Callflow is recording an app call.</string>
     <string name="voip_one_sided_warning">Only your side of that app call was recorded — the other app does not allow its call audio to be captured.</string>
     <string name="voip_recording_unavailable">Couldn\'t enable on this device — VoIP recording isn\'t available here.</string>
     <string name="voip_recording_names_hint">Contact names come from the calling app\'s own call notification. If notifications are turned off for that app, its recordings are saved without a name.</string>
@@ -155,10 +155,10 @@
     <string name="settings_usb_debugging_recommended">Wireless debugging has to stay on without this. Turning this on lets CallVault switch it off.</string>
     <string name="settings_usb_debugging_on_hint">CallVault can keep Wireless debugging off. Don\'t turn this back off — that would leave no way in, so Wireless debugging comes back on.</string>
     <string name="settings_usb_debugging_failed">Couldn\'t change it — CallVault needs the permission it gets during setup.</string>
-    <string name="notif_info_channel">CallVault notices</string>
+    <string name="notif_info_channel">Callflow notices</string>
     <string name="notif_wd_reverted_title">Wireless debugging switched back off</string>
-    <string name="notif_wd_reverted_text">USB debugging is on, so CallVault doesn\'t need Wireless debugging — and it opens a network port, so it\'s left off. If you turned it on for something else, turn off USB debugging first and CallVault will leave Wireless debugging alone.</string>
-    <string name="notif_wd_required">Wireless debugging has to stay on for CallVault to stay ready on this phone. Turn on “Record without Wi-Fi” in Settings ▸ Experimental (or enable USB debugging) and CallVault will switch it off again.</string>
+    <string name="notif_wd_reverted_text">USB debugging is on, so Callflow doesn\'t need Wireless debugging — and it opens a network port, so it\'s left off. If you turned it on for something else, turn off USB debugging first and Callflow will leave Wireless debugging alone.</string>
+    <string name="notif_wd_required">Wireless debugging has to stay on for Callflow to stay ready on this phone. Turn on “Record without Wi-Fi” in Settings ▸ Experimental (or enable USB debugging) and Callflow will switch it off again.</string>
     <string name="settings_section_debug">Debug</string>
     <string name="settings_section_security">Security</string>
     <string name="settings_section_recorder_server">Recorder service</string>
@@ -305,7 +305,7 @@
     <!-- Persistent reminder that debug logging is enabled -->
     <string name="debug_notification_channel_name">Debug logging</string>
     <string name="debug_notification_title">Debug logging is on</string>
-    <string name="debug_notification_text">Tap to open CallVault and turn it off when you\'re done.</string>
+    <string name="debug_notification_text">Tap to open Callflow and turn it off when you\'re done.</string>
 
     <!-- Settings Screen: About/Server Section -->
     <string name="settings_copy_version">Copy Version</string>

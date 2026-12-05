@@ -1,13 +1,13 @@
+import { randomUUID } from "node:crypto";
 import { toWav16k } from "./audioConvert.js";
-import { decodeWav, sliceToWav } from "./wav.js";
+import { decodeWav } from "./wav.js";
 import { convertLinesGuarded } from "./hinglish.js";
 import { transcribeInPieces, type PieceSource } from "./scribeLong.js";
-import { CHUNK_ABOVE_SECONDS } from "./scribeChunks.js";
 import { ELT_CONTEXT } from "./eltContext.js";
 import { analyzeMinutes, type Minutes } from "./minutes.js";
 import { isGarbled, skipBeforeTranscribe, skipForSilence, SKIP_UNREADABLE } from "./callFilter.js";
 import { analysisModel, modelParams } from "./openaiModel.js";
-import { buildKeyterms, scribePiece } from "./elevenLabs.js";
+import { buildKeyterms, fetchScribe, scribePiece, scribeResult, submitScribe } from "./elevenLabs.js";
 import { loadTagDefs, saveAiTags, skippedCallTags, tagCall, type TagContext } from "./callTags.js";
 
 const DEFAULT_BUCKET = "call-recordings";
@@ -107,6 +107,7 @@ export type CallAnalysis = {
   improvementAreas: string[] | null;
   recommendedActionables: Array<"quotation" | "send_information" | "demand_information" | "meeting" | "callback"> | null;
   agentSpeaker: string; // "Speaker 1".."Speaker 4", or "unknown"
+  agentName?: string | null; // the name the ELT agent gives for themselves ("this is Rahul from ELT"); null when never said
 };
 
 /** "Speaker 2:" lines become "<agent name>:" and "Customer:". Left as they are when the transcript has no speaker labels or the model could not tell which speaker is the agent. */
@@ -388,8 +389,17 @@ interface TranscriptionResult {
   text: string;
   language: string | null;
   duration: null;
-  checkpoint?: AnyRecord;
+  /** Set while an async ElevenLabs job is running: what to remember and when to look again. */
+  waiting?: { checkpoint: ScribeJob; nextAt: number };
 }
+
+/** transcription_checkpoint of a call sent to ElevenLabs in async mode. `job` is our id (echoed back in webhook_metadata); `words` appear when the result is delivered. */
+type ScribeJob = { v: "scribe-async"; job: string; at: number; id?: string | null; requestId?: string | null; words?: any[]; language?: string | null };
+export const SCRIBE_FIRST_CHECK_MS = 10 * 60_000; // the webhook normally delivers long before this; after it the result is also fetched by id
+const SCRIBE_RECHECK_MS = 5 * 60_000;
+export const SCRIBE_GIVE_UP_MS = 90 * 60_000; // covers ElevenLabs' webhook retry schedule
+/** Without a webhook to receive results (local dev, not set up yet) a call is transcribed in one direct request. */
+const webhookConfigured = () => Boolean(process.env.ELEVENLABS_WEBHOOK_ID && process.env.ELEVENLABS_WEBHOOK_SECRET);
 
 /** How long a request may run: at most `cap`, and never past the run deadline (minus a margin to save the result). */
 export function requestTimeoutMs(deadline: number, now = Date.now(), cap = 60_000) {
@@ -412,37 +422,115 @@ export async function decodeAudio(file: { bytes: Uint8Array; filename: string })
   return { decoded, seconds };
 }
 
+/** ElevenLabs' words -> "Speaker N:" lines in Latin-script Hinglish. The whole call is one piece, so there is never a hand-over (no deadline for it). */
+async function finishTranscript(got: { words: any[]; language: string | null }, deadline: number): Promise<TranscriptionResult> {
+  // seconds is 1: a single plan piece (planPieces keeps every word of a last piece: keepTo = Infinity).
+  const source: PieceSource = { seconds: 1, signature: "scribe3:whole", wav: () => ({ bytes: new Uint8Array(), contentType: "audio/wav", filename: "whole" }), transcribe: async () => got, convert: (texts) => convertToHinglish(texts, deadline) };
+  const outcome = await transcribeInPieces(source, null, Number.POSITIVE_INFINITY);
+  if (!outcome.done) throw new Error("ElevenLabs transcription returned an empty transcript"); // unreachable
+  return { text: outcome.text, language: outcome.language, duration: null };
+}
+
+const waitFor = (checkpoint: ScribeJob, nextAt: number): TranscriptionResult => ({ text: "", language: null, duration: null, waiting: { checkpoint, nextAt } });
+
 /**
- * Speech to text with ElevenLabs Scribe, the only provider. A call of up to 5 minutes goes in as the original file in one request.
- * A longer call is decoded, cut into 5 minute pieces that overlap by 30 s, and the pieces are transcribed one after the other
- * (scribeLong.ts): each finished piece is saved in the checkpoint, so a run that ends early resumes at the next piece.
+ * Speech to text with ElevenLabs Scribe, the only provider. The original file always goes in as ONE request: Scribe splits and diarizes long audio itself.
+ * With the webhook set up the request is async: a job id is saved on the row, the file is sent, and a later run finishes the call once
+ * /api/analytics/elevenlabs-webhook has stored the words (or, if the webhook never comes, once the result can be fetched by id).
+ * Client-side chunking (scribeChunks.ts / scribeLong.ts) is kept for a provider without its own long-audio handling; here it only adds billed overlap.
  */
 async function transcribe(recording: AnyRecord, checkpoint: AnyRecord | null | undefined, deadline: number, checks = true): Promise<TranscriptionResult> {
+  // A job is already with ElevenLabs: collect it (no download, no new upload, no new bill).
+  if (checkpoint?.v === "scribe-async" && typeof checkpoint.job === "string") {
+    const job = checkpoint as ScribeJob;
+    if (job.words) return finishTranscript({ words: job.words, language: job.language ?? null }, deadline);
+    const age = Date.now() - job.at;
+    const expired = age >= SCRIBE_GIVE_UP_MS;
+    if (job.id && age >= SCRIBE_FIRST_CHECK_MS) {
+      const got = await fetchScribe(job.id, requestSignal(deadline)).catch((error) => { if (expired) return null; throw error; });
+      if (got) return finishTranscript(got, deadline);
+    }
+    // checkpoint: null drops the dead job, so the next try sends the audio again.
+    if (expired) throw Object.assign(new Error("ElevenLabs transcription did not finish in time"), { checkpoint: null });
+    return waitFor(job, age < SCRIBE_FIRST_CHECK_MS ? job.at + SCRIBE_FIRST_CHECK_MS : Date.now() + SCRIBE_RECHECK_MS);
+  }
   const file = await downloadRecording(recording);
-  // First run only (no saved pieces): a WAV with no speech is not worth a transcription call. Other formats and unreadable WAVs go on to ElevenLabs.
+  // First run only (no saved progress): a WAV with no speech is not worth a transcription call. Other formats and unreadable WAVs go on to ElevenLabs.
   if (checks && !checkpoint && file.filename.toLowerCase().endsWith(".wav")) {
     let reason: string | null = null;
     try { const wav = decodeWav(file.bytes); reason = skipForSilence(wav.samples, wav.sampleRate); } catch { /* ElevenLabs reports unreadable audio */ }
     if (reason) throw new SkippedCall(reason);
   }
   const keyterms = buildKeyterms(recording.agent_name);
-  const hint = Number(recording.duration_seconds) || 0;
-  const common = {
-    transcribe: (piece: { bytes: Uint8Array; contentType: string; filename: string }) => scribePiece(piece, requestSignal(deadline), keyterms),
-    convert: (texts: string[]) => convertToHinglish(texts, deadline),
-  };
-  let source: PieceSource;
-  if (hint > 0 && hint <= CHUNK_ABOVE_SECONDS) {
-    source = { ...common, seconds: hint, signature: `scribe3:${file.bytes.length}:${Math.round(hint)}`, wav: () => ({ bytes: file.bytes, contentType: file.contentType, filename: file.filename }) };
-  } else {
-    const audio = await decodeAudio(file);
-    source = { ...common, seconds: audio.seconds, signature: `scribe3:${file.bytes.length}:${Math.round(audio.seconds)}`, wav: (piece) => ({ bytes: sliceToWav(audio.decoded, piece.start, piece.end), contentType: "audio/wav", filename: `piece-${piece.index + 1}.wav` }) };
+  const original = { bytes: file.bytes, contentType: file.contentType, filename: file.filename };
+  if (!webhookConfigured()) return finishTranscript(await scribePiece(original, requestSignal(deadline, 95_000), keyterms), deadline);
+  const job: ScribeJob = { v: "scribe-async", job: randomUUID(), at: Date.now() };
+  await patchAnalysis(recording.id, "", { transcription_checkpoint: job }); // saved BEFORE sending, so the webhook can never arrive too early
+  try {
+    const sent = await submitScribe(original, requestSignal(deadline, 95_000), keyterms, { recording_id: recording.id, job: job.job });
+    return waitFor({ ...job, ...sent }, job.at + SCRIBE_FIRST_CHECK_MS);
+  } catch (error) {
+    // Rejected (or never sent): forget the job. No answer at all: keep it, ElevenLabs may have the file and still deliver.
+    if (!(error as { maybeSent?: boolean }).maybeSent) throw Object.assign(error as Error, { checkpoint: null });
+    throw error;
   }
-  const outcome = await transcribeInPieces(source, checkpoint, deadline);
-  if (!outcome.done) return { text: "", language: null, duration: null, checkpoint: outcome.checkpoint }; // out of time: saved, the next run continues
-  const weak = outcome.links.filter((link) => link.piece > 0 && link.confidence < 0.6);
-  if (weak.length) console.warn(`[analytics] weak speaker match on call ${recording.id}: ${JSON.stringify(weak)}`);
-  return { text: outcome.text, language: outcome.language, duration: null };
+}
+
+async function patchAnalysis(recordingId: string, filter: string, values: AnyRecord): Promise<AnyRecord[]> {
+  const response = await supabaseRequest(`/rest/v1/${ANALYSIS_TABLE}?recording_id=eq.${encodeURIComponent(recordingId)}${filter}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json", Prefer: "return=representation" },
+    body: JSON.stringify({ ...values, updated_at: new Date().toISOString() }),
+  });
+  return await response.json() as AnyRecord[];
+}
+
+const jobFilter = (job: string) => `&transcription_checkpoint->>job=eq.${encodeURIComponent(job)}`;
+
+/** A delivered result makes the row runnable at once. Never takes the lock from a running worker. */
+async function releaseDelivered(recordingId: string, job: string) {
+  const rows = await patchAnalysis(recordingId, `${jobFilter(job)}&analysis_status=in.(pending,failed)`, { analysis_status: "pending", analysis_error: null, next_attempt_at: null, locked_at: null });
+  if (rows.length) await pushJob(recordingId);
+}
+
+/** End of a run that is waiting for ElevenLabs: unlock the row until nextAt. Conditional, so it never overwrites a result the webhook delivered meanwhile. */
+async function saveWaiting(recordingId: string, waiting: { checkpoint: ScribeJob; nextAt: number }) {
+  const { job } = waiting.checkpoint;
+  const rows = await patchAnalysis(recordingId, `${jobFilter(job)}&transcription_checkpoint->>words=is.null`, { transcription_checkpoint: waiting.checkpoint, transcript_status: "pending", analysis_status: "pending", analysis_error: null, locked_at: null, next_attempt_at: new Date(waiting.nextAt).toISOString() });
+  if (rows[0]) return rows[0];
+  const current = await getExistingAnalysis(recordingId);
+  if (current?.transcription_checkpoint?.job !== job) return current; // the job was ended elsewhere (error webhook)
+  const released = await patchAnalysis(recordingId, jobFilter(job), { analysis_status: "pending", transcript_status: "pending", analysis_error: null, next_attempt_at: null, locked_at: null });
+  await pushJob(recordingId);
+  return released[0] ?? current;
+}
+
+/** The row a webhook is about, if the call is still waiting for that job. */
+async function openScribeJob(recordingId: string, job: string) {
+  if (!validUuid(recordingId)) return null;
+  const row = await getExistingAnalysis(recordingId);
+  return row?.transcription_checkpoint?.job === job && row.transcript_status !== "completed" ? row : null;
+}
+
+/** Webhook "transcription completed": store the words on the row and queue the call. Unknown or stale deliveries change nothing. */
+export async function receiveScribeResult(recordingId: string, job: string, transcription: AnyRecord): Promise<"saved" | "ignored"> {
+  const row = await openScribeJob(recordingId, job);
+  if (!row) return "ignored";
+  const checkpoint = row.transcription_checkpoint as ScribeJob;
+  if (!checkpoint.words) await patchAnalysis(recordingId, `${jobFilter(job)}&transcript_status=neq.completed`, { transcription_checkpoint: { ...checkpoint, ...scribeResult(transcription) } });
+  await releaseDelivered(recordingId, job);
+  return "saved";
+}
+
+/** Webhook "transcription failed": counts as one try and drops the job, so the retry sends the audio again. */
+export async function receiveScribeError(recordingId: string, job: string, reason: string): Promise<"saved" | "ignored"> {
+  const row = await openScribeJob(recordingId, job);
+  if (!row || row.transcription_checkpoint.words) return "ignored";
+  const message = `ElevenLabs transcription failed (webhook; ${reason.replace(/[^a-zA-Z0-9 _.-]/g, "").slice(0, 120) || "unknown"})`;
+  const { configError } = classifyFailure(message);
+  const failures = Number(row.consecutive_failures || 0) + (configError ? 0 : 1);
+  await patchAnalysis(recordingId, `${jobFilter(job)}&transcript_status=neq.completed`, { transcript_status: "failed", analysis_status: "failed", analysis_error: message, consecutive_failures: failures, next_attempt_at: nextRetryAt(failures, configError), locked_at: null, transcription_checkpoint: null });
+  return "saved";
 }
 
 const ANALYSIS_SCHEMA = {
@@ -495,8 +583,9 @@ const ANALYSIS_SCHEMA = {
         improvementAreas: { type: ["array", "null"], items: { type: "string" } },
         recommendedActionables: { type: ["array", "null"], items: { type: "string", enum: ["quotation", "send_information", "demand_information", "meeting", "callback"] } },
         agentSpeaker: { type: "string", enum: ["Speaker 1", "Speaker 2", "Speaker 3", "Speaker 4", "unknown"] },
+        agentName: { type: ["string", "null"] },
       },
-      required: ["customerName", "companyName", "phoneNumber", "productRequirement", "budgetRange", "timelineForPurchase", "decisionMakerStatus", "keyObjections", "nextFollowUpDate", "nextActionRequired", "summary", "sentiment", "leadScore", "estimatedRevenue", "revenueCategory", "buyingSignals", "painPoints", "competitorMentions", "complianceOrRiskFlags", "callQualityScore", "buyingUrgency", "potentialRevenueBand", "metricEvaluations", "coachingSummary", "improvementAreas", "recommendedActionables", "agentSpeaker"],
+      required: ["customerName", "companyName", "phoneNumber", "productRequirement", "budgetRange", "timelineForPurchase", "decisionMakerStatus", "keyObjections", "nextFollowUpDate", "nextActionRequired", "summary", "sentiment", "leadScore", "estimatedRevenue", "revenueCategory", "buyingSignals", "painPoints", "competitorMentions", "complianceOrRiskFlags", "callQualityScore", "buyingUrgency", "potentialRevenueBand", "metricEvaluations", "coachingSummary", "improvementAreas", "recommendedActionables", "agentSpeaker", "agentName"],
       additionalProperties: false,
     },
   },
@@ -510,6 +599,22 @@ async function agentTeam(agentName: unknown): Promise<string> {
     const team = ((await response.json()) as AnyRecord[])[0]?.team;
     return team === "hr" || team === "ops" ? team : "sales";
   } catch { return "sales"; }
+}
+
+/** Prompt note listing the sales team, so a misheard self-introduction is matched to a real person. Shared Phone1..8 and tester accounts are not people; names come from self-registration, so only plain short names go into the prompt. */
+export function rosterNote(names: unknown[]) {
+  const people = [...new Set(names.map((name) => String(name ?? "").replace(/\s+/g, " ").trim()))]
+    .filter((name) => /^\p{L}[\p{L}\p{M} .'-]{1,59}$/u.test(name) && name.split(" ").length <= 5 && !/^(phone|tester)/i.test(name));
+  if (!people.length) return "";
+  return `\n\nELT'S ACTIVE SALES AGENTS (names only): ${people.join("; ")}.\nSpeech recognition often misspells these names. When the name the ELT agent gives for themselves sounds like exactly one of them, set agentName to that full name as listed. When it could be more than one of them, or none, write it as spoken. This list never supplies a name that was not said on the call, and is never used for the customer's name.`;
+}
+
+/** Best effort: without the list the name is simply reported as heard. */
+async function salesRosterNote() {
+  try {
+    const response = await supabaseRequest("/rest/v1/sales_agents?select=full_name&active=eq.true&team=eq.sales&order=full_name.asc", { headers: { Accept: "application/json" } });
+    return rosterNote(((await response.json()) as AnyRecord[]).map((row) => row.full_name));
+  } catch { return ""; }
 }
 
 async function upsertMinutes(recordingId: string, minutes: Minutes) {
@@ -530,7 +635,7 @@ async function analyzeTranscript(recording: AnyRecord, transcript: string, deadl
   const { openAiKey } = config();
   if (!openAiKey) throw new Error("OPENAI_API_KEY is required for structured sales-field extraction");
   const model = analysisModel();
-  const extra = `\n\nResolve relative or partial dates (e.g. "12 November", "next month") against the call date in the metadata and return nextFollowUpDate as YYYY-MM-DD. Use the customer number from the metadata for phoneNumber unless the customer states a different one. Use "negative" only with a quoted evidence line.${process.env.ANALYSIS_ELT_CONTEXT === "off" ? "" : `\n\nCOMPANY AND SALES-TRAINING CONTEXT (use it to judge the metrics, buying urgency and revenue band):\n${ELT_CONTEXT}`}`;
+  const extra = `\n\nResolve relative or partial dates (e.g. "12 November", "next month") against the call date in the metadata and return nextFollowUpDate as YYYY-MM-DD. Use the customer number from the metadata for phoneNumber unless the customer states a different one. Use "negative" only with a quoted evidence line.${process.env.ANALYSIS_ELT_CONTEXT === "off" ? "" : `\n\nCOMPANY AND SALES-TRAINING CONTEXT (use it to judge the metrics, buying urgency and revenue band):\n${ELT_CONTEXT}`}${await salesRosterNote()}`;
   const response = await fetch("https://api.openai.com/v1/chat/completions", {
     method: "POST",
     signal: requestSignal(deadline, 90_000),
@@ -540,7 +645,7 @@ async function analyzeTranscript(recording: AnyRecord, transcript: string, deadl
       ...modelParams(), // gpt-6-luna takes no custom temperature
       response_format: ANALYSIS_SCHEMA,
       messages: [
-        { role: "system", content: `You analyze Indian sales calls. Return only the requested JSON. Never invent facts; use null, unknown, or not_applicable when evidence is absent. Write summary, reasoning, coaching, and evidence in English or Romanized Hinglish using Latin script only. leadScore must be 0 for silence, IVR-only, hold music, automated messages, or unusable conversations. Extract customer name, company, requirement, budget, timeline, objections, buying signals, next action and revenue potential from the transcript. For buyingUrgency use within_15_days, within_1_month, after_1_month, or unknown. For potentialRevenueBand use above_2_5_lakhs, 50k_to_2_5_lakhs, less_than_50k, or unknown. Evaluate every metric exactly once using these IDs: ${EFFICACY_METRICS.map((metric) => `${metric.id} (${metric.type})`).join(", ")}. Trigger metrics: if the client situation never arose, use not_applicable; if it arose and the rep handled it, use hit; if it arose and the rep did not handle it, use missed. Behavioral metrics are always applicable: use negative only for clear negative evidence, otherwise hit. Never mark a trigger metric negative. Evidence must be a short faithful quote or paraphrase grounded in the transcript; do not invent quotes. For ambiguous triggers prefer not_applicable with lower confidence. Recommended actionables may include only quotation, send_information, demand_information, meeting, callback. FIELD DEFINITIONS: revenueCategory = high_potential when the customer states a concrete requirement and a near-term purchase intent; needs_followup when interested but a document, quotation, decision or timeline is still missing; low_potential when there is a real conversation but no real requirement, only a price enquiry, or clear disinterest; no_conversation ONLY when there is no real two-way business conversation (silence, IVR, voicemail, wrong number, call dropped within seconds, or mostly unintelligible text). A short but genuine conversation about a requirement is NOT no_conversation. sentiment = the customer's overall attitude. estimatedRevenue = the ELT professional fee in INR (excluding GST and government fee) for the services the customer needs, summed from the price list below; 0 when the service or fee is unknown. callQualityScore = 0-100 for how well the agent handled the call, null for no_conversation. SPEAKERS: the transcript may label speakers as Speaker 1 / Speaker 2. The ELT agent is the speaker who introduces ELT Corporate, explains its services and asks the discovery questions; the other is the customer. Never decide it from who speaks first: on an outbound call the person who picks up usually says "Hello" first, and both sides often say it at the same time. Judge the agent's behaviour only from the agent's own lines. Set agentSpeaker to the label of the ELT agent (for example "Speaker 2"), or "unknown" when the transcript has no speaker labels or you cannot tell. If the text is mostly unintelligible, repeated or fragmentary, return no_conversation, null text fields, null callQualityScore and not_applicable for trigger metrics.${extra}` },
+        { role: "system", content: `You analyze Indian sales calls. Return only the requested JSON. Never invent facts; use null, unknown, or not_applicable when evidence is absent. Write summary, reasoning, coaching, and evidence in English or Romanized Hinglish using Latin script only. leadScore must be 0 for silence, IVR-only, hold music, automated messages, or unusable conversations. Extract customer name, company, requirement, budget, timeline, objections, buying signals, next action and revenue potential from the transcript. For buyingUrgency use within_15_days, within_1_month, after_1_month, or unknown. For potentialRevenueBand use above_2_5_lakhs, 50k_to_2_5_lakhs, less_than_50k, or unknown. Evaluate every metric exactly once using these IDs: ${EFFICACY_METRICS.map((metric) => `${metric.id} (${metric.type})`).join(", ")}. Trigger metrics: if the client situation never arose, use not_applicable; if it arose and the rep handled it, use hit; if it arose and the rep did not handle it, use missed. Behavioral metrics are always applicable: use negative only for clear negative evidence, otherwise hit. Never mark a trigger metric negative. Evidence must be a short faithful quote or paraphrase grounded in the transcript; do not invent quotes. For ambiguous triggers prefer not_applicable with lower confidence. Recommended actionables may include only quotation, send_information, demand_information, meeting, callback. FIELD DEFINITIONS: revenueCategory = high_potential when the customer states a concrete requirement and a near-term purchase intent; needs_followup when interested but a document, quotation, decision or timeline is still missing; low_potential when there is a real conversation but no real requirement, only a price enquiry, or clear disinterest; no_conversation ONLY when there is no real two-way business conversation (silence, IVR, voicemail, wrong number, call dropped within seconds, or mostly unintelligible text). A short but genuine conversation about a requirement is NOT no_conversation. sentiment = the customer's overall attitude. estimatedRevenue = the ELT professional fee in INR (excluding GST and government fee) for the services the customer needs, summed from the price list below; 0 when the service or fee is unknown. callQualityScore = 0-100 for how well the agent handled the call, null for no_conversation. SPEAKERS: the transcript may label speakers as Speaker 1 / Speaker 2. The ELT agent is the speaker who introduces ELT Corporate, explains its services and asks the discovery questions; the other is the customer. Never decide it from who speaks first: on an outbound call the person who picks up usually says "Hello" first, and both sides often say it at the same time. Judge the agent's behaviour only from the agent's own lines. Set agentSpeaker to the label of the ELT agent (for example "Speaker 2"), or "unknown" when the transcript has no speaker labels or you cannot tell. Set agentName to the name the ELT agent gives for themselves when introducing themselves (for example "this is Rahul from ELT" gives "Rahul"; a full name if they say one), or null when the agent never says their own name; never use the customer's name, a name the customer calls the agent only if the agent confirms it, or a company name. If the text is mostly unintelligible, repeated or fragmentary, return no_conversation, null text fields, null callQualityScore and not_applicable for trigger metrics.${extra}` },
         { role: "user", content: `Call metadata: customer number=${customerNumber(recording) || "unknown"}; called line (DID)=${recording.called_did || "unknown"}; agent=${recording.agent_name || "unknown"}; direction=${recording.direction || "unknown"}; source=${recording.source_name || "unknown"}; call date=${callDateOf(recording)}.\n\nTranscript:\n${transcript}` },
       ],
     }),
@@ -555,7 +660,7 @@ async function analyzeTranscript(recording: AnyRecord, transcript: string, deadl
 /** Scored columns for a finished sales analysis. A call with no real conversation gets no efficacy score (empty calls used to score ~100 and inflate every average); [] not null so the scoring-backfill sweep leaves it alone. */
 export function scoringFieldsFor(analysis: CallAnalysis) {
   const lead = computeLeadScore(analysis.buyingUrgency, analysis.potentialRevenueBand);
-  const leadFields = { lead_score: lead.score, buying_urgency: analysis.buyingUrgency, potential_revenue_band: analysis.potentialRevenueBand, lead_temperature: lead.temperature, lead_score_reason: lead.reason, recommended_actionables: analysis.recommendedActionables };
+  const leadFields = { lead_score: lead.score, buying_urgency: analysis.buyingUrgency, potential_revenue_band: analysis.potentialRevenueBand, lead_temperature: lead.temperature, lead_score_reason: lead.reason, recommended_actionables: analysis.recommendedActionables, spoken_agent_name: analysis.agentName?.trim().slice(0, 80) || null };
   if (analysis.revenueCategory === "no_conversation") {
     return { ...leadFields, metric_evaluations: [], efficacy_composite_score: null, mandatory_subscore: null, optional_subscore: null, penalty_applied: null, passed_gate: null, mandatory_all_hit: null, optional_hit_rate: null, negative_flag_count: null, gate_reasoning: null, efficacy_status: null, coaching_summary: null, improvement_areas: null };
   }
@@ -655,8 +760,8 @@ export async function processRecording(recordingId: string, opts: { deadline?: n
     const tooShort = checks && !reuseTranscript ? skipBeforeTranscribe(recording.duration_seconds) : null;
     if (tooShort) return await saveSkipped(recordingId, tooShort);
     const tx = reuseTranscript ? { text: existing.transcript as string, language: existing.transcript_language || "en", duration: null } : await transcribe(recording, existing?.transcription_checkpoint, deadline, checks);
-    // Out of time mid-transcription: progress is saved, row stays pending, the queue worker re-wakes it immediately (the 10-min sweep is the fallback).
-    if ("checkpoint" in tx && tx.checkpoint) return await upsertAnalysis({ recording_id: recordingId, transcription_checkpoint: tx.checkpoint, transcript_status: "pending", analysis_status: "pending", analysis_error: null, locked_at: null, next_attempt_at: null, consecutive_failures: 0 });
+    // Sent to ElevenLabs and not back yet. consecutive_failures is kept, so a call that keeps failing still gets parked.
+    if ("waiting" in tx && tx.waiting) return await saveWaiting(recordingId, tx.waiting);
     if (!reuseTranscript) await upsertAnalysis({ recording_id: recordingId, transcript: tx.text, transcript_language: tx.language, transcript_status: "completed", analysis_status: "processing" });
     // Nothing worth analysing (too short, sparse, or repeated words): keep the transcript, skip the model call. Old completed rows being re-scored are left alone.
     const garbled = checks && !scoringBackfill ? isGarbled(tx.text, Number(recording.duration_seconds) || 0) : null;
@@ -717,9 +822,9 @@ export async function processRecording(recordingId: string, opts: { deadline?: n
     const { permanent, configError } = classifyFailure(message); // permanent: the audio can never work; configError: key/billing problem, not the call's fault (retry in 30 min, no attempt used)
     if (permanent) return await saveSkipped(recordingId, SKIP_UNREADABLE);
     const failures = Number(existing?.consecutive_failures || 0) + (configError ? 0 : 1);
-    const partial = (error as { checkpoint?: AnyRecord })?.checkpoint; // chunks that finished before a sibling chunk failed
+    const checkpoint = (error as { checkpoint?: AnyRecord | null })?.checkpoint; // undefined = leave the saved one, null = clear it
     const current = await getExistingAnalysis(recordingId).catch(() => null);
-    await upsertAnalysis({ recording_id: recordingId, transcript_status: typeof current?.transcript === "string" && current.transcript.trim() ? "completed" : "failed", analysis_status: "failed", analysis_error: message, consecutive_failures: failures, next_attempt_at: nextRetryAt(failures, configError), locked_at: null, ...(partial ? { transcription_checkpoint: partial } : {}) }).catch(() => {});
+    await upsertAnalysis({ recording_id: recordingId, transcript_status: typeof current?.transcript === "string" && current.transcript.trim() ? "completed" : "failed", analysis_status: "failed", analysis_error: message, consecutive_failures: failures, next_attempt_at: nextRetryAt(failures, configError), locked_at: null, ...(checkpoint !== undefined ? { transcription_checkpoint: checkpoint } : {}) }).catch(() => {});
     throw error;
   }
 }

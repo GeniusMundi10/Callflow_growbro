@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mergeHistoricalRows, resolveOutboundAgentIdentity } from "./telephony";
+import { agentLabel, matchSharedPhoneAgent, mergeHistoricalRows, resolveOutboundAgentIdentity } from "./telephony";
 
 const routes = [
   {
@@ -137,5 +137,28 @@ describe("mergeHistoricalRows", () => {
       { id: "first", value: 1 },
       { id: "second", value: 3 },
     ]);
+  });
+});
+
+describe("agent on a shared phone", () => {
+  const agents = [
+    { full_name: "Saiansh Arora", active: true, team: "sales" as const },
+    { full_name: "Deepak Prasad", active: true, team: "sales" as const },
+    { full_name: "Deepak Rao", active: true, team: "sales" as const },
+    { full_name: "Old Hand", active: false, team: "sales" as const },
+  ];
+  it("matches a full name, or a first name only one person has", () => {
+    expect(matchSharedPhoneAgent("Phone3", "saiansh arora", agents)).toBe("Saiansh Arora");
+    expect(matchSharedPhoneAgent("Phone3", "Saiansh", agents)).toBe("Saiansh Arora");
+  });
+  it("stays with the phone when unsure, and never replaces a recorded person", () => {
+    expect(matchSharedPhoneAgent("Phone3", "Deepak", agents)).toBeNull();
+    expect(matchSharedPhoneAgent("Phone3", "Old Hand", agents)).toBeNull();
+    expect(matchSharedPhoneAgent("Phone3", null, agents)).toBeNull();
+    expect(matchSharedPhoneAgent("Deepak Rao", "Saiansh Arora", agents)).toBeNull();
+  });
+  it("shows the person with the phone", () => {
+    expect(agentLabel({ agent_name: "Phone3", matched_agent: "Saiansh Arora" })).toBe("Saiansh Arora (Phone3)");
+    expect(agentLabel({ agent_name: "Phone3", matched_agent: null })).toBe("Phone3");
   });
 });

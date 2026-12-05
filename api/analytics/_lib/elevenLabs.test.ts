@@ -1,10 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { buildKeyterms, DOMAIN_KEYTERMS, scribePiece, scribeWords } from "./elevenLabs.js";
+import { buildKeyterms, DOMAIN_KEYTERMS, fetchScribe, scribePiece, scribeWords, submitScribe } from "./elevenLabs.js";
 import { classifyFailure } from "./callAnalytics.js";
 
 describe("buildKeyterms", () => {
-  it("sends the domain terms plus the agent's name, all within the API's rules", () => {
-    const terms = buildKeyterms("Priya Nair", undefined);
+  it("sends none unless asked, because they are billed extra", () => {
+    expect(buildKeyterms("Priya Nair", undefined)).toEqual([]);
+  });
+  it("when on, sends the domain terms plus the agent's name, all within the API's rules", () => {
+    const terms = buildKeyterms("Priya Nair", "on");
     expect(terms).toContain("CDSCO");
     expect(terms).toContain("Priya Nair");
     expect(terms.length).toBeLessThanOrEqual(100);
@@ -80,5 +83,31 @@ describe("scribePiece", () => {
     const error = await scribePiece(file, new AbortController().signal).catch((e: Error) => e);
     expect((error as Error).message).toContain("ELEVENLABS_API_KEY");
     expect(classifyFailure((error as Error).message).configError).toBe(true);
+  });
+});
+
+describe("async mode", () => {
+  afterEach(() => { vi.unstubAllGlobals(); delete process.env.ELEVENLABS_API_KEY; });
+  const file = { bytes: new Uint8Array([1, 2, 3]), contentType: "audio/wav", filename: "call.wav" };
+
+  it("submits with webhook=true and our metadata, and returns the ids", async () => {
+    process.env.ELEVENLABS_API_KEY = "test-key";
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ message: "ok", request_id: "r1", transcription_id: "t1" }) });
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await submitScribe(file, new AbortController().signal, [], { recording_id: "rec", job: "j1" })).toEqual({ id: "t1", requestId: "r1" });
+    const form = fetchMock.mock.calls[0][1].body as FormData;
+    expect(form.get("webhook")).toBe("true");
+    expect(JSON.parse(form.get("webhook_metadata") as string)).toEqual({ recording_id: "rec", job: "j1" });
+  });
+
+  it("collects the result by id, and reports null while it is not ready", async () => {
+    process.env.ELEVENLABS_API_KEY = "test-key";
+    const signal = new AbortController().signal;
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce({ ok: false, status: 404 }));
+    expect(await fetchScribe("t1", signal)).toBeNull();
+    const done = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ language_code: "eng", text: "Hi", words: [{ text: "Hi", type: "word", start: 0, end: 1, speaker_id: "speaker_0" }] }) });
+    vi.stubGlobal("fetch", done);
+    expect(await fetchScribe("t1", signal)).toEqual({ words: [["Hi", 0, 1, "speaker_0"]], language: "eng" });
+    expect(done.mock.calls[0][0]).toBe("https://api.elevenlabs.io/v1/speech-to-text/transcripts/t1");
   });
 });

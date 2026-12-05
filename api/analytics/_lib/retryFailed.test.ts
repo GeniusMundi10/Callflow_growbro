@@ -3,6 +3,7 @@ import { failedRecordingIdsSince, istDayStart, requeueFailed } from "./callAnaly
 
 process.env.CALLINGFLOW_SUPABASE_URL = "https://example.test";
 process.env.CALLINGFLOW_SUPABASE_SERVICE_ROLE_KEY = "fixture-service-key";
+process.env.OPENAI_API_KEY = "fixture-openai-key";
 
 describe("istDayStart", () => {
   it("is midnight India time, i.e. 18:30 UTC the evening before", () => {

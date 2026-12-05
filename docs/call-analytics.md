@@ -6,20 +6,25 @@ CallingFlow contains its own server-side analytics pipeline in `api/analytics/_l
 
 1. A completed answered row in `call_recordings` is selected.
 2. The private object is downloaded with the Supabase service-role key.
-3. Audio is transcribed by ElevenLabs Scribe, the only transcription provider (`ELEVENLABS_API_KEY`). A call of up to 5 minutes goes in as the original file in one request. A longer call is decoded (ffmpeg for non-WAV), cut into 5 minute pieces that overlap by 30 s, and the pieces are transcribed **one after the other** (see "Long calls"). Speakers come back separated; `temperature` 0, fillers kept, and a guard rail of keyterms (about 45 ELT/regulatory terms such as CDSCO, BIS, MD-14, FSSAI plus the agent's name; `ELEVENLABS_KEYTERMS` adds more, `off` sends none; 20% surcharge). The browser never calls the provider directly.
+3. Audio is transcribed by ElevenLabs Scribe, the only transcription provider (`ELEVENLABS_API_KEY`). The original file always goes in as **one request**, whatever its length (Scribe splits and diarizes long audio itself), and the result arrives on a webhook (see "Transcription webhook"). Speakers come back separated; `temperature` 0, fillers kept. No keyterms are sent by default because ElevenLabs charges a surcharge for them: `ELEVENLABS_KEYTERMS=on` sends about 45 ELT/regulatory terms (CDSCO, BIS, MD-14, FSSAI, ...) plus the agent's name, a comma separated list adds more. The browser never calls the provider directly.
 4. Lines with Hindi/Urdu script are converted to Latin-script Hinglish by `gpt-6-luna` (reasoning off). Only the script changes; `_lib/hinglish.ts` checks every line (no Hindi letters left, about the same number of words, every English word, name, code and digit unchanged, in order) and keeps the original line if it fails, after one retry on its own.
-5. The whole transcript is analyzed once with a strict structured-output model (`gpt-6-luna`) to fill the existing sales-call fields; it also says which speaker is the agent, and the speakers are renamed to the agent's name and "Customer".
+5. The whole transcript is analyzed once with a strict structured-output model (`gpt-6-luna`) to fill the existing sales-call fields; it also says which speaker is the agent and the name the agent introduces themselves with (the prompt lists the active sales-team agents, so a misheard name is matched to a real person; this only fills `spoken_agent_name` and never changes the recorded agent), and the speakers are renamed to the agent's name and "Customer".
 6. Results are upserted by `recording_id` into `telephony_call_analyses`.
 
 The browser never receives the OpenAI or Supabase service-role key.
 
-## Long calls (over 5 minutes)
+## Transcription webhook
 
-- **Pieces:** 300 s each plus a 30 s overlap with the next one; a tail under 90 s joins the piece before it (a 26 minute call is 5 pieces, 28 minutes of audio billed, about 7.7% more). `_lib/scribeChunks.ts`.
-- **Speakers:** ElevenLabs numbers speakers separately in every piece, so piece 2's "speaker_0" may be the other person. The shared 30 s is transcribed twice; who talks at the same moment in both versions is the same person, which maps piece 2's speakers onto piece 1's (code, no LLM, no prompt). Measured on a real 10 minute call: 98.1% of words agreed with the whole-file speakers, against 1.9% with the labels used as they came. A speaker left over after the others are matched takes the one label left (two-person calls); with no evidence at all the speaker gets a new label and the link is logged as weak (`[analytics] weak speaker match`).
-- **Merge:** each piece contributes its words up to the middle of the next overlap; the duplicate half is dropped. A speaker's line that continues across a piece boundary is joined.
-- **Sequential, resumable (`_lib/scribeLong.ts`):** one piece at a time; before each piece the run checks that at least 40 s of its 100 s budget are left. If not, progress is saved and the call is handed over (row stays `pending`, the queue wakes the next run at once). After each piece the checkpoint (`transcription_checkpoint`, version 3) holds that piece's final converted lines, its words in the stretch the next piece repeats and the global speaker labels, so a resumed run gives exactly the same transcript as an uninterrupted one. A failed piece keeps the finished ones; the retry starts at the failed piece. A checkpoint from other audio is ignored.
-- **Roles:** the analysis call names the agent once, on the whole stitched transcript.
+1. The worker saves a job id on the row (`transcription_checkpoint = {v:"scribe-async", job, at}`) **before** sending, then posts the file with `webhook=true`, `webhook_id` and `webhook_metadata={recording_id, job}`. The returned `transcription_id` / `request_id` are added to the checkpoint and the row waits as `pending`.
+2. ElevenLabs posts to `POST /api/analytics/elevenlabs-webhook`. The `ElevenLabs-Signature` HMAC is checked against `ELEVENLABS_WEBHOOK_SECRET`; the words are stored on the row whose job matches, and the call is queued. Stale or unknown jobs are ignored. A `webhook_error` event counts as one try and drops the job.
+3. A worker finishes the call: Hinglish conversion, analysis, tags.
+4. Safety net: with nothing delivered after 10 minutes the result is fetched by `transcription_id`, then every 5 minutes; after 90 minutes the try fails, the job is dropped and the retry sends the audio again. Vercel accepts request bodies up to 4.5 MB, so the transcript of a very long call may only arrive this way.
+
+Without `ELEVENLABS_WEBHOOK_ID` **and** `ELEVENLABS_WEBHOOK_SECRET` (local development, or before setup) the call is transcribed in one direct request, which has to finish within the function's time limit.
+
+Setup, once: ElevenLabs dashboard, Developers, Webhooks: URL `https://callflow.eltcorporate.com/api/analytics/elevenlabs-webhook`, auth HMAC, event "Transcription completed", retries on. Put the webhook id and secret in Vercel.
+
+Client-side chunking (`_lib/scribeChunks.ts`, `_lib/scribeLong.ts`, `_lib/audioConvert.ts`) is not used with ElevenLabs, where the overlap only added billed audio. It is kept, with its tests, for a provider without long-audio handling.
 
 ## Cost and retry rules (Oct 2026)
 
@@ -36,6 +41,7 @@ Configure these in the Vercel project settings, never in frontend variables:
 
 - `OPENAI_API_KEY` — `gpt-6-luna` for the analysis, the Hinglish conversion and the minutes of meeting (no audio goes to OpenAI).
 - `ELEVENLABS_API_KEY` — speech to text (Speech to Text permission is enough).
+- `ELEVENLABS_WEBHOOK_ID`, `ELEVENLABS_WEBHOOK_SECRET` — the transcription webhook (both needed for async mode).
 - `CALLINGFLOW_SUPABASE_URL` — `https://zdhhylubcwfycviccwdh.supabase.co`.
 - `CALLINGFLOW_SUPABASE_SERVICE_ROLE_KEY` — rotated Supabase service-role key.
 - `CALLINGFLOW_INTEGRATION_SECRET` — random secret for webhook/manual processing requests.
@@ -49,13 +55,14 @@ Optional:
 
 - `POST /api/analytics/analyze` with `{ "recording_id": "..." }`.
 - `POST /api/analytics/webhook` with a Supabase webhook row payload; this queues the recording and returns HTTP 202.
+- `POST /api/analytics/elevenlabs-webhook` receives finished transcriptions from ElevenLabs (signed with `ElevenLabs-Signature`).
 - `GET/POST /api/analytics/worker` is the queue worker: the database (pgmq + pg_net, migration `20261026120000_call_analysis_queue`) wakes it as soon as a recording is queued, one job per call, max 6 at once, 100 s time budget with progress saved between runs.
 - `GET/POST /api/analytics/process-pending` for the protected slow sweep (retries, stale locks, missed uploads). It processes a bounded batch concurrently and skips recordings already locked by another worker.
 - `GET /api/analytics/status/:recording_id`.
 - `GET /api/analytics/health`.
 - `GET /api/operations/health` — Admin-only sanitized production pipeline health.
 
-All processing endpoints require `X-CallingFlow-Secret`.
+All processing endpoints require `X-CallingFlow-Secret`, except the ElevenLabs webhook, which is authenticated by its signature.
 
 The Admin operations health endpoint uses the signed-in Supabase Auth access token and does not expose service credentials or recording content.
 

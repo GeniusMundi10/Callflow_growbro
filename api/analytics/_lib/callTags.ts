@@ -46,6 +46,20 @@ export function buildTagSchema(defs: TagDef[]) {
   };
 }
 
+// ELT's item master (Items Master - Final.xlsx), condensed to category -> the service_line tag it belongs to. Callers name these in Hinglish or loosely, so the model sees what we really sell.
+const SERVICE_CATALOGUE = `ELT's service catalogue, and the serviceLines tag each belongs to:
+- fssai: FSSAI basic registration, state/central licence, modification, annual return, consulting.
+- medical_device: MDR / CDSCO: importer registration, import endorsement, manufacturing and loan licence, non-sterile non-measuring (NSNM) devices, MD-42 selling and distribution, NPPA, investigational devices and testing, export certificates (FSC, non-conviction, market standing), USFDA and CE consulting.
+- cosmetics: COS-2 / COS-4A CDSCO registration, cosmetic manufacturing or loan licence, cosmetics testing.
+- bis: CRS / ISI certification and model inclusion, FMCS, Hallmark jeweller registration, product testing arrangements.
+- import_iec: GTA: IEC, RCMC, FEMA and customs consulting, AEO certification, Free Sales Certificate.
+- legal_metrology: LM consulting and notices, LMPC registration, LM director nomination, dealer / manufacturing licence, importer registration, model approval.
+- gst_company: Tax and accounts: accounting, MCA / ROC compliance, Pvt Ltd / LLP / MSME (Udyam) registration, DSC class 3, GST, income tax; also IPR (trademark, design, copyright, patent).
+- drug_wholesale: drug import (Form 40/41 overseas site, Form 8/10 import licence, dual-use NOC), drug manufacturing and wholesale / retail licence (State FDA).
+- iso_cert: ISO consulting.
+- epr: EPR for battery, e-waste and plastic waste (CPCB), environmental consulting.
+- other (say which in serviceOther): Agmark, GEM consulting, legal consulting and litigation, WPC ETA (telecom), Zoho software and services, Delhi Shop & Establishment / MCD trade licence, document attestation / apostille / translation, reimbursements.`;
+
 export function tagSystemPrompt(defs: TagDef[]) {
   const section = (dimension: Dimension, title: string) => `${title}:\n${defs.filter((def) => def.dimension === dimension).map((def) => `- ${def.key}: ${def.description}`).join("\n")}`;
   return `You tag calls for ELT Corporate, an Indian regulatory and licensing consultancy (FSSAI, medical device, cosmetics, BIS, import, Legal Metrology and similar services). The transcript may be English or Romanized Hinglish and may label speakers Speaker 1/Speaker 2. Use only the transcript; never invent facts. Return only the requested JSON.
@@ -53,6 +67,8 @@ export function tagSystemPrompt(defs: TagDef[]) {
 ${section("call_type", "callType (exactly one, the main nature of the call)")}
 
 ${section("service_line", "serviceLines (every service the call is about; an empty list for voicemail, silence or a wrong number)")}
+
+${SERVICE_CATALOGUE}
 
 ${section("objection", "objections (every objection or hesitation the customer raised; [\"none\"] when there was none)")}
 

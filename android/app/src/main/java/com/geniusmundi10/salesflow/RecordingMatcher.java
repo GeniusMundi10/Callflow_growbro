@@ -2,6 +2,7 @@ package com.geniusmundi10.salesflow;
 
 import java.text.SimpleDateFormat;
 import java.util.Date;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -34,7 +35,8 @@ final class RecordingMatcher {
     /** Last 10 digits, ignoring leading zeros and the 91 country code. */
     static String digits(String value) {
         if (value == null) return "";
-        String d = value.replaceAll("\\D", "").replaceFirst("^0+", "").replaceFirst("^91", "");
+        String d = value.replaceAll("\\D", "").replaceFirst("^0+", "");
+        if (d.length() > 10 && d.startsWith("91")) d = d.substring(2); // a bare 10-digit mobile may itself start with 91
         return d.length() > 10 ? d.substring(d.length() - 10) : d;
     }
 
@@ -118,6 +120,37 @@ final class RecordingMatcher {
         if (!m.find()) return null;
         String name = m.group(1).trim();
         return name.isEmpty() ? null : name;
+    }
+
+    /** Same contact ignoring case, spacing and Unicode form: WhatsApp shows the name as saved, the address book may differ in these. */
+    static boolean sameContactName(String a, String b) {
+        String x = normalizeName(a);
+        return !x.isEmpty() && x.equals(normalizeName(b));
+    }
+
+    private static String normalizeName(String value) {
+        if (value == null) return "";
+        return java.text.Normalizer.normalize(value, java.text.Normalizer.Form.NFKC).toLowerCase(Locale.ROOT).replaceAll("\\s+", " ").trim();
+    }
+
+    /**
+     * The number to use for a contact's saved numbers, or "" when it would be a guess. The same number in two formats counts
+     * once; with several different numbers a single mobile wins (WhatsApp runs on the mobile, not the landline).
+     */
+    static String pickContactNumber(List<String> saved) {
+        Set<String> all = new LinkedHashSet<>();
+        for (String raw : saved) {
+            String number = digits(raw);
+            if (!number.isEmpty()) all.add(number);
+        }
+        if (all.size() == 1) return all.iterator().next();
+        String mobile = "";
+        for (String number : all) {
+            if (!number.matches("[6-9]\\d{9}")) continue;
+            if (!mobile.isEmpty()) return ""; // two mobiles: no way to tell which one is on WhatsApp
+            mobile = number;
+        }
+        return mobile;
     }
 
     /** One name for every recording: yyyyMMdd_HHmmss_&lt;source&gt;_&lt;in|out|unknown&gt;_&lt;number|unknown&gt;.&lt;ext&gt; */

@@ -95,7 +95,7 @@ export function Login() {
             <div className="absolute -bottom-28 -left-24 h-72 w-72 rounded-full bg-orange-500/15 blur-3xl" />
             <div className="relative">
               <div className="brand-logo-frame inline-flex rounded-2xl px-5 py-4 shadow-xl shadow-black/10"><img src={eltLogo} alt="ELT Corporate" className="h-20 w-auto object-contain" /></div>
-              <p className="mt-7 text-xs font-bold uppercase tracking-[0.22em] hero-label">CallingFlow</p>
+              <p className="mt-7 text-xs font-bold uppercase tracking-[0.22em] hero-label">Callflow</p>
               <h1 className="mt-4 max-w-sm text-4xl font-semibold leading-tight tracking-[-0.03em]">Your calling desk, ready when you are.</h1>
               <p className="mt-5 max-w-sm hero-copy text-sm leading-6">One workspace for customer calls, browser pickup, routing, and sales activity.</p>
             </div>
@@ -103,7 +103,7 @@ export function Login() {
           </section>
 
           <section className="flex flex-col justify-center p-6 sm:p-10 lg:p-12">
-            <div className="mb-8 lg:hidden"><img src={eltLogo} alt="ELT Corporate" className="brand-logo-frame h-16 w-auto object-contain" /><p className="mt-3 text-xs font-bold uppercase tracking-[0.2em] text-brand">CallingFlow</p></div>
+            <div className="mb-8 lg:hidden"><img src={eltLogo} alt="ELT Corporate" className="brand-logo-frame h-16 w-auto object-contain" /><p className="mt-3 text-xs font-bold uppercase tracking-[0.2em] text-brand">Callflow</p></div>
             <div className="max-w-md">
               <div className="mb-5 flex justify-end"><AppearanceToggle /></div>
               <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-brand">{roleFilter === "admin" ? "Admin access" : roleFilter === "sales_agent" ? "Sales access" : "Team access"}</p>
@@ -146,10 +146,10 @@ export function Login() {
                 </button>
               </form>}
 
-              {!registered && <div className="mt-5 text-center text-xs text-secondary">{creating ? "Already have an account?" : "New to CallingFlow?"} <button type="button" disabled={submitting} onClick={() => { setCreating(!creating); setError(null); setPassword(""); setConfirmation(""); }} className="ml-1 font-semibold text-brand hover:underline">{creating ? "Sign in" : "Create account"}</button></div>}
+              {!registered && <div className="mt-5 text-center text-xs text-secondary">{creating ? "Already have an account?" : "New to Callflow?"} <button type="button" disabled={submitting} onClick={() => { setCreating(!creating); setError(null); setPassword(""); setConfirmation(""); }} className="ml-1 font-semibold text-brand hover:underline">{creating ? "Sign in" : "Create account"}</button></div>}
               <div className="mt-5 border-t border-soft pt-4">
                 <button type="button" onClick={() => setShowAccessHelp((open) => !open)} className="text-sm font-semibold text-brand hover:text-navy-800">Need an account or password help?</button>
-                {showAccessHelp && <div className="mt-3 rounded-xl bg-subtle p-3.5 text-xs leading-5 text-secondary"><p>Register with your ELT Corporate email, or contact your administrator if your profile already exists. You can change your password after signing in from the key icon in the top bar.</p><a className="mt-2 inline-flex font-semibold text-brand hover:underline" href="mailto:priya.nair@eltcorporate.com?subject=CallingFlow%20account%20request">Request account access</a></div>}
+                {showAccessHelp && <div className="mt-3 rounded-xl bg-subtle p-3.5 text-xs leading-5 text-secondary"><p>Register with your ELT Corporate email, or contact your administrator if your profile already exists. You can change your password after signing in from the key icon in the top bar.</p><a className="mt-2 inline-flex font-semibold text-brand hover:underline" href="mailto:priya.nair@eltcorporate.com?subject=Callflow%20account%20request">Request account access</a></div>}
               </div>
             </div>
             <CorporateFooter className="mt-10" />

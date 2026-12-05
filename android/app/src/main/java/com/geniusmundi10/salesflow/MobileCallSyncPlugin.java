@@ -39,8 +39,12 @@ import com.baba.callvault.RecorderSetup;
     permissions = {
         @Permission(
             alias = "callLog",
-            // READ_CONTACTS: WhatsApp recordings name only the contact; sync looks the number up (optional, sync works without it).
-            strings = { Manifest.permission.READ_CALL_LOG, Manifest.permission.READ_PHONE_STATE, Manifest.permission.READ_CONTACTS }
+            strings = { Manifest.permission.READ_CALL_LOG, Manifest.permission.READ_PHONE_STATE }
+        ),
+        @Permission(
+            alias = "contacts",
+            // WhatsApp recordings name only the contact; sync looks that name up to find the number (optional, sync works without it).
+            strings = { Manifest.permission.READ_CONTACTS }
         ),
         @Permission(
             alias = "microphone",
@@ -113,6 +117,7 @@ public class MobileCallSyncPlugin extends Plugin {
         JSObject result = new JSObject();
         result.put("micGranted", granted(Manifest.permission.RECORD_AUDIO));
         result.put("callLogGranted", hasCallLogPermission() && granted(Manifest.permission.READ_PHONE_STATE));
+        result.put("contactsGranted", granted(Manifest.permission.READ_CONTACTS));
         result.put("notificationsGranted", android.os.Build.VERSION.SDK_INT < 33 || granted(Manifest.permission.POST_NOTIFICATIONS));
         result.put("recordingFolderSelected", p.getString(FOLDER_URI, null) != null);
         result.put("batteryExempt", power != null && power.isIgnoringBatteryOptimizations(context.getPackageName()));
@@ -137,7 +142,7 @@ public class MobileCallSyncPlugin extends Plugin {
         call.resolve(setupStatus());
     }
 
-    /** group: "microphone" | "callLog" | "notifications". One system prompt per call, driven by the first-launch screen. */
+    /** group: "microphone" | "callLog" | "contacts" | "notifications". One system prompt per call, driven by the first-launch screen. */
     @PluginMethod
     public void requestGroup(PluginCall call) {
         String group = call.getString("group", "");
@@ -145,7 +150,7 @@ public class MobileCallSyncPlugin extends Plugin {
             call.resolve(setupStatus());
             return;
         }
-        if (!"microphone".equals(group) && !"callLog".equals(group) && !"notifications".equals(group)) {
+        if (!"microphone".equals(group) && !"callLog".equals(group) && !"contacts".equals(group) && !"notifications".equals(group)) {
             call.reject("Unknown permission group.");
             return;
         }
@@ -166,7 +171,7 @@ public class MobileCallSyncPlugin extends Plugin {
             return;
         }
         // Opens the system battery-optimization list (no special permission needed, which Google Play restricts); the
-        // agent picks Salesflow there. The one-tap variant needs REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, so it is not used.
+        // agent picks Callflow there. The one-tap variant needs REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, so it is not used.
         try {
             startActivityForResult(call, new Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS), "batteryResult");
         } catch (Exception error) {

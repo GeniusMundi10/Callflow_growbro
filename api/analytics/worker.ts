@@ -18,14 +18,17 @@ export default async function handler(req: any, res: any) {
     const job = await readJob();
     if (!job) return res.status(200).json({ processed: 0 });
     let status = "failed";
+    let result: any = null;
     try {
-      const result = await processRecording(job.recording_id, { deadline });
+      result = await processRecording(job.recording_id, { deadline });
       status = result?.analysis_status ?? "failed";
     } catch {
       status = (await getAnalysis(job.recording_id).catch(() => null))?.analysis_status ?? "failed";
     }
     // pending = progress saved, out of time: run again right away. Anything else is final for the queue; failed rows are retried by the sweep on their backoff.
-    if (status === "pending" && job.read_ct < MAX_HANDOFFS) await retryJobNow(job.msg_id);
+    // A call waiting on ElevenLabs (next_attempt_at in the future) is queued again by its webhook (or found by the sweep), not polled in a loop.
+    const waiting = Boolean(result?.next_attempt_at && new Date(result.next_attempt_at).getTime() > Date.now());
+    if (status === "pending" && !waiting && job.read_ct < MAX_HANDOFFS) await retryJobNow(job.msg_id);
     else await finishJob(job.msg_id);
     await wakeWorkers(); // continue a handed-off job and pick up anything that arrived meanwhile
     return res.status(200).json({ processed: 1, recording_id: job.recording_id, status });

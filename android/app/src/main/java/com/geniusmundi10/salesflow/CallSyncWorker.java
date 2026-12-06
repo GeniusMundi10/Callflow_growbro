@@ -289,6 +289,7 @@ public class CallSyncWorker extends Worker {
             // WhatsApp calls carry no number, only the saved contact's name: look the number up in the phone's contacts.
             if (call.number.isEmpty() && call.name != null) call.number = numberForContact(context, call.name);
             call.startedMs = startedMs; call.durationSeconds = seconds; call.direction = "unknown"; call.type = "answered";
+            if ("whatsapp".equals(RecordingMatcher.source(file.name))) addWhatsAppDetails(context, call, file.name);
             if (isPersonal(context, call.number, call.name)) { newlyDone.add(key); newlySeen.add(ledgerKey); personal++; continue; }
             if (!notified) { showNotification(context); notified = true; }
             try {
@@ -325,6 +326,21 @@ public class CallSyncWorker extends Worker {
             lastError);
         if (waiting > 0) SyncScheduler.retryLater(context, SyncStore.nextRetrySeconds(context)); else SyncStore.resetRetry(context);
         return failed > 0 && getRunAttemptCount() < 4 ? Result.retry() : Result.success();
+    }
+
+    /**
+     * Fills in direction, name and number of a WhatsApp call from WhatsApp's call notification (see WhatsAppCallListener, opt-in).
+     * Only fills gaps: a number already read from the file name or the contacts is never replaced.
+     */
+    private void addWhatsAppDetails(Context context, Call call, String fileName) {
+        WhatsAppCalls.Event event = WhatsAppCalls.match(WhatsAppCallListener.events(context), call.startedMs, fileName);
+        if (event == null) return;
+        if (event.direction != null) call.direction = event.direction;
+        if (event.title == null || !call.number.isEmpty()) return;
+        String number = WhatsAppCalls.numberOf(event.title);
+        if (!number.isEmpty()) { call.number = number; return; } // not in the contacts: the title is the number
+        if (call.name == null) call.name = event.title;
+        call.number = numberForContact(context, event.title);
     }
 
     /** Personal contacts are read fresh from the phone each time, so one added mid-run is respected. Empty list = nothing blocked. */

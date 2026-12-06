@@ -6,6 +6,7 @@ import { isMobileCallSyncAvailable, mobileCallSync, type SetupStatus, type SyncI
 import { Button, MonoLabel } from "../ledger/ui";
 import { WhatsAppRecorderCard } from "./WhatsAppRecorderCard";
 import { PersonalContactsCard } from "./PersonalContactsCard";
+import { WhatsAppCallDetailsCard } from "./WhatsAppCallDetailsCard";
 
 type SyncAction = "folder" | "sync" | "battery" | "contacts";
 
@@ -85,6 +86,7 @@ export function MobileCallSyncPanel({ onSynced }: { onSynced?: () => void }) {
   return <>
     <SyncView status={status} busy={busy} error={error} onRun={(kind) => void run(kind)} />
     <WhatsAppRecorderCard onPickFolder={() => void run("folder")} />
+    <WhatsAppCallDetailsCard />
     <PersonalContactsCard />
   </>;
 }

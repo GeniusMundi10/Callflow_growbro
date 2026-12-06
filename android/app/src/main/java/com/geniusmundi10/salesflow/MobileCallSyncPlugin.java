@@ -118,6 +118,7 @@ public class MobileCallSyncPlugin extends Plugin {
         result.put("micGranted", granted(Manifest.permission.RECORD_AUDIO));
         result.put("callLogGranted", hasCallLogPermission() && granted(Manifest.permission.READ_PHONE_STATE));
         result.put("contactsGranted", granted(Manifest.permission.READ_CONTACTS));
+        result.put("whatsappAccess", WhatsAppCallListener.enabled(context));
         result.put("notificationsGranted", android.os.Build.VERSION.SDK_INT < 33 || granted(Manifest.permission.POST_NOTIFICATIONS));
         result.put("recordingFolderSelected", p.getString(FOLDER_URI, null) != null);
         result.put("batteryExempt", power != null && power.isIgnoringBatteryOptimizations(context.getPackageName()));
@@ -159,6 +160,21 @@ public class MobileCallSyncPlugin extends Plugin {
 
     @com.getcapacitor.annotation.PermissionCallback
     public void groupCallback(PluginCall call) {
+        call.resolve(setupStatus());
+    }
+
+    /** Opens Android's "Notification access" list; the agent switches Callflow on there (no runtime prompt exists for it). */
+    @PluginMethod
+    public void openNotificationAccess(PluginCall call) {
+        try {
+            startActivityForResult(call, new Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS), "notificationAccessResult");
+        } catch (Exception error) {
+            call.resolve(setupStatus());
+        }
+    }
+
+    @ActivityCallback
+    public void notificationAccessResult(PluginCall call, ActivityResult result) {
         call.resolve(setupStatus());
     }
 

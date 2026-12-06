@@ -38,6 +38,8 @@ export type SetupStatus = {
   micGranted: boolean;
   callLogGranted: boolean;
   contactsGranted: boolean;
+  /** Only present from app 1.9.7: WhatsApp call-notification access (gives the call direction and the number of an unsaved contact). */
+  whatsappAccess?: boolean;
   notificationsGranted: boolean;
   recordingFolderSelected: boolean;
   batteryExempt: boolean;
@@ -70,6 +72,7 @@ type MobileCallSyncPlugin = {
   getSetupStatus(): Promise<SetupStatus>;
   requestGroup(options: { group: PermissionGroup }): Promise<SetupStatus>;
   requestBatteryExemption(): Promise<SetupStatus>;
+  openNotificationAccess(): Promise<SetupStatus>;
   saveSyncConfig(options: { deviceToken: string; expiresAtMs: number; apiBase?: string; agentId: string }): Promise<SetupStatus>;
   clearSyncConfig(): Promise<SetupStatus>;
   startBackgroundSync(): Promise<SetupStatus>;

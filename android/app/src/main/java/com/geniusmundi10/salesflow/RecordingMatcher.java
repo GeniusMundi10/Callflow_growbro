@@ -123,6 +123,14 @@ final class RecordingMatcher {
     }
 
     /** Same contact ignoring case, spacing and Unicode form: WhatsApp shows the name as saved, the address book may differ in these. */
+    /** The phone number inside a WhatsApp contact id ("919876543210@s.whatsapp.net"); "" for groups, "@lid" ids and anything else. */
+    static String numberFromWhatsAppJid(String jid) {
+        if (jid == null) return "";
+        int at = jid.indexOf('@');
+        if (at <= 0 || !jid.substring(at).equalsIgnoreCase("@s.whatsapp.net")) return "";
+        return digits(jid.substring(0, at));
+    }
+
     static boolean sameContactName(String a, String b) {
         String x = normalizeName(a);
         return !x.isEmpty() && x.equals(normalizeName(b));

@@ -358,11 +358,31 @@ public class CallSyncWorker extends Worker {
     /** The number saved under this contact name, or "" (no permission, no match, or no single number to choose). */
     private String numberForContact(Context context, String name) {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return "";
+        // WhatsApp's own entry for this contact holds the exact number that is on WhatsApp (also when the contact has a landline and two mobiles).
+        String whatsApp = whatsAppNumberForContact(context, name);
+        if (!whatsApp.isEmpty()) return whatsApp;
         List<String> numbers = new ArrayList<>();
         // The exact name first; then a name search, because the address book can differ from what WhatsApp shows in case or spacing.
         collectContactNumbers(context, ContactsContract.CommonDataKinds.Phone.CONTENT_URI, ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " = ?", new String[] { name }, name, numbers);
         if (numbers.isEmpty()) collectContactNumbers(context, Uri.withAppendedPath(ContactsContract.CommonDataKinds.Phone.CONTENT_FILTER_URI, Uri.encode(name)), null, null, name, numbers);
         return RecordingMatcher.pickContactNumber(numbers);
+    }
+
+    /** The number WhatsApp itself registered for this contact name, or "" when there is none or the name belongs to several different numbers. */
+    private String whatsAppNumberForContact(Context context, String name) {
+        Set<String> found = new HashSet<>();
+        String[] projection = { ContactsContract.Data.DATA1 };
+        String selection = ContactsContract.Data.MIMETYPE + " = ? AND " + ContactsContract.Data.DISPLAY_NAME + " = ? COLLATE NOCASE";
+        String[] args = { "vnd.android.cursor.item/vnd.com.whatsapp.profile", name.trim() };
+        try (Cursor cursor = context.getContentResolver().query(ContactsContract.Data.CONTENT_URI, projection, selection, args, null)) {
+            while (cursor != null && cursor.moveToNext()) {
+                String number = RecordingMatcher.numberFromWhatsAppJid(cursor.getString(0));
+                if (!number.isEmpty()) found.add(number);
+            }
+        } catch (Exception ignored) {
+            // no access, or the provider failed: fall back to the plain contact lookup
+        }
+        return found.size() == 1 ? found.iterator().next() : "";
     }
 
     private void collectContactNumbers(Context context, Uri uri, String selection, String[] args, String name, List<String> out) {

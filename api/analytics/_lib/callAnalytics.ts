@@ -684,6 +684,23 @@ export function scoringFieldsFor(analysis: CallAnalysis) {
 }
 
 /** Supabase + OpenAI access for the tagging module (call_tags tables, migration 20261028120000). */
+/** A call taken on a shared source phone (Phone1..8) belongs to the sales agent who named themselves on it. The agent is rewritten on the call's phone-system rows, its identity and the recording, so every screen, count, filter and the CRM follow; the handset stays in agent_number. The matching is the CRM's own `resolve_spoken_agent` (one clear active sales agent, else null). Only rows still carrying the phone's name change; the recording goes last, so a half-done run is repaired by the next analysis. Best effort: on any error the call simply stays on the phone. */
+export async function assignSharedPhoneAgent(recording: AnyRecord, spoken: unknown): Promise<string | null> {
+  const phone = String(recording.agent_name ?? "");
+  const said = typeof spoken === "string" ? spoken.trim().slice(0, 80) : "";
+  if (!said || !/^phone\s*\d/i.test(phone)) return null;
+  try {
+    const matched = await queueRpc("resolve_spoken_agent", { p: said });
+    if (typeof matched !== "string" || !matched) return null;
+    const still = `agent_name=eq.${encodeURIComponent(phone)}`;
+    const patch = (path: string) => supabaseRequest(`/rest/v1/${path}`, { method: "PATCH", headers: { "Content-Type": "application/json", Prefer: "return=minimal" }, body: JSON.stringify({ agent_name: matched }) });
+    if (recording.linked_id) await patch(`telephony_cdr_records?linked_id=eq.${encodeURIComponent(recording.linked_id)}&${still}`);
+    if (recording.call_identity_id) await patch(`telephony_call_identities?id=eq.${encodeURIComponent(recording.call_identity_id)}&${still}`);
+    await patch(`call_recordings?id=eq.${encodeURIComponent(recording.id)}&${still}`);
+    return matched;
+  } catch { return null; }
+}
+
 export function tagContext(): TagContext {
   return { request: supabaseRequest, openAiKey: config().openAiKey };
 }
@@ -778,6 +795,9 @@ export async function processRecording(recordingId: string, opts: { deadline?: n
     }
     const analysis = sanitizeAnalysis(await analyzeTranscript(recording, tx.text, deadline), callDateOf(recording));
     const scoringFields = scoringFieldsFor(analysis);
+    // Before the analysis is saved, so the CRM and Zoho triggers that fire on that save already see the person. Transcript labels and tags then use the name too.
+    const assigned = await assignSharedPhoneAgent(recording, analysis.agentName);
+    if (assigned) recording.agent_name = assigned;
     // The backfill also names the speakers: transcripts saved before the neutral "Speaker N" labels may carry guessed Agent/Customer labels (a one-off SQL turns them back into Speaker N first).
     if (scoringBackfill) return await upsertAnalysis({ recording_id: recordingId, transcript: relabelSpeakers(tx.text, analysis.agentSpeaker, recording.agent_name), ...scoringFields, analysis_status: "completed", transcript_status: "completed", analysis_error: null, locked_at: null, next_attempt_at: null, analyzed_at: new Date().toISOString(), consecutive_failures: 0, transcription_checkpoint: null });
     const saved = await upsertAnalysis({

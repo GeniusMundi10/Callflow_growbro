@@ -210,13 +210,21 @@ public class CallSyncWorker extends Worker {
 
         Set<String> newlyDone = new HashSet<>();
         long earliestUnfinished = Long.MAX_VALUE;
-        int uploaded = 0, saved = 0, skipped = 0, failed = 0, waiting = 0;
+        int uploaded = 0, saved = 0, skipped = 0, failed = 0, waiting = 0, personal = 0;
         String lastError = "";
         boolean notified = false;
 
         for (Call call : pending) {
             if (isStopped()) break;
             checkSession(context);
+            if (isPersonal(context, call.number, call.name)) {
+                // A personal contact: nothing is read or uploaded, and it is never retried (even if the contact is removed later).
+                newlyDone.add(call.id); newlySeen.add(SyncRules.callKey(call.startedMs, call.number));
+                RecordingMatcher.RecordingFile own = matched.get(call.id);
+                if (own != null) newlySeen.add(SyncRules.fileKey(own.size, RecordingMatcher.effectiveTimeMs(own)));
+                personal++;
+                continue;
+            }
             long age = runStart - call.endMs();
             if (age < SETTLE_MS) { waiting++; earliestUnfinished = Math.min(earliestUnfinished, call.startedMs); continue; }
             boolean allowedWithoutFile = syncAll || workNumbers.contains(RecordingMatcher.digits(call.number));
@@ -236,6 +244,7 @@ public class CallSyncWorker extends Worker {
                     waiting++; earliestUnfinished = Math.min(earliestUnfinished, call.startedMs); track(call, "queued", 0, "", 0); continue; // recorder may still be saving
                 }
             }
+            if (isPersonal(context, call.number, call.name)) { newlyDone.add(call.id); personal++; continue; } // added while this run was working
             if (!notified) { showNotification(context); notified = true; }
             try {
                 if (file != null && file.size > MAX_UPLOAD_BYTES) file = null; // too large for the mobile limit: keep the call record only
@@ -280,6 +289,8 @@ public class CallSyncWorker extends Worker {
             // WhatsApp calls carry no number, only the saved contact's name: look the number up in the phone's contacts.
             if (call.number.isEmpty() && call.name != null) call.number = numberForContact(context, call.name);
             call.startedMs = startedMs; call.durationSeconds = seconds; call.direction = "unknown"; call.type = "answered";
+            if ("whatsapp".equals(RecordingMatcher.source(file.name))) addWhatsAppDetails(context, call, file.name);
+            if (isPersonal(context, call.number, call.name)) { newlyDone.add(key); newlySeen.add(ledgerKey); personal++; continue; }
             if (!notified) { showNotification(context); notified = true; }
             try {
                 track(call, "uploading", 0, "", 0);
@@ -311,10 +322,30 @@ public class CallSyncWorker extends Worker {
             String.format(Locale.US, "%d recording%s uploaded, %d call%s saved, %d already on server or PBX%s%s",
                 uploaded, uploaded == 1 ? "" : "s", saved, saved == 1 ? "" : "s", skipped,
                 waiting > 0 ? ", " + waiting + " waiting for the recording" : "",
-                failed > 0 ? ", " + failed + " will retry" : ""),
+                failed > 0 ? ", " + failed + " will retry" : "") + (personal > 0 ? ", " + personal + " personal not synced" : ""),
             lastError);
         if (waiting > 0) SyncScheduler.retryLater(context, SyncStore.nextRetrySeconds(context)); else SyncStore.resetRetry(context);
         return failed > 0 && getRunAttemptCount() < 4 ? Result.retry() : Result.success();
+    }
+
+    /**
+     * Fills in direction, name and number of a WhatsApp call from WhatsApp's call notification (see WhatsAppCallListener, opt-in).
+     * Only fills gaps: a number already read from the file name or the contacts is never replaced.
+     */
+    private void addWhatsAppDetails(Context context, Call call, String fileName) {
+        WhatsAppCalls.Event event = WhatsAppCalls.match(WhatsAppCallListener.events(context), call.startedMs, fileName);
+        if (event == null) return;
+        if (event.direction != null) call.direction = event.direction;
+        if (event.title == null || !call.number.isEmpty()) return;
+        String number = WhatsAppCalls.numberOf(event.title);
+        if (!number.isEmpty()) { call.number = number; return; } // not in the contacts: the title is the number
+        if (call.name == null) call.name = event.title;
+        call.number = numberForContact(context, event.title);
+    }
+
+    /** Personal contacts are read fresh from the phone each time, so one added mid-run is respected. Empty list = nothing blocked. */
+    private static boolean isPersonal(Context context, String number, String name) {
+        return SyncRules.isPersonal(number, name, SyncStore.personalDigits(context), SyncStore.personalNames(context));
     }
 
     // ---- phone data ----------------------------------------------------------------------------------
@@ -343,11 +374,31 @@ public class CallSyncWorker extends Worker {
     /** The number saved under this contact name, or "" (no permission, no match, or no single number to choose). */
     private String numberForContact(Context context, String name) {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return "";
+        // WhatsApp's own entry for this contact holds the exact number that is on WhatsApp (also when the contact has a landline and two mobiles).
+        String whatsApp = whatsAppNumberForContact(context, name);
+        if (!whatsApp.isEmpty()) return whatsApp;
         List<String> numbers = new ArrayList<>();
         // The exact name first; then a name search, because the address book can differ from what WhatsApp shows in case or spacing.
         collectContactNumbers(context, ContactsContract.CommonDataKinds.Phone.CONTENT_URI, ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " = ?", new String[] { name }, name, numbers);
         if (numbers.isEmpty()) collectContactNumbers(context, Uri.withAppendedPath(ContactsContract.CommonDataKinds.Phone.CONTENT_FILTER_URI, Uri.encode(name)), null, null, name, numbers);
         return RecordingMatcher.pickContactNumber(numbers);
+    }
+
+    /** The number WhatsApp itself registered for this contact name, or "" when there is none or the name belongs to several different numbers. */
+    private String whatsAppNumberForContact(Context context, String name) {
+        Set<String> found = new HashSet<>();
+        String[] projection = { ContactsContract.Data.DATA1 };
+        String selection = ContactsContract.Data.MIMETYPE + " = ? AND " + ContactsContract.Data.DISPLAY_NAME + " = ? COLLATE NOCASE";
+        String[] args = { "vnd.android.cursor.item/vnd.com.whatsapp.profile", name.trim() };
+        try (Cursor cursor = context.getContentResolver().query(ContactsContract.Data.CONTENT_URI, projection, selection, args, null)) {
+            while (cursor != null && cursor.moveToNext()) {
+                String number = RecordingMatcher.numberFromWhatsAppJid(cursor.getString(0));
+                if (!number.isEmpty()) found.add(number);
+            }
+        } catch (Exception ignored) {
+            // no access, or the provider failed: fall back to the plain contact lookup
+        }
+        return found.size() == 1 ? found.iterator().next() : "";
     }
 
     private void collectContactNumbers(Context context, Uri uri, String selection, String[] args, String name, List<String> out) {

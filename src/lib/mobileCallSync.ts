@@ -38,6 +38,8 @@ export type SetupStatus = {
   micGranted: boolean;
   callLogGranted: boolean;
   contactsGranted: boolean;
+  /** Only present from app 1.9.7: WhatsApp call-notification access (gives the call direction and the number of an unsaved contact). */
+  whatsappAccess?: boolean;
   notificationsGranted: boolean;
   recordingFolderSelected: boolean;
   batteryExempt: boolean;
@@ -61,12 +63,16 @@ export type RecorderStatus = {
   ready: boolean;
 };
 
+/** A phone contact the agent marked personal: its calls and recordings are never uploaded. The list lives on the phone only. */
+export type PersonalContact = { name: string; numbers: string[] };
+
 export type PermissionGroup = "microphone" | "callLog" | "contacts" | "notifications";
 
 type MobileCallSyncPlugin = {
   getSetupStatus(): Promise<SetupStatus>;
   requestGroup(options: { group: PermissionGroup }): Promise<SetupStatus>;
   requestBatteryExemption(): Promise<SetupStatus>;
+  openNotificationAccess(): Promise<SetupStatus>;
   saveSyncConfig(options: { deviceToken: string; expiresAtMs: number; apiBase?: string; agentId: string }): Promise<SetupStatus>;
   clearSyncConfig(): Promise<SetupStatus>;
   startBackgroundSync(): Promise<SetupStatus>;
@@ -80,6 +86,10 @@ type MobileCallSyncPlugin = {
   getRecorderLog(): Promise<{ log: string }>;
   startRecorderPairing(): Promise<void>;
   ensureRecorder(): Promise<RecorderStatus>;
+  /** Personal contacts (phone only). Missing on older APKs: callers must handle the rejection and hide the feature. */
+  getPersonalContacts(): Promise<{ contacts: PersonalContact[] }>;
+  setPersonalContacts(options: { contacts: PersonalContact[] }): Promise<{ contacts: PersonalContact[] }>;
+  listPhoneContacts(options?: { query?: string; limit?: number }): Promise<{ contacts: PersonalContact[] }>;
   getCallLog(options?: { limit?: number }): Promise<{ calls: MobileCall[] }>;
   listRecordingFiles(options?: { limit?: number }): Promise<{ files: MobileRecordingFile[]; folderName?: string }>;
   readRecordingFile(options: { uri: string; size_bytes?: number }): Promise<{ base64: string; content_type: string }>;

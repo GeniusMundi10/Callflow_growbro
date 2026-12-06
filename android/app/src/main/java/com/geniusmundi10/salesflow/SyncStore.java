@@ -102,6 +102,76 @@ final class SyncStore {
         ledger(context).edit().putString("keys", array.toString()).apply();
     }
 
+    // ---- personal contacts (never synced; stored on this phone only, separate file, per signed-in agent) -------------------
+
+    private static SharedPreferences personalPrefs(Context context) {
+        return context.getApplicationContext().getSharedPreferences("salesflow_personal", Context.MODE_PRIVATE);
+    }
+
+    private static String personalKey(Context context) {
+        return "list:" + agentId(context);
+    }
+
+    /** [{name, numbers:[raw numbers]}]; empty when nothing was ever saved or the data is unreadable (then nothing is blocked). */
+    static JSONArray personalContacts(Context context) {
+        try {
+            return new JSONArray(personalPrefs(context).getString(personalKey(context), "[]"));
+        } catch (Exception corrupt) {
+            return new JSONArray();
+        }
+    }
+
+    static void savePersonalContacts(Context context, JSONArray entries) {
+        personalPrefs(context).edit().putString(personalKey(context), entries.toString()).apply();
+    }
+
+    static Set<String> personalDigits(Context context) {
+        Set<String> digits = new LinkedHashSet<>();
+        JSONArray entries = personalContacts(context);
+        for (int i = 0; i < entries.length(); i++) {
+            JSONArray numbers = entries.optJSONObject(i) == null ? null : entries.optJSONObject(i).optJSONArray("numbers");
+            if (numbers == null) continue;
+            for (int j = 0; j < numbers.length(); j++) {
+                String d = RecordingMatcher.digits(numbers.optString(j));
+                if (!d.isEmpty()) digits.add(d);
+            }
+        }
+        return digits;
+    }
+
+    static Set<String> personalNames(Context context) {
+        Set<String> names = new LinkedHashSet<>();
+        JSONArray entries = personalContacts(context);
+        for (int i = 0; i < entries.length(); i++) {
+            if (entries.optJSONObject(i) == null) continue;
+            String n = RecordingMatcher.normalizeName(entries.optJSONObject(i).optString("name"));
+            if (!n.isEmpty()) names.add(n);
+        }
+        return names;
+    }
+
+    /** Removes waiting/failed items of personal contacts from the activity list (an upload in progress is left to finish its own check). */
+    static void dropPersonalFromQueue(Context context) {
+        Set<String> digits = personalDigits(context);
+        if (digits.isEmpty()) return;
+        synchronized (QUEUE_LOCK) {
+            try {
+                JSONArray old = readQueue(context);
+                JSONArray next = new JSONArray();
+                boolean changed = false;
+                for (int i = 0; i < old.length(); i++) {
+                    org.json.JSONObject item = old.getJSONObject(i);
+                    String state = item.optString("state");
+                    boolean personal = ("queued".equals(state) || "failed".equals(state)) && digits.contains(RecordingMatcher.digits(item.optString("number")));
+                    if (personal) changed = true; else next.put(item);
+                }
+                if (changed) { prefs(context).edit().putString("sync_queue", next.toString()).apply(); changed(); }
+            } catch (Exception ignored) {
+                // Cosmetic only: the worker's own check still blocks the upload.
+            }
+        }
+    }
+
     static String agentId(Context context) {
         return prefs(context).getString("agent_id", "");
     }

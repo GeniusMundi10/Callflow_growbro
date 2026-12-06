@@ -12,6 +12,16 @@ import java.util.List;
 import org.junit.Test;
 
 public class RecordingMatcherTest {
+    @Test
+    public void whatsAppJidGivesThePhoneNumberOnly() {
+        assertEquals("9876543210", RecordingMatcher.numberFromWhatsAppJid("919876543210@s.whatsapp.net"));
+        assertEquals("9876543210", RecordingMatcher.numberFromWhatsAppJid("+91 98765 43210@S.WhatsApp.net"));
+        assertEquals("", RecordingMatcher.numberFromWhatsAppJid("120363025@g.us"));
+        assertEquals("", RecordingMatcher.numberFromWhatsAppJid("123456789012345@lid"));
+        assertEquals("", RecordingMatcher.numberFromWhatsAppJid(null));
+        assertEquals("", RecordingMatcher.numberFromWhatsAppJid("919876543210"));
+    }
+
     private static RecordingMatcher.RecordingFile file(String uri, String name, long modifiedMs) {
         return new RecordingMatcher.RecordingFile(uri, name, 1000, modifiedMs, "audio/mp4");
     }

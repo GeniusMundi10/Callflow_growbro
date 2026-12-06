@@ -118,6 +118,7 @@ public class MobileCallSyncPlugin extends Plugin {
         result.put("micGranted", granted(Manifest.permission.RECORD_AUDIO));
         result.put("callLogGranted", hasCallLogPermission() && granted(Manifest.permission.READ_PHONE_STATE));
         result.put("contactsGranted", granted(Manifest.permission.READ_CONTACTS));
+        result.put("whatsappAccess", WhatsAppCallListener.enabled(context));
         result.put("notificationsGranted", android.os.Build.VERSION.SDK_INT < 33 || granted(Manifest.permission.POST_NOTIFICATIONS));
         result.put("recordingFolderSelected", p.getString(FOLDER_URI, null) != null);
         result.put("batteryExempt", power != null && power.isIgnoringBatteryOptimizations(context.getPackageName()));
@@ -159,6 +160,21 @@ public class MobileCallSyncPlugin extends Plugin {
 
     @com.getcapacitor.annotation.PermissionCallback
     public void groupCallback(PluginCall call) {
+        call.resolve(setupStatus());
+    }
+
+    /** Opens Android's "Notification access" list; the agent switches Callflow on there (no runtime prompt exists for it). */
+    @PluginMethod
+    public void openNotificationAccess(PluginCall call) {
+        try {
+            startActivityForResult(call, new Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS), "notificationAccessResult");
+        } catch (Exception error) {
+            call.resolve(setupStatus());
+        }
+    }
+
+    @ActivityCallback
+    public void notificationAccessResult(PluginCall call, ActivityResult result) {
         call.resolve(setupStatus());
     }
 
@@ -267,6 +283,98 @@ public class MobileCallSyncPlugin extends Plugin {
         }
         prefs().edit().remove(FOLDER_URI).apply();
         call.resolve();
+    }
+
+    // ---- personal contacts: never synced, stored on this phone only (SyncStore.personalContacts) ----------------------
+
+    private JSObject personalResult() {
+        JSObject result = new JSObject();
+        result.put("contacts", SyncStore.personalContacts(getContext()));
+        return result;
+    }
+
+    @PluginMethod
+    public void getPersonalContacts(PluginCall call) {
+        call.resolve(personalResult());
+    }
+
+    /** Replaces the whole list. Entries without a usable number or name are dropped; queued uploads of these numbers leave the activity list. */
+    @PluginMethod
+    public void setPersonalContacts(PluginCall call) {
+        JSArray incoming = call.getArray("contacts");
+        if (incoming == null) { call.reject("contacts is required."); return; }
+        try {
+            org.json.JSONArray clean = new org.json.JSONArray();
+            Set<String> seen = new HashSet<>();
+            for (int i = 0; i < incoming.length() && clean.length() < 2000; i++) {
+                org.json.JSONObject row = incoming.optJSONObject(i);
+                if (row == null) continue;
+                String name = row.optString("name", "").trim();
+                org.json.JSONArray numbers = new org.json.JSONArray();
+                org.json.JSONArray raw = row.optJSONArray("numbers");
+                for (int j = 0; raw != null && j < raw.length(); j++) {
+                    String number = raw.optString(j, "").trim();
+                    String digits = RecordingMatcher.digits(number);
+                    if (!digits.isEmpty() && seen.add(digits)) numbers.put(number);
+                }
+                if (numbers.length() == 0) continue;
+                clean.put(new org.json.JSONObject().put("name", name).put("numbers", numbers));
+            }
+            SyncStore.savePersonalContacts(getContext(), clean);
+            SyncStore.dropPersonalFromQueue(getContext());
+            call.resolve(personalResult());
+        } catch (Exception error) {
+            call.reject("Unable to save personal contacts.", error);
+        }
+    }
+
+    /** The phone's address book for the picker (needs the Contacts permission). query = part of a name or number; at most `limit` contacts. */
+    @PluginMethod
+    public void listPhoneContacts(PluginCall call) {
+        if (ContextCompat.checkSelfPermission(getContext(), Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+            call.reject("Contacts permission is required.");
+            return;
+        }
+        String query = call.getString("query", "").trim();
+        int limit = Math.min(Math.max(call.getInt("limit", 100), 1), 300);
+        java.util.LinkedHashMap<String, JSObject> contacts = new java.util.LinkedHashMap<>();
+        String[] projection = {
+            android.provider.ContactsContract.CommonDataKinds.Phone.CONTACT_ID,
+            android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+            android.provider.ContactsContract.CommonDataKinds.Phone.NUMBER
+        };
+        String selection = null;
+        String[] args = null;
+        if (!query.isEmpty()) {
+            String like = "%" + query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%";
+            selection = android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " LIKE ? ESCAPE '\\' OR "
+                + android.provider.ContactsContract.CommonDataKinds.Phone.NUMBER + " LIKE ? ESCAPE '\\'";
+            args = new String[] { like, like };
+        }
+        try (android.database.Cursor cursor = getContext().getContentResolver().query(
+            android.provider.ContactsContract.CommonDataKinds.Phone.CONTENT_URI, projection, selection, args,
+            android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " COLLATE NOCASE ASC")) {
+            while (cursor != null && cursor.moveToNext()) {
+                String id = cursor.getString(0);
+                JSObject entry = contacts.get(id);
+                if (entry == null) {
+                    if (contacts.size() >= limit) continue;
+                    entry = new JSObject();
+                    entry.put("name", cursor.getString(1) == null ? "" : cursor.getString(1));
+                    entry.put("numbers", new JSArray());
+                    contacts.put(id, entry);
+                }
+                String number = cursor.getString(2);
+                if (number != null && !number.trim().isEmpty()) ((JSArray) entry.opt("numbers")).put(number.trim());
+            }
+            JSArray rows = new JSArray();
+            for (JSObject entry : contacts.values()) rows.put(entry);
+            JSObject result = new JSObject();
+            result.put("contacts", rows);
+            call.resolve(result);
+        } catch (Exception error) {
+            call.reject("Unable to read the phone contacts.", error);
+        }
     }
 
     @PluginMethod

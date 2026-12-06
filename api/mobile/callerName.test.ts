@@ -24,4 +24,7 @@ describe("callerNameFor", () => {
     expect(callerNameFor(null, null, "20261026_150420_other_out_7840078221.m4a", "Call recording 7840078221_261026_150420.m4a")).toBeNull();
     expect(callerNameFor(null, null, undefined)).toBeNull();
   });
+  it("keeps the contact name when the app also sends the number it found", () => {
+    expect(callerNameFor("Amit Kumar", "919717552533", std, "x_voip-WhatsAppBusiness_unknown_unknown_Amit Kumar.ogg")).toBe("Amit Kumar");
+  });
 });

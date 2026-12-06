@@ -12,6 +12,7 @@ const TITLES: Record<string, string> = {
   "/admin/numbers": "Numbers & routing",
   "/admin/agents": "Sales agents",
   "/admin/zoho": "Zoho CRM",
+  "/agent/personal": "Personal contacts",
 };
 
 /** Shell mounted once per role (layout route): pages render into the Outlet, so navigation never remounts the chrome. */

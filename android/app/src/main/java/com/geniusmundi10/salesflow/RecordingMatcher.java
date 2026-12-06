@@ -128,7 +128,7 @@ final class RecordingMatcher {
         return !x.isEmpty() && x.equals(normalizeName(b));
     }
 
-    private static String normalizeName(String value) {
+    static String normalizeName(String value) {
         if (value == null) return "";
         return java.text.Normalizer.normalize(value, java.text.Normalizer.Form.NFKC).toLowerCase(Locale.ROOT).replaceAll("\\s+", " ").trim();
     }

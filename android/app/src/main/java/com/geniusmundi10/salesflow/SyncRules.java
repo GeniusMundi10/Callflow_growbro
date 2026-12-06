@@ -1,6 +1,7 @@
 package com.geniusmundi10.salesflow;
 
 import java.util.Locale;
+import java.util.Set;
 
 /** Pure sync rules (no Android classes) so they can be unit tested on the JVM. */
 final class SyncRules {
@@ -33,6 +34,18 @@ final class SyncRules {
     /** Identity of a recording file that does not depend on who is signed in: exact size plus its call time in seconds. */
     static String fileKey(long sizeBytes, long timeMs) {
         return "f:" + sizeBytes + ":" + (timeMs / 1000);
+    }
+
+    /**
+     * True when this call is with a personal contact (the agent's own do-not-sync list, kept on the phone only).
+     * A number match is exact on its last 10 digits. The saved name is only used when the call has no usable number
+     * (a WhatsApp file whose number could not be looked up), so a customer who merely shares a first name is never blocked.
+     */
+    static boolean isPersonal(String number, String name, Set<String> personalDigits, Set<String> personalNames) {
+        String d = RecordingMatcher.digits(number);
+        if (!d.isEmpty()) return personalDigits.contains(d);
+        String n = RecordingMatcher.normalizeName(name);
+        return !n.isEmpty() && personalNames.contains(n);
     }
 
     /** True when the server said the recording is already stored (409 or a duplicate-key / already-exists message). */

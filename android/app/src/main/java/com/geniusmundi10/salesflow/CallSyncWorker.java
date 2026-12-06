@@ -210,13 +210,21 @@ public class CallSyncWorker extends Worker {
 
         Set<String> newlyDone = new HashSet<>();
         long earliestUnfinished = Long.MAX_VALUE;
-        int uploaded = 0, saved = 0, skipped = 0, failed = 0, waiting = 0;
+        int uploaded = 0, saved = 0, skipped = 0, failed = 0, waiting = 0, personal = 0;
         String lastError = "";
         boolean notified = false;
 
         for (Call call : pending) {
             if (isStopped()) break;
             checkSession(context);
+            if (isPersonal(context, call.number, call.name)) {
+                // A personal contact: nothing is read or uploaded, and it is never retried (even if the contact is removed later).
+                newlyDone.add(call.id); newlySeen.add(SyncRules.callKey(call.startedMs, call.number));
+                RecordingMatcher.RecordingFile own = matched.get(call.id);
+                if (own != null) newlySeen.add(SyncRules.fileKey(own.size, RecordingMatcher.effectiveTimeMs(own)));
+                personal++;
+                continue;
+            }
             long age = runStart - call.endMs();
             if (age < SETTLE_MS) { waiting++; earliestUnfinished = Math.min(earliestUnfinished, call.startedMs); continue; }
             boolean allowedWithoutFile = syncAll || workNumbers.contains(RecordingMatcher.digits(call.number));
@@ -236,6 +244,7 @@ public class CallSyncWorker extends Worker {
                     waiting++; earliestUnfinished = Math.min(earliestUnfinished, call.startedMs); track(call, "queued", 0, "", 0); continue; // recorder may still be saving
                 }
             }
+            if (isPersonal(context, call.number, call.name)) { newlyDone.add(call.id); personal++; continue; } // added while this run was working
             if (!notified) { showNotification(context); notified = true; }
             try {
                 if (file != null && file.size > MAX_UPLOAD_BYTES) file = null; // too large for the mobile limit: keep the call record only
@@ -280,6 +289,7 @@ public class CallSyncWorker extends Worker {
             // WhatsApp calls carry no number, only the saved contact's name: look the number up in the phone's contacts.
             if (call.number.isEmpty() && call.name != null) call.number = numberForContact(context, call.name);
             call.startedMs = startedMs; call.durationSeconds = seconds; call.direction = "unknown"; call.type = "answered";
+            if (isPersonal(context, call.number, call.name)) { newlyDone.add(key); newlySeen.add(ledgerKey); personal++; continue; }
             if (!notified) { showNotification(context); notified = true; }
             try {
                 track(call, "uploading", 0, "", 0);
@@ -311,10 +321,15 @@ public class CallSyncWorker extends Worker {
             String.format(Locale.US, "%d recording%s uploaded, %d call%s saved, %d already on server or PBX%s%s",
                 uploaded, uploaded == 1 ? "" : "s", saved, saved == 1 ? "" : "s", skipped,
                 waiting > 0 ? ", " + waiting + " waiting for the recording" : "",
-                failed > 0 ? ", " + failed + " will retry" : ""),
+                failed > 0 ? ", " + failed + " will retry" : "") + (personal > 0 ? ", " + personal + " personal not synced" : ""),
             lastError);
         if (waiting > 0) SyncScheduler.retryLater(context, SyncStore.nextRetrySeconds(context)); else SyncStore.resetRetry(context);
         return failed > 0 && getRunAttemptCount() < 4 ? Result.retry() : Result.success();
+    }
+
+    /** Personal contacts are read fresh from the phone each time, so one added mid-run is respected. Empty list = nothing blocked. */
+    private static boolean isPersonal(Context context, String number, String name) {
+        return SyncRules.isPersonal(number, name, SyncStore.personalDigits(context), SyncStore.personalNames(context));
     }
 
     // ---- phone data ----------------------------------------------------------------------------------

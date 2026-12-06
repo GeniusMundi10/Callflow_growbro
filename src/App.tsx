@@ -21,6 +21,7 @@ const CallLogsPage = lazy(() => import("./pages/admin/CallLogsPage"));
 const LeadJourneyPage = lazy(() => import("./pages/LeadJourneyPage"));
 const ZohoSyncPage = lazy(() => import("./pages/admin/ZohoSyncPage"));
 const AgentDashboard = lazy(() => import("./pages/agent/AgentDashboard"));
+const PersonalContactsPage = lazy(() => import("./pages/agent/PersonalContactsPage"));
 const TokensPage = lazy(() => import("./pages/dev/TokensPage"));
 import { captureZohoDialFromUrl } from "./lib/zohoSync";
 
@@ -54,6 +55,7 @@ function AppRoutes() {
           <Route path="/agent" element={<AgentDashboard />} />
           <Route path="/agent/calls" element={<CallLogsPage agentOnly />} />
           <Route path="/agent/contacts/:key?" element={<LeadJourneyPage role="agent" />} />
+          <Route path="/agent/personal" element={<PersonalContactsPage />} />
           <Route path="/agent/recordings" element={<Navigate to="/agent/calls" replace />} />
         </Route>
 

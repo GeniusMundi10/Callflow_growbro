@@ -18,9 +18,9 @@
     <string name="notif_pairing_found_title">Pairing service found</string>
     <string name="notif_pairing_found_text">Enter the 6-digit pairing code.</string>
     <string name="notif_pairing_working_title">Pairing…</string>
-    <string name="notif_pairing_working_text">Setting up CallVault. This takes a few seconds.</string>
+    <string name="notif_pairing_working_text">Setting up Callflow. This takes a few seconds.</string>
     <string name="notif_pairing_success_title">Paired ✓</string>
-    <string name="notif_pairing_success_text">Wireless debugging paired. Tap to finish setting up CallVault.</string>
+    <string name="notif_pairing_success_text">Wireless debugging paired. Tap to finish setting up Callflow.</string>
     <string name="notif_pairing_failed_title">Pairing failed</string>
     <string name="notif_pairing_action_stop">Stop</string>
     <string name="notif_pairing_action_enter_code">Enter pairing code</string>

@@ -1,6 +1,6 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 
-export type MobileAgent = { id: string; full_name: string; mobile: string; email: string; sync_all_calls?: boolean };
+export type MobileAgent = { id: string; full_name: string; mobile: string; email: string; sync_all_calls?: boolean; lead_source?: string | null; account_code?: string | null };
 
 export function config() {
   const url = (process.env.CALLINGFLOW_SUPABASE_URL || process.env.SUPABASE_URL || "").replace(/\/$/, "");
@@ -79,15 +79,15 @@ export async function authenticatedAgent(req: any, options: { allowDeviceToken?:
   if (token.startsWith(DEVICE_TOKEN_PREFIX)) {
     const agentId = options.allowDeviceToken ? verifyDeviceToken(token) : null;
     if (!agentId) throw Object.assign(new Error("Device token is invalid or expired. Open the app to refresh it."), { statusCode: 401 });
-    const rows = await requestJson<MobileAgent[]>(`/rest/v1/sales_agents?id=eq.${encodeURIComponent(agentId)}&active=eq.true&select=id,full_name,mobile,email,sync_all_calls&limit=1`);
-    if (!rows[0]) throw Object.assign(new Error("This account is not an active sales agent."), { statusCode: 403 });
+    const rows = await requestJson<MobileAgent[]>(`/rest/v1/sales_agents?id=eq.${encodeURIComponent(agentId)}&active=eq.true&select=id,full_name,mobile,email,sync_all_calls,lead_source,account_code&limit=1`);
+if (!rows[0]) throw Object.assign(new Error("This account is not an active sales agent."), { statusCode: 403 });
     return rows[0];
   }
   const authResponse = await fetch(`${url}/auth/v1/user`, { headers: { apikey: key, Authorization: `Bearer ${token}` } });
   const authUser = await authResponse.json().catch(() => null);
   if (!authResponse.ok || !authUser?.email) throw Object.assign(new Error("Session expired. Please sign in again."), { statusCode: 401 });
   const email = String(authUser.email).trim().toLowerCase();
-  const rows = await requestJson<MobileAgent[]>(`/rest/v1/sales_agents?email=eq.${encodeURIComponent(email)}&active=eq.true&select=id,full_name,mobile,email,sync_all_calls&limit=1`);
+  const rows = await requestJson<MobileAgent[]>(`/rest/v1/sales_agents?email=eq.${encodeURIComponent(email)}&active=eq.true&select=id,full_name,mobile,email,sync_all_calls,lead_source,account_code&limit=1`);
   if (!rows[0]) throw Object.assign(new Error("This account is not an active sales agent."), { statusCode: 403 });
   return rows[0];
 }

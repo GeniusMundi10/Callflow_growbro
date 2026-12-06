@@ -6,6 +6,7 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import org.junit.Test;
@@ -93,6 +94,30 @@ public class RecordingMatcherTest {
         List<RecordingMatcher.RecordingFile> files = new ArrayList<>();
         files.add(file("wa", WHATSAPP, call + 5 * 60 * 60_000L)); // helper copied it hours later
         assertEquals("wa", RecordingMatcher.choose(call, "+919304780181", files, new HashSet<>()).uri);
+    }
+
+    @Test
+    public void digitsKeepABareMobileThatStartsWith91() {
+        assertEquals("9188776655", RecordingMatcher.digits("9188776655"));
+        assertEquals("9188776655", RecordingMatcher.digits("+91 91887 76655"));
+    }
+
+    @Test
+    public void contactNamesMatchIgnoringCaseSpacingAndUnicodeForm() {
+        assertTrue(RecordingMatcher.sameContactName("Prachi Bist ELT", "prachi  bist elt "));
+        assertTrue(RecordingMatcher.sameContactName("Caf\u00e9 Sales", "Cafe\u0301 Sales"));
+        assertFalse(RecordingMatcher.sameContactName("Prachi Bist", "Prachi Bist ELT"));
+        assertFalse(RecordingMatcher.sameContactName("", ""));
+        assertFalse(RecordingMatcher.sameContactName(null, "Mom"));
+    }
+
+    @Test
+    public void contactNumberIsChosenOnlyWhenItIsNotAGuess() {
+        assertEquals("9891583022", RecordingMatcher.pickContactNumber(Arrays.asList("+91 98915 83022")));
+        assertEquals("9891583022", RecordingMatcher.pickContactNumber(Arrays.asList("+919891583022", "098915 83022"))); // one number, two formats
+        assertEquals("9891583022", RecordingMatcher.pickContactNumber(Arrays.asList("011 2345 6789", "+91 98915 83022"))); // landline + mobile: WhatsApp is the mobile
+        assertEquals("", RecordingMatcher.pickContactNumber(Arrays.asList("+91 98915 83022", "+91 98115 00264"))); // two mobiles: a guess
+        assertEquals("", RecordingMatcher.pickContactNumber(new ArrayList<>()));
     }
 
     @Test

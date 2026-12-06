@@ -187,7 +187,7 @@ button.tg-chip:disabled { opacity: .5; cursor: default; }
 .cl-tagrow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
 .cl-tagrow select { font: inherit; font-size: 13px; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--ink); max-width: 100%; }
 .cl-tagrow button.clear { border: 0; background: none; color: var(--accent-text); font: inherit; font-size: 12.5px; cursor: pointer; text-decoration: underline; }
-.cl-mrow .tg-chips { margin-top: 5px; }
+.cl-mrow .tg-chips { margin-top: 5px; grid-column: 2 / -1; } /* under the number and meta, side by side: left alone it lands in the 36px icon column and stacks one chip per line */
 @media (max-width: 767px) { .tg-line { grid-template-columns: 1fr; gap: 4px; } }
 .cl-tagline { padding: 0 0 12px 124px; margin-top: -4px; }
 .cl-tagline[data-click="true"] { cursor: pointer; }

@@ -75,7 +75,24 @@ export interface LiveCall extends LiveCdrRecord {
   client_name: string | null;
   recording: LiveRecording | null;
   analysis?: TelephonyCallAnalysis | null;
+  /** On a shared source phone: the sales agent who named themselves on the call. Display only; agent_name stays the phone. */
+  matched_agent?: string | null;
 }
+
+/** Shared source phones (Phone1..8) are not people, so the name said on the call says who took it. Only one clear active sales agent counts: a full name, or a first name nobody else has. */
+export function matchSharedPhoneAgent(recorded: string | null | undefined, spoken: string | null | undefined, agents: Pick<LiveAgent, "full_name" | "active" | "team">[]): string | null {
+  const norm = (value: string) => value.replace(/\s+/g, " ").trim().toLowerCase();
+  const said = norm(spoken ?? "");
+  if (!said || !/^phone\s*\d/i.test(recorded?.trim() ?? "")) return null;
+  const people = agents.filter((agent) => agent.active && (agent.team ?? "sales") === "sales" && !/^(phone|tester)/i.test(agent.full_name));
+  const exact = people.find((agent) => norm(agent.full_name) === said);
+  if (exact) return exact.full_name;
+  const first = said.includes(" ") ? [] : people.filter((agent) => norm(agent.full_name).split(" ")[0] === said);
+  return first.length === 1 ? first[0].full_name : null;
+}
+
+/** "Saiansh Arora (Phone3)" when a shared phone's call was matched, else the recorded agent. */
+export const agentLabel = (call: Pick<LiveCall, "agent_name" | "matched_agent">) => call.matched_agent ? `${call.matched_agent} (${call.agent_name})` : call.agent_name;
 
 /**
  * Merge a fresh server snapshot into the rows already rendered on screen.
@@ -138,6 +155,8 @@ export interface TelephonyCallAnalysis {
   coaching_summary: string | null;
   improvement_areas: string[] | null;
   recommended_actionables: string[] | null;
+  /** The name the ELT agent gave for themselves on the call. */
+  spoken_agent_name?: string | null;
   analyzed_by: string | null;
   analyzed_at: string | null;
   consecutive_failures?: number | null;
@@ -592,7 +611,7 @@ export function applyCallChanges(current: LiveCall[], changed: LiveCall[]): Live
 }
 
 export async function assembleCalls(cdrRows: LiveCdrRecord[], rawRecordings: LiveRecording[], agentName?: string): Promise<LiveCall[]> {
-  const [clients, routes, history] = await Promise.all([fetchClients(), fetchRoutes(), fetchRouteHistory()]);
+  const [clients, routes, history, agents] = await Promise.all([fetchClients(), fetchRoutes(), fetchRouteHistory(), fetchAgents().catch(() => [])]);
   const recordingRows = rawRecordings.map((row) => enrichClient(enrichFilenameMetadata(row, routes, history), clients));
   const analyses = await fetchCallAnalyses(recordingRows.map((recording) => recording.id));
   const analysisByRecording = new Map(analyses.map((analysis) => [analysis.recording_id, analysis]));
@@ -650,6 +669,7 @@ export async function assembleCalls(cdrRows: LiveCdrRecord[], rawRecordings: Liv
       calls.push(call);
     }
   }
+  for (const call of calls) call.matched_agent = matchSharedPhoneAgent(call.agent_name, call.analysis?.spoken_agent_name, agents);
   return calls.filter((call) => !agentName || call.agent_name?.trim().toLowerCase() === agentName.trim().toLowerCase()).sort((a, b) => new Date(b.started_at ?? b.created_at).getTime() - new Date(a.started_at ?? a.created_at).getTime());
 }
 
@@ -907,7 +927,7 @@ export async function fetchCallAnalyses(recordingIds: string[]) {
   const chunks: Promise<TelephonyCallAnalysis[]>[] = [];
   for (let index = 0; index < recordingIds.length; index += 80) {
     const encoded = recordingIds.slice(index, index + 80).map((id) => encodeURIComponent(id)).join(",");
-    chunks.push(supabaseFetch<TelephonyCallAnalysis[]>(`/rest/v1/telephony_call_analyses?recording_id=in.(${encoded})&select=id,recording_id,call_identity_id,transcript_language,transcript_status,analysis_status,analysis_error,customer_name,company_name,phone_number,product_requirement,budget_range,timeline_for_purchase,decision_maker_status,key_objections,next_follow_up_date,next_action_required,summary,sentiment,lead_score,estimated_revenue,revenue_category,buying_signals,pain_points,competitor_mentions,compliance_or_risk_flags,call_quality_score,analyzed_by,analyzed_at,processing_attempts,consecutive_failures,next_attempt_at,created_at,updated_at,buying_urgency,potential_revenue_band,lead_temperature,lead_score_reason,efficacy_composite_score,mandatory_subscore,optional_subscore,penalty_applied,passed_gate,mandatory_all_hit,optional_hit_rate,negative_flag_count,gate_reasoning,efficacy_status,coaching_summary,improvement_areas,recommended_actionables&limit=80`));
+    chunks.push(supabaseFetch<TelephonyCallAnalysis[]>(`/rest/v1/telephony_call_analyses?recording_id=in.(${encoded})&select=id,recording_id,call_identity_id,transcript_language,transcript_status,analysis_status,analysis_error,customer_name,company_name,phone_number,product_requirement,budget_range,timeline_for_purchase,decision_maker_status,key_objections,next_follow_up_date,next_action_required,summary,sentiment,lead_score,estimated_revenue,revenue_category,buying_signals,pain_points,competitor_mentions,compliance_or_risk_flags,call_quality_score,analyzed_by,analyzed_at,processing_attempts,consecutive_failures,next_attempt_at,created_at,updated_at,buying_urgency,potential_revenue_band,lead_temperature,lead_score_reason,efficacy_composite_score,mandatory_subscore,optional_subscore,penalty_applied,passed_gate,mandatory_all_hit,optional_hit_rate,negative_flag_count,gate_reasoning,efficacy_status,coaching_summary,improvement_areas,recommended_actionables,spoken_agent_name&limit=80`));
   }
   return (await Promise.all(chunks)).flat();
 }

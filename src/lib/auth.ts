@@ -119,7 +119,7 @@ async function resolveCallingFlowUser(authUser: SupabaseUser, accessToken: strin
   const email = authUser.email?.trim().toLowerCase();
   if (!email) throw new Error("This account has no email address.");
   const profile = await fetchOwnProfile(authUser, accessToken);
-  if (profile && !profile.active) throw new Error("This CallingFlow account is inactive. Contact the administrator.");
+  if (profile && !profile.active) throw new Error("This Callflow account is inactive. Contact the administrator.");
   if (email === ADMIN_EMAIL || profile?.role === "admin") {
     return {
       id: "u-admin",
@@ -136,11 +136,11 @@ async function resolveCallingFlowUser(authUser: SupabaseUser, accessToken: strin
   try {
     agents = await fetchAgents();
   } catch (cause) {
-    throw Object.assign(new Error("Unable to verify this CallingFlow account right now. Please try again."), { transient: true, cause });
+    throw Object.assign(new Error("Unable to verify this Callflow account right now. Please try again."), { transient: true, cause });
   }
   const agent = agents.find((candidate) => candidate.email?.trim().toLowerCase() === email);
-  if (!agent) throw new Error("This email is not enabled for CallingFlow.");
-  if (!agent.active) throw new Error("This CallingFlow account is inactive. Contact the administrator.");
+  if (!agent) throw new Error("This email is not enabled for Callflow.");
+  if (!agent.active) throw new Error("This Callflow account is inactive. Contact the administrator.");
   const name = agent.full_name;
   return {
     id: `live-agent-${agent.id}`,

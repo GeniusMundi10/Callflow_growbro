@@ -19,7 +19,7 @@ function secretOk(req: any) {
   return Boolean(expected && received && received === expected);
 }
 
-type Candidate = { recording_id: string; analyzed_by: string; summary: string | null; transcript: string | null };
+type Candidate = { recording_id: string; created_at: string; analyzed_by: string; summary: string | null; transcript: string | null };
 
 export default async function handler(req: any, res: any) {
   if (nativeCors(req, res, "POST")) return;
@@ -33,6 +33,8 @@ export default async function handler(req: any, res: any) {
     const dryRun = req.body?.dryRun !== false;
     const limit = Math.max(1, Math.min(200, Number(req.body?.limit) || 40));
 
+    // Optional `since` (ISO date): only calls created on/after it, plus the system's own skipped-call rows (CallingFlow Filter), which cost no model.
+    const since = typeof req.body?.since === "string" ? req.body.since : "";
     const tagged = new Set<string>();
     for (let offset = 0; ; offset += 1000) {
       const rows = await (await ctx.request(`/rest/v1/call_tags?select=recording_id&dimension=eq.call_type&source=eq.ai&order=recording_id.asc&limit=1000&offset=${offset}`, { headers: { Accept: "application/json" } })).json() as { recording_id: string }[];
@@ -41,8 +43,8 @@ export default async function handler(req: any, res: any) {
     }
     const candidates: Candidate[] = [];
     for (let offset = 0; ; offset += PAGE) {
-      const rows = await (await ctx.request(`/rest/v1/telephony_call_analyses?select=recording_id,analyzed_by,summary,transcript&analysis_status=eq.completed&analyzed_by=in.(%22CallingFlow%20AI%22,%22CallingFlow%20Filter%22,%22CallingFlow%20MoM%22)&order=created_at.desc&limit=${PAGE}&offset=${offset}`, { headers: { Accept: "application/json" } })).json() as Candidate[];
-      candidates.push(...rows.filter((row) => !tagged.has(row.recording_id)));
+      const rows = await (await ctx.request(`/rest/v1/telephony_call_analyses?select=recording_id,created_at,analyzed_by,summary,transcript&analysis_status=eq.completed&analyzed_by=in.(%22CallingFlow%20AI%22,%22CallingFlow%20Filter%22,%22CallingFlow%20MoM%22)&order=created_at.desc&limit=${PAGE}&offset=${offset}`, { headers: { Accept: "application/json" } })).json() as Candidate[];
+      candidates.push(...rows.filter((row) => !tagged.has(row.recording_id) && (!since || row.created_at >= since || row.analyzed_by === "CallingFlow Filter")));
       if (rows.length < PAGE) break;
     }
     // No model for calls the pipeline itself would skip: the filter's own rows, and transcripts too short or repetitive to say anything (same test as isGarbled).

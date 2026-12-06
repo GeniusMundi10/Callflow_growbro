@@ -57,7 +57,7 @@ const noop = async () => {};
 
 // ?only=sync&sim=1: plays the native worker's queue (queued 2 s -> uploading 5 s -> uploaded) every 12 s, plus one failed item, to check the sync animations.
 function SyncSim() {
-  const [status, setStatus] = useState<SetupStatus>(() => ({ micGranted: true, callLogGranted: true, notificationsGranted: true, recordingFolderSelected: true, batteryExempt: true, tokenSaved: true, syncAll: true, agentId: "a", lastRunMs: Date.now(), lastSummary: "", lastError: "", uploadedTotal: 12, pbxTotal: 0,
+  const [status, setStatus] = useState<SetupStatus>(() => ({ micGranted: true, callLogGranted: true, contactsGranted: true, notificationsGranted: true, recordingFolderSelected: true, batteryExempt: true, tokenSaved: true, syncAll: true, agentId: "a", lastRunMs: Date.now(), lastSummary: "", lastError: "", uploadedTotal: 12, pbxTotal: 0,
     queue: [{ id: "f1", number: "+919873261450", direction: "outgoing", startedMs: Date.now() - 14 * 60000, durationSeconds: 390, state: "failed", progress: 0, error: "network timed out", retryAtMs: Date.now() + 2 * 60000 }] }));
   useEffect(() => {
     const patch = (fn: (s: SetupStatus) => SetupStatus) => setStatus((s) => fn({ ...s, lastRunMs: Date.now() }));
@@ -83,7 +83,7 @@ export default function ShellPage() {
   const [destination, setDestination] = useState(q.get("num") ?? "");
   if (q.get("only") === "sync" && q.get("sim") === "1") return <SyncSim />;
   if (q.get("only") === "sync") {
-    const status = { micGranted: true, callLogGranted: true, notificationsGranted: true, recordingFolderSelected: true, batteryExempt: true, tokenSaved: true, syncAll: true, agentId: "a", lastRunMs: Date.UTC(2026, 9, 18, 20, 28), lastSummary: "", lastError: "" };
+    const status = { micGranted: true, callLogGranted: true, contactsGranted: true, notificationsGranted: true, recordingFolderSelected: true, batteryExempt: true, tokenSaved: true, syncAll: true, agentId: "a", lastRunMs: Date.UTC(2026, 9, 18, 20, 28), lastSummary: "", lastError: "" };
     return <div style={{ padding: 20, background: "var(--bg)", color: "var(--ink)", fontFamily: "var(--font-ui)", minHeight: "100vh" }}><SyncView status={status} busy={null} error={null} onRun={() => {}} /></div>;
   }
   const state = q.get("state") ?? "registered";

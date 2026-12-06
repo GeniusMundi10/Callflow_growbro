@@ -37,6 +37,7 @@ export type SetupStatus = {
   pbxTotal?: number;
   micGranted: boolean;
   callLogGranted: boolean;
+  contactsGranted: boolean;
   notificationsGranted: boolean;
   recordingFolderSelected: boolean;
   batteryExempt: boolean;
@@ -60,7 +61,7 @@ export type RecorderStatus = {
   ready: boolean;
 };
 
-export type PermissionGroup = "microphone" | "callLog" | "notifications";
+export type PermissionGroup = "microphone" | "callLog" | "contacts" | "notifications";
 
 type MobileCallSyncPlugin = {
   getSetupStatus(): Promise<SetupStatus>;

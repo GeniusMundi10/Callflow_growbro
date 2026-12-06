@@ -21,6 +21,7 @@
     "api/mobile/**/*.ts",
     "api/operations/**/*.ts",
     "api/webrtc/**/*.ts",
-    "api/auth/**/*.ts"
+    "api/auth/**/*.ts",
+    "api/analytics/elevenlabs-webhook.ts"
   ]
 }

@@ -16,6 +16,7 @@ import { Button, Collapse, Kpi, MonoLabel, Segmented, SearchInput, StatusChip } 
 import { groupPhone } from "../../ledger/format";
 import { TEAMS, TEAM_LABELS, type Team } from "../../lib/registration";
 import {
+  agentLabel,
   agentsQuery,
   cleanCallerName,
   createSignedRecordingUrl,
@@ -172,7 +173,7 @@ export default function CallLogsPage({ agentOnly = false }: { agentOnly?: boolea
   // Typing stays instant; the list re-filters a beat later at lower priority.
   const search = useDeferredValue(query.toLowerCase());
   const filtered = useMemo(() => calls.filter((call) => {
-    const haystack = [call.caller_number, call.client_name, call.caller_name, call.did_e164, call.source_name, sourceOf(call), call.agent_name, departmentOf(call)].join(" ").toLowerCase();
+    const haystack = [call.caller_number, call.client_name, call.caller_name, call.did_e164, call.source_name, sourceOf(call), call.agent_name, call.matched_agent, departmentOf(call)].join(" ").toLowerCase();
     const matchesStatus = status === "all" || (status === "answered" ? answered(call) : status === "failed" ? failed(call) : missed(call));
     const callTags = call.recording?.id ? tagData.byRecording.get(call.recording.id) : undefined;
     const matchesTags = (Object.keys(tagFilter) as TagDimension[]).every((dimension) => !tagFilter[dimension] || callTags?.[dimension]?.includes(tagFilter[dimension]!));
@@ -275,7 +276,7 @@ export default function CallLogsPage({ agentOnly = false }: { agentOnly?: boolea
   const canCall = phoneState === "registered";
 
   const exportCsv = () => {
-    const rows = [["Time", "Caller", "Source", "Agent", "Department", "Outcome", "Talk (s)"], ...filtered.map((call) => [call.started_at ?? "", call.caller_number ?? "", sourceOf(call), call.agent_name ?? "", departmentOf(call) ?? "", OUTCOME[outcomeOf(call)].label, String(call.billable_seconds ?? 0)])];
+    const rows = [["Time", "Caller", "Source", "Agent", "Department", "Outcome", "Talk (s)"], ...filtered.map((call) => [call.started_at ?? "", call.caller_number ?? "", sourceOf(call), agentLabel(call) ?? "", departmentOf(call) ?? "", OUTCOME[outcomeOf(call)].label, String(call.billable_seconds ?? 0)])];
     const csv = rows.map((row) => row.map((cell) => `"${cell.replaceAll('"', '""')}"`).join(",")).join("\r\n");
     const link = document.createElement("a");
     link.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
@@ -406,7 +407,7 @@ function DesktopRow({ admin, department, tags, defs, call, agentOnly, shown, isO
       <span className="cl-time">{call.started_at ? timeFormat.format(new Date(call.started_at)).toLowerCase() : "—"}</span>
       <Direction call={call} size={18} />
       <div style={{ display: "flex", flexDirection: "column", minWidth: 0 }}><span className="cl-num">{groupPhone(call.caller_number)}</span><span className="cl-sub">{sub}</span></div>
-      <span style={{ color: "var(--text-2)", fontSize: agentOnly ? 13 : 14, minWidth: 0 }}>{agentOnly ? (call.context === "mobile-import" ? "Mobile handset" : call.source_name ?? "Direct line") : call.agent_name ?? "Unassigned"}{department && <span className="cl-sub" style={{ display: "block" }}>{department}</span>}</span>
+      <span style={{ color: "var(--text-2)", fontSize: agentOnly ? 13 : 14, minWidth: 0 }}>{agentOnly ? (call.context === "mobile-import" ? "Mobile handset" : call.source_name ?? "Direct line") : agentLabel(call) ?? "Unassigned"}{department && <span className="cl-sub" style={{ display: "block" }}>{department}</span>}</span>
       <span className="cl-time" style={{ textAlign: "right", color: "var(--ink)" }}>{talkOf(call)}</span>
       <div className="cl-avail" data-agent={agentOnly}>
         {hasRec && <span><Waveform size={15} />Recording</span>}
@@ -438,7 +439,7 @@ function MobileRow({ admin, department, tags, defs, call, shown, rec, ins, autoP
   const clickable = hasRec || hasIns;
   const time = call.started_at ? timeFormat.format(new Date(call.started_at)).toLowerCase() : "—";
   const note = call.analysis && !hasIns ? failureNote(call.analysis)?.text : null;
-  const meta = [call.agent_name, department, sourceOf(call), time, note].filter(Boolean).join(" · ");
+  const meta = [agentLabel(call), department, sourceOf(call), time, note].filter(Boolean).join(" · ");
   return <div className="cl-mrow">
     <div className="cl-mline" data-click={clickable} onClick={clickable ? onRow : undefined}>
       <span className="cl-mico"><Direction call={call} size={17} /></span>

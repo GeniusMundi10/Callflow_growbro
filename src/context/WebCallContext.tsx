@@ -349,7 +349,7 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
       audio.muted = false;
       audio.volume = 1;
       void audio.play().catch(() => {
-        setMessage("Click once in the CallingFlow page to allow call audio in this browser.");
+        setMessage("Click once in the Callflow page to allow call audio in this browser.");
       });
     };
     const onTrack = (event: RTCTrackEvent) => {
@@ -491,7 +491,7 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
       await loadSip();
       await clearConnections(false, false);
       if (!acquireWebRtcLock()) {
-        throw new Error("Browser phone is already active in another CallingFlow tab. Close that tab or use Reconnect here.");
+        throw new Error("Browser phone is already active in another Callflow tab. Close that tab or use Reconnect here.");
       }
       const registered: string[] = [];
       const failures: string[] = [];
@@ -661,7 +661,7 @@ export function WebCallProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!incoming) return;
     const previousTitle = document.title;
-    document.title = "Incoming call · Salesflow";
+    document.title = "Incoming call · Callflow";
     const AudioContextConstructor =
       window.AudioContext ??
       (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;

@@ -19,7 +19,7 @@ import { ClientStage } from "../components/ClientStage";
 import { STAGES, STAGE_LABEL, stateForRecordings, type Stage } from "../lib/clientState";
 import { clientOverridesQuery, defsFor, useCallTags, type CallTags } from "../lib/tags";
 import {
-  agentsQuery, callerInitials, createSignedRecordingUrl, fetchAnalysisDetail, formatDuration, priorityTargetsQuery, recordingSummariesQuery, routesQuery,
+  agentLabel, agentsQuery, callerInitials, createSignedRecordingUrl, fetchAnalysisDetail, formatDuration, priorityTargetsQuery, recordingSummariesQuery, routesQuery,
   type AnalysisDetail, type LiveAgent, type LiveCall,
 } from "../lib/telephony";
 import {
@@ -347,7 +347,7 @@ function CallEntry({ call, on, onSelect, reassignedFrom, audioUrl, analysis, rea
         <b>{outbound ? "Outgoing call" : "Incoming call"}</b>
         {ok && <span className="lj-mono" style={{ fontSize: 12, color: "var(--l-muted)" }}>{formatDuration(talkSeconds(call))}</span>}
         <span className="lj-pill" data-tone={outcome.tone}>{outcome.label}</span>
-        {call.agent_name && <span className="who"><span className="lj-av" style={{ width: 22, height: 22, fontSize: 9 }}>{initials(call.agent_name, "")}</span>{call.agent_name}</span>}
+        {call.agent_name && <span className="who"><span className="lj-av" style={{ width: 22, height: 22, fontSize: 9 }}>{initials(call.matched_agent ?? call.agent_name, "")}</span>{agentLabel(call)}</span>}
       </div>
       {!ok && <p className="lj-note">Rang out. No recording or analysis.</p>}
       {ok && analysis?.summary && <p className={`lj-sum${reanalyzing ? " lj-shimmer" : ""}`}><Sparkle size={15} />{analysis.summary}</p>}

@@ -1,17 +1,19 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
-import { BatteryCharging, CheckCircle, Clock, CloudArrowUp, FolderOpen, ShieldCheck, WarningCircle } from "@phosphor-icons/react";
+import { AddressBook, BatteryCharging, CheckCircle, Clock, CloudArrowUp, FolderOpen, ShieldCheck, WarningCircle } from "@phosphor-icons/react";
 import { useAuth } from "../context/AuthContext";
 import { agentIdOf, ensureBackgroundSync } from "../lib/mobileBackground";
 import { isMobileCallSyncAvailable, mobileCallSync, type SetupStatus, type SyncItem } from "../lib/mobileCallSync";
 import { Button, MonoLabel } from "../ledger/ui";
 import { WhatsAppRecorderCard } from "./WhatsAppRecorderCard";
 
+type SyncAction = "folder" | "sync" | "battery" | "contacts";
+
 // Android-only section of the Calling desk (docs/04-call-sync-lifecycle.md). The native worker (SyncStore queue) reports each call's
 // state, so the counters and rows are driven by real data. Polls fast while something is in flight, slowly otherwise.
 export function MobileCallSyncPanel({ onSynced }: { onSynced?: () => void }) {
   const { user } = useAuth();
   const [status, setStatus] = useState<SetupStatus | null>(null);
-  const [busy, setBusy] = useState<"folder" | "sync" | "battery" | null>(null);
+  const [busy, setBusy] = useState<SyncAction | null>(null);
   const [error, setError] = useState<string | null>(null);
   const lastRun = useRef(0);
   const onSyncedRef = useRef(onSynced); // read through a ref so `refresh` keeps one identity and the polling effect below is not restarted on every parent render
@@ -58,13 +60,18 @@ export function MobileCallSyncPanel({ onSynced }: { onSynced?: () => void }) {
 
   if (!user || user.role !== "sales_agent" || !isMobileCallSyncAvailable()) return null;
 
-  const run = async (kind: "folder" | "sync" | "battery") => {
+  const run = async (kind: SyncAction) => {
     setBusy(kind);
     setError(null);
     if (kind === "sync") fastUntil.current = Date.now() + 20000;
     try {
       if (kind === "folder") await mobileCallSync.pickRecordingFolder();
       else if (kind === "battery") await mobileCallSync.requestBatteryExemption();
+      else if (kind === "contacts") {
+        const next = await mobileCallSync.requestGroup({ group: "contacts" });
+        setStatus(next);
+        if (!next.contactsGranted) setError("Contacts is still off. Turn it on in Settings > Apps > Callflow > Permissions so WhatsApp calls show the customer's number.");
+      }
       else setStatus(await mobileCallSync.syncNow());
       await refresh();
     } catch (err) {
@@ -224,14 +231,16 @@ function SyncRow({ row, now, onRetry }: { row: Row; now: number; onRetry: () => 
   </div>;
 }
 
-export function SyncView({ status, busy, error, onRun }: { status: SetupStatus | null; busy: "folder" | "sync" | "battery" | null; error: string | null; onRun: (kind: "folder" | "sync" | "battery") => void }) {
+export function SyncView({ status, busy, error, onRun }: { status: SetupStatus | null; busy: SyncAction | null; error: string | null; onRun: (kind: SyncAction) => void }) {
   const checks = [
     { label: "Call log", ok: !!status?.callLogGranted },
     { label: "Folder", ok: !!status?.recordingFolderSelected },
     { label: "Sign-in", ok: !!status?.tokenSaved },
     { label: "Battery", ok: !!status?.batteryExempt },
+    { label: "Contacts", ok: !!status?.contactsGranted },
   ];
   const okCount = checks.filter((c) => c.ok).length;
+  const allReady = okCount === checks.length;
   const ready = !!status?.callLogGranted && !!status?.recordingFolderSelected && !!status?.tokenSaved;
   const lastRunText = status?.lastRunMs ? new Date(status.lastRunMs).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" }) : "not yet";
   const queue = useLifecycle(status?.queue ?? NO_ITEMS, status !== null);
@@ -253,14 +262,15 @@ export function SyncView({ status, busy, error, onRun }: { status: SetupStatus |
     </div>
     <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.55, color: "var(--l-muted)" }}>{status?.syncAll ? "Calls on this company phone upload shortly after each call ends, even when the app is closed, and are sent for AI analysis. Uploaded calls leave this list." : "Calls made or received on ELT numbers upload shortly after each call ends, even when the app is closed, and are sent for AI analysis. Other calls never leave your phone. Uploaded calls leave this list."}</p>
     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, padding: "12px 14px", background: "var(--surface)", border: "1px solid var(--hairline)", borderRadius: 10, fontSize: 13 }}>
-      <span style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 500, flex: "none", whiteSpace: "nowrap" }}><CheckCircle size={17} weight={okCount === 4 ? "fill" : "regular"} color={okCount === 4 ? "var(--l-success)" : "var(--l-faint)"} />{okCount === 4 ? "All 4 checks ready" : `${okCount} of 4 checks ready`}</span>
-      <span style={{ fontSize: 12, color: "var(--l-faint)", textAlign: "right", minWidth: 0, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{okCount === 4 ? checks.map((c) => c.label).join(" · ") : `Needed: ${checks.filter((c) => !c.ok).map((c) => c.label).join(" · ")}`}</span>
+      <span style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 500, flex: "none", whiteSpace: "nowrap" }}><CheckCircle size={17} weight={allReady ? "fill" : "regular"} color={allReady ? "var(--l-success)" : "var(--l-faint)"} />{allReady ? `All ${checks.length} checks ready` : `${okCount} of ${checks.length} checks ready`}</span>
+      <span style={{ fontSize: 12, color: "var(--l-faint)", textAlign: "right", minWidth: 0, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{allReady ? checks.map((c) => c.label).join(" · ") : `Needed: ${checks.filter((c) => !c.ok).map((c) => c.label).join(" · ")}`}</span>
     </div>
     <div style={{ display: "flex", gap: 10 }}>
       <Button variant="outline" onClick={() => onRun("folder")} disabled={busy !== null} style={{ ...btn, background: "var(--surface)", fontWeight: 500 }}><FolderOpen size={18} />{status?.recordingFolderSelected ? "Change folder" : "Choose folder"}</Button>
       <Button variant="accent" onClick={() => onRun("sync")} disabled={busy !== null || !ready} style={btn}><CloudArrowUp size={18} />{busy === "sync" ? "Syncing…" : "Sync now"}</Button>
     </div>
     {!status?.batteryExempt && <Button variant="outline" onClick={() => onRun("battery")} disabled={busy !== null} style={{ ...btn, flex: "none", background: "var(--surface)", fontWeight: 500 }}><BatteryCharging size={18} />Open battery settings</Button>}
+    {status && !status.contactsGranted && <Button variant="outline" onClick={() => onRun("contacts")} disabled={busy !== null} style={{ ...btn, flex: "none", background: "var(--surface)", fontWeight: 500 }}><AddressBook size={18} />Allow contacts for WhatsApp numbers</Button>}
     {ready && <div style={{ display: "flex", flexDirection: "column", marginTop: 4 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 9, paddingBottom: 10, borderBottom: "1px solid var(--rule)", fontSize: 13, fontWeight: 600 }}>
         <span className="lg-livedot" style={active ? { ["--dot" as string]: "var(--sync-amber)" } : undefined} />{active ? "Syncing now" : "Background sync is active"}

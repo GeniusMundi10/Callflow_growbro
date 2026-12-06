@@ -152,7 +152,7 @@ public class CallSyncWorker extends Worker {
         } catch (SwitchedException switched) {
             return Result.success(); // the new agent's own run is queued by their sign-in
         } catch (AuthException error) {
-            SyncStore.recordRun(context, "", "Open Salesflow once to refresh sign-in for background sync.");
+            SyncStore.recordRun(context, "", "Open Callflow once to refresh sign-in for background sync.");
             return Result.success();
         } catch (Exception error) {
             SyncStore.recordRun(context, "", "Sync failed: " + (error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage()));
@@ -167,7 +167,7 @@ public class CallSyncWorker extends Worker {
         runEpoch = SyncStore.epoch(context);
         runToken = SyncStore.token(context);
         if (!SyncStore.tokenValid(context)) {
-            SyncStore.recordRun(context, "", "Open Salesflow and sign in to enable background sync.");
+            SyncStore.recordRun(context, "", "Open Callflow and sign in to enable background sync.");
             return Result.success();
         }
         renewTokenIfDue(context);
@@ -340,23 +340,26 @@ public class CallSyncWorker extends Worker {
         return calls;
     }
 
-    /** The one number saved under this exact contact name, or "" (no permission, no match, or several different numbers). */
+    /** The number saved under this contact name, or "" (no permission, no match, or no single number to choose). */
     private String numberForContact(Context context, String name) {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return "";
-        String[] projection = { ContactsContract.CommonDataKinds.Phone.NUMBER };
-        String found = "";
-        try (Cursor cursor = context.getContentResolver().query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI, projection, ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " = ?", new String[] { name }, null)) {
-            if (cursor == null) return "";
+        List<String> numbers = new ArrayList<>();
+        // The exact name first; then a name search, because the address book can differ from what WhatsApp shows in case or spacing.
+        collectContactNumbers(context, ContactsContract.CommonDataKinds.Phone.CONTENT_URI, ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " = ?", new String[] { name }, name, numbers);
+        if (numbers.isEmpty()) collectContactNumbers(context, Uri.withAppendedPath(ContactsContract.CommonDataKinds.Phone.CONTENT_FILTER_URI, Uri.encode(name)), null, null, name, numbers);
+        return RecordingMatcher.pickContactNumber(numbers);
+    }
+
+    private void collectContactNumbers(Context context, Uri uri, String selection, String[] args, String name, List<String> out) {
+        String[] projection = { ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, ContactsContract.CommonDataKinds.Phone.NUMBER };
+        try (Cursor cursor = context.getContentResolver().query(uri, projection, selection, args, null)) {
+            if (cursor == null) return;
             while (cursor.moveToNext()) {
-                String number = RecordingMatcher.digits(cursor.getString(0));
-                if (number.isEmpty()) continue;
-                if (!found.isEmpty() && !found.equals(number)) return ""; // two people/numbers under one name: don't guess
-                found = number;
+                if (RecordingMatcher.sameContactName(name, cursor.getString(0))) out.add(cursor.getString(1));
             }
         } catch (Exception ignored) {
-            return "";
+            // no access, or the contacts provider failed: the number stays blank and the call still syncs
         }
-        return found;
     }
 
     private List<RecordingMatcher.RecordingFile> listRecordings(Context context, Uri tree, long modifiedAfterMs) {
@@ -578,7 +581,7 @@ public class CallSyncWorker extends Worker {
             }
             manager.notify(NOTIFICATION_ID, new NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.stat_notify_sync)
-                .setContentTitle("Salesflow")
+                .setContentTitle("Callflow")
                 .setContentText("Syncing call recordings…")
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)

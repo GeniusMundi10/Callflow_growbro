@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowsClockwise, DownloadSimple, Pulse, Signpost, Warning, PhoneIncoming, PhoneOutgoing, PhoneSlash, PhoneX, Play } from "@phosphor-icons/react";
 import { Link } from "react-router-dom";
-import { callRangeBounds, cleanCallerName, formatDuration, type CallRange, type LiveCall, routesQuery as routesQueryOptions } from "../../lib/telephony";
+import { agentLabel, callRangeBounds, cleanCallerName, formatDuration, type CallRange, type LiveCall, routesQuery as routesQueryOptions } from "../../lib/telephony";
 import { type OperationsHealth } from "../../lib/operations";
 import { isCallHistoryComplete, loadOlderCalls, oldestLoadedDay, opsHealthQuery, useCalls } from "../../lib/queries";
 import { DESKTOP, useMediaQuery } from "../../lib/useMediaQuery";
@@ -89,7 +89,7 @@ export default function AdminDashboard() {
   const peakTotal = stats.peak.a + stats.peak.m + stats.peak.f;
   const updated = callsQuery.dataUpdatedAt ? timeFmt.format(new Date(callsQuery.dataUpdatedAt)).toLowerCase() : "—";
   const exportCsv = () => {
-    const rows = [["Time", "Caller", "Agent", "Outcome", "Talk (s)"], ...inRange.map((call) => [call.started_at ?? "", call.caller_number ?? "", call.agent_name ?? "", OUTCOME[outcomeOf(call)][0], String(call.billable_seconds ?? 0)])];
+    const rows = [["Time", "Caller", "Agent", "Outcome", "Talk (s)"], ...inRange.map((call) => [call.started_at ?? "", call.caller_number ?? "", agentLabel(call) ?? "", OUTCOME[outcomeOf(call)][0], String(call.billable_seconds ?? 0)])];
     const link = document.createElement("a");
     link.href = URL.createObjectURL(new Blob([rows.map((row) => row.map((cell) => `"${cell.replaceAll('"', '""')}"`).join(",")).join("\r\n")], { type: "text/csv" }));
     link.download = `operations-${range}.csv`;
@@ -260,14 +260,14 @@ function RecentRow({ call, desktop }: { call: LiveCall; desktop: boolean }) {
     <span style={{ gridRow: "1 / 3", width: 36, height: 36, borderRadius: "50%", background: "var(--chip)", display: "grid", placeItems: "center" }}><Icon size={17} color={color} /></span>
     <span style={{ fontSize: 15, fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{name}</span>
     <span style={{ fontSize: 13, color: text }}>{label}</span>
-    <span style={{ fontSize: 12.5, color: "var(--l-faint)" }}>{[call.agent_name, time].filter(Boolean).join(" · ")}</span>
+    <span style={{ fontSize: 12.5, color: "var(--l-faint)" }}>{[agentLabel(call), time].filter(Boolean).join(" · ")}</span>
     <span style={{ justifySelf: "end", fontFamily: MONO, fontSize: 12.5 }}>{dur}</span>
   </div>;
   return <div style={{ display: "grid", gridTemplateColumns: "96px 28px minmax(0,1.5fr) minmax(0,1fr) 130px 70px 40px", gap: 12, alignItems: "center", padding: "13px 0", borderBottom: "1px solid var(--hairline)", fontSize: 14 }}>
     <span style={{ fontFamily: MONO, fontSize: 12.5, color: "var(--l-muted)" }}>{time}</span>
     <Icon size={18} color={color} />
     <div style={{ display: "flex", flexDirection: "column", minWidth: 0 }}><span style={{ fontWeight: 500 }}>{name}</span><span style={{ fontFamily: MONO, fontSize: 12, color: "var(--l-faint)" }}>{groupPhone(call.caller_number)}</span></div>
-    <span style={{ color: "var(--text-2)" }}>{call.agent_name ?? "Unassigned"}</span>
+    <span style={{ color: "var(--text-2)" }}>{agentLabel(call) ?? "Unassigned"}</span>
     <span style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 13, color: text }}><span style={{ width: 7, height: 7, borderRadius: "50%", background: dot }} />{label}</span>
     <span style={{ textAlign: "right", fontFamily: MONO, fontSize: 12.5 }}>{dur}</span>
     {rec ? <Link to="/admin/calls" aria-label="Open recording in call logs" style={{ justifySelf: "end", width: 28, height: 28, border: "1px solid var(--border)", borderRadius: "50%", display: "grid", placeItems: "center", color: "var(--ink)" }}><Play size={11} weight="fill" /></Link> : <span />}

@@ -33,7 +33,7 @@ export function Sidebar() {
   return <aside className="hidden md:flex" style={{ width: 232, flex: "none", flexDirection: "column", gap: 28, padding: "26px 18px", borderRight: "1px solid var(--hairline)", background: "var(--bg)", color: "var(--ink)" }}>
     <div style={{ display: "flex", flexDirection: "column", gap: 12, padding: "0 6px" }}>
       <BrandLogo height={30} />
-      <div style={{ display: "flex", flexDirection: "column", gap: 2 }}><span style={{ fontSize: 15, fontWeight: 600, letterSpacing: "-0.01em" }}>CallingFlow</span><span style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--l-faint)" }}>ELT Corporate</span></div>
+      <div style={{ display: "flex", flexDirection: "column", gap: 2 }}><span style={{ fontSize: 15, fontWeight: 600, letterSpacing: "-0.01em" }}>Callflow</span><span style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--l-faint)" }}>ELT Corporate</span></div>
     </div>
     <nav aria-label="Workspace navigation" className="lg-nav" style={{ display: "flex", flexDirection: "column", gap: 2 }}>
       {(admin ? adminLinks : agentLinks).map(({ to, label, icon: I, end }) => (

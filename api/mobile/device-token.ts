@@ -1,16 +1,22 @@
-import { authenticatedAgent, issueDeviceToken, setCors } from "./_lib.js";
+import { route } from "../_lib/route.js";
+import { issueDeviceToken, phoneCaller } from "./_lib.js";
 
-// Called by the app (signed in with a normal Supabase session) to get a token the background worker can use, and by the
-// worker itself with its still-valid device token to roll it forward, so sync never expires while the agent stays active.
-export default async function handler(req: any, res: any) {
-  setCors(res);
-  if (req.method === "OPTIONS") return res.status(204).end();
-  if (req.method !== "POST") return res.status(405).json({ error: "Method not allowed" });
-  try {
-    const agent = await authenticatedAgent(req, { allowDeviceToken: true });
-    return res.status(200).json({ ok: true, agent_id: agent.id, ...issueDeviceToken(agent.id) });
-  } catch (error) {
-    const status = Number((error as any)?.statusCode) || 400;
-    return res.status(status).json({ error: error instanceof Error ? error.message : "Could not issue a device token." });
-  }
-}
+// Called by the signed-in app to get a token the background worker can use, and by the worker itself with its
+// still-valid device token to roll it forward, so sync never expires while the agent stays active.
+// DELETE: logout; bumps the agent's token version so every device token issued so far stops working.
+export default route({
+  POST: async (req) => {
+    const { db, agent } = await phoneCaller(req, { device: true });
+    return { ok: true, agent_id: agent.id, ...issueDeviceToken(agent.id, db.companyId, agent.device_token_version ?? 1) };
+  },
+  DELETE: async (req) => {
+    // A device token may renew itself but must never revoke: without `device` it is refused.
+    const { db, agent } = await phoneCaller(req, { evenIfPaused: true });
+    await db.query(`sales_agents?id=eq.${encodeURIComponent(agent.id)}`, {
+      method: "PATCH",
+      headers: { Prefer: "return=minimal" },
+      body: JSON.stringify({ device_token_version: (agent.device_token_version ?? 1) + 1 }),
+    });
+    return { ok: true };
+  },
+});

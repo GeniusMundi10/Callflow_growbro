@@ -24,3 +24,5 @@ design_handoff_lead_journey/
 test-results/
 playwright-report/
 
+# A client's staff list: names, emails and mobiles stay on this computer
+clients/*/team.csv

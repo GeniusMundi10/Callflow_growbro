@@ -1,60 +1,57 @@
-import { nativeCors } from "../_lib/nativeCors.js";
-import { tagContext } from "./_lib/callAnalytics.js";
+import { HttpError } from "../_lib/db.js";
+import { requireMember, type Member } from "../_lib/member.js";
+import { bodyOf, route } from "../_lib/route.js";
 
-// A person's decision about a CLIENT's derived state (see supabase/migrations/20261028140000_client_tag_overrides.sql).
+// A person's decision about a CLIENT's derived state (table client_tag_overrides).
 // body: { lead_key, op: "set_stage", value } | { lead_key, op: "resolve_objection", key } | { lead_key, op: "remove_service", key } | { lead_key, op: "reset", dimension, key? }
-// Allowed for an admin, or an active agent who has called this number.
+// Allowed for an owner or admin, or somebody who had a call with this customer or owns them (a manager: their team too).
 
-const STAGES = ["new", "qualified", "quoted", "negotiating", "nurturing", "won", "lost"];
 const KEY = /^[a-z0-9_]+$/;
+const TABLE = "client_tag_overrides";
 
-export default async function handler(req: any, res: any) {
-  if (nativeCors(req, res, "POST")) return;
-  res.setHeader("Cache-Control", "no-store");
-  if (req.method !== "POST") return res.status(405).json({ error: "Method not allowed" });
-  const authorization = String(req.headers?.authorization || "");
-  const accessToken = authorization.startsWith("Bearer ") ? authorization.slice(7).trim() : "";
-  if (!accessToken) return res.status(401).json({ error: "Authentication required" });
-  try {
-    const ctx = tagContext();
-    const json = async (path: string, init: RequestInit = {}) => (await ctx.request(path, { headers: { Accept: "application/json" }, ...init })).json();
-    const user = await json("/auth/v1/user", { headers: { Authorization: `Bearer ${accessToken}` } }) as { email?: string };
-    const email = user.email?.trim().toLowerCase();
-    if (!email) return res.status(403).json({ error: "CallingFlow account not found" });
-    const body = req.body ?? {};
+async function knowsClient(member: Member, leadKey: string) {
+  if (member.role === "owner" || member.role === "admin") return true;
+  const agents = new Set(member.agentId ? [member.agentId] : []);
+  if (member.role === "manager" && member.team) {
+    for (const agent of await member.db.query<Array<{ id: string }>>(`sales_agents?team=eq.${encodeURIComponent(member.team)}&select=id`)) agents.add(agent.id);
+  }
+  if (!agents.size) return false;
+  const theirs = `in.(${[...agents].map(encodeURIComponent).join(",")})`;
+  return (await member.db.query(`call_recordings?select=id&customer_key=eq.${leadKey}&agent_id=${theirs}&limit=1`)).length > 0
+    || (await member.db.query(`telephony_clients?select=id&phone_key=eq.${leadKey}&assigned_agent_id=${theirs}&limit=1`)).length > 0;
+}
+
+export default route({
+  POST: async (req) => {
+    const member = await requireMember(req, { write: true });
+    const body = bodyOf(req);
     const leadKey = String(body.lead_key ?? "");
-    if (!/^[0-9]{10}$/.test(leadKey)) return res.status(400).json({ error: "lead_key must be the customer's 10-digit number" });
+    if (!/^[0-9]{10}$/.test(leadKey)) throw new HttpError(400, "lead_key must be the customer's 10-digit number");
+    if (!(await knowsClient(member, leadKey))) throw new HttpError(403, "This client isn't yours, and you haven't called them.");
 
-    const adminEmail = (process.env.CALLINGFLOW_ADMIN_EMAIL || "priya.nair@eltcorporate.com").trim().toLowerCase();
-    if (!(email === adminEmail || email === "priya@mukku.ai")) {
-      const agent = (await json(`/rest/v1/sales_agents?select=full_name,active&email=eq.${encodeURIComponent(email)}&limit=1`) as { full_name: string; active: boolean }[])[0];
-      if (!agent?.active) return res.status(403).json({ error: "You cannot edit this client" });
-      const calls = await json(`/rest/v1/call_recordings?select=id&agent_name=eq.${encodeURIComponent(agent.full_name)}&or=(caller_number.like.*${leadKey},called_did.like.*${leadKey})&limit=1`) as unknown[];
-      if (!calls.length) return res.status(403).json({ error: "You have not called this client" });
-    }
-
-    const table = `/rest/v1/client_tag_overrides`;
-    const write = (dimension: string, tag_key: string, action: string) => ctx.request(`${table}?on_conflict=lead_key,dimension,tag_key`, {
+    const write = (dimension: string, tag_key: string, action: string) => member.db.query(`${TABLE}?on_conflict=lead_key,dimension,tag_key`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Prefer: "resolution=merge-duplicates,return=minimal" },
-      body: JSON.stringify({ lead_key: leadKey, dimension, tag_key, action, set_by: email, set_at: new Date().toISOString() }),
+      headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+      body: JSON.stringify({ lead_key: leadKey, dimension, tag_key, action, set_by: member.fullName, set_at: new Date().toISOString() }),
     });
-    const remove = (dimension: string, key?: string) => ctx.request(`${table}?lead_key=eq.${leadKey}&dimension=eq.${dimension}${key ? `&tag_key=eq.${key}` : ""}`, { method: "DELETE" });
+    const remove = (dimension: string, key?: string) => member.db.query(`${TABLE}?lead_key=eq.${leadKey}&dimension=eq.${dimension}${key ? `&tag_key=eq.${key}` : ""}`, { method: "DELETE" });
+    const tagKey = (value: unknown) => {
+      if (typeof value !== "string" || !KEY.test(value)) throw new HttpError(400, "Unknown tag");
+      return value;
+    };
 
     if (body.op === "set_stage") {
-      if (!STAGES.includes(body.value)) return res.status(400).json({ error: "Unknown stage" });
+      const stage = typeof body.value === "string" && KEY.test(body.value) ? body.value : "";
+      if (!stage || !(await member.db.query(`pipeline_stages?select=key&key=eq.${stage}&limit=1`)).length) throw new HttpError(400, "Unknown stage");
       await remove("stage"); // one manual stage per client
-      await write("stage", body.value, "set");
+      await write("stage", stage, "set");
     } else if (body.op === "resolve_objection" || body.op === "remove_service") {
-      if (typeof body.key !== "string" || !KEY.test(body.key)) return res.status(400).json({ error: "Unknown tag" });
-      await write(body.op === "resolve_objection" ? "objection" : "service_line", body.key, body.op === "resolve_objection" ? "resolve" : "remove");
+      await write(body.op === "resolve_objection" ? "objection" : "service_line", tagKey(body.key), body.op === "resolve_objection" ? "resolve" : "remove");
     } else if (body.op === "reset") {
-      if (!["stage", "objection", "service_line"].includes(body.dimension)) return res.status(400).json({ error: "Unknown dimension" });
-      if (body.key !== undefined && !KEY.test(String(body.key))) return res.status(400).json({ error: "Unknown tag" });
-      await remove(body.dimension, body.key);
-    } else return res.status(400).json({ error: "Unknown operation" });
-    return res.status(200).json({ ok: true });
-  } catch (error) {
-    return res.status(500).json({ error: error instanceof Error ? error.message : "Unable to save the change" });
-  }
-}
+      const dimension = String(body.dimension);
+      if (!["stage", "objection", "service_line"].includes(dimension)) throw new HttpError(400, "Unknown dimension");
+      await remove(dimension, body.key === undefined ? undefined : tagKey(body.key));
+    } else throw new HttpError(400, "Unknown operation");
+    return { ok: true };
+  },
+});

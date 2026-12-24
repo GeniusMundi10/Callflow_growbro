@@ -119,7 +119,7 @@ object AdbShell {
 
     /**
      * True if adbd's classic-tcpip listener is armed on OUR loopback port — i.e. `service.adb.tcp.port`
-     * equals [AppPreferences.getLoopbackAdbPort]. The property PERSISTS across adbd restarts (only a
+     * equals [loopbackPort]. The property PERSISTS across adbd restarts (only a
      * reboot clears it), so "armed but connect refused" means adbd is mid-restart and the port will come
      * back — worth waiting for instead of re-arming via Wireless Debugging.
      */
@@ -143,7 +143,15 @@ object AdbShell {
     }.getOrDefault(false)
 
     internal fun isLoopbackArmed(context: Context): Boolean =
-        getSystemProperty("service.adb.tcp.port") == AppPreferences(context).getLoopbackAdbPort().toString()
+        getSystemProperty("service.adb.tcp.port") == loopbackPort(context).toString()
+
+    /**
+     * The port to reach adbd on. Android has only one, so if another app built from this recorder armed it, use that one:
+     * arming our own number would take the port away from that app and restart adbd under its daemon.
+     */
+    private fun loopbackPort(context: Context): Int =
+        getSystemProperty("service.adb.tcp.port").toIntOrNull()?.takeIf(AppPreferences::isLoopbackPort)
+            ?: AppPreferences(context).getLoopbackAdbPort()
 
     /** Reads a system property via the hidden `SystemProperties.get` (reflection; public SDK-safe). */
     private fun getSystemProperty(key: String): String = runCatching {
@@ -328,7 +336,7 @@ object AdbShell {
      * this plain RSA-AUTH port. Holds no lock itself — callers order locks (heavy → monitor).
      */
     private fun connectLoopback(context: Context): Boolean {
-        val port = AppPreferences(context).getLoopbackAdbPort()
+        val port = loopbackPort(context)
         val mgr = AdbConnectionManager.getInstance(context)
         return connectBounded(context, "loopback tcpip :$port") { mgr.connect("127.0.0.1", port) }
             .also { if (it) AppLogger.i(TAG, "Connected over loopback tcpip :$port (works off-WiFi)") }
@@ -399,7 +407,7 @@ object AdbShell {
         // ensureConnected may itself have landed us on loopback already (nothing left to arm).
         if (connectLoopback(context)) return@synchronized true
 
-        val port = AppPreferences(context).getLoopbackAdbPort()
+        val port = loopbackPort(context)
         val mgr = AdbConnectionManager.getInstance(context)
         AppLogger.i(TAG, "Arming loopback tcpip on :$port (adbd will restart)…")
         // Fire the tcpip: arm WITHOUT blocking. adbd restarts on receiving the OPEN and kills this very

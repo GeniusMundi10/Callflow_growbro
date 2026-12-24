@@ -25,12 +25,12 @@ describe("leads", () => {
   });
 
   it("files a phone-synced outgoing call under the customer, not the agent's own mobile", () => {
-    const synced = { ...rec("s1", "+919218182011", "Saiansh Arora", "2026-10-21T11:52:00Z"), agent_number: "+919218182011", called_did: "+916378395335" };
-    const pbx = { ...rec("p1", "+918534072442", "Saiansh Arora", "2026-10-21T11:43:00Z"), agent_number: "+919218182011", called_did: "+911144454641" };
-    expect(customerNumber(synced)).toBe("+916378395335");
-    expect(customerNumber(pbx)).toBe("+918534072442");
-    const rows = buildLeadRows([synced, pbx, rec("x", "+919218182011", "Deepak", "2026-10-20T10:00:00Z")], [], [], ["9218182011"]);
-    expect(rows.map((row) => row.key)).toEqual(["6378395335", "8534072442"]); // the agent's own number is not a lead
+    const synced = { ...rec("s1", "+919210000011", "Aarush Arora", "2026-10-21T11:52:00Z"), agent_number: "+919210000011", called_did: "+916300000135" };
+    const pbx = { ...rec("p1", "+918500000142", "Aarush Arora", "2026-10-21T11:43:00Z"), agent_number: "+919210000011", called_did: "+911140000641" };
+    expect(customerNumber(synced)).toBe("+916300000135");
+    expect(customerNumber(pbx)).toBe("+918500000142");
+    const rows = buildLeadRows([synced, pbx, rec("x", "+919210000011", "Deepak", "2026-10-20T10:00:00Z")], [], [], ["9210000011"]);
+    expect(rows.map((row) => row.key)).toEqual(["6300000135", "8500000142"]); // the agent's own number is not a lead
   });
 
   it("only counts parseable follow-up dates up to the end of today (IST)", () => {

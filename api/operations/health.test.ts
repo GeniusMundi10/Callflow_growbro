@@ -19,13 +19,13 @@ describe("operations health endpoint", () => {
     await handler({ method: "POST", headers: {} }, res);
     expect(res.statusCode).toBe(405);
     expect(res.body).toEqual({ error: "Method not allowed" });
-    expect(res.headers["Cache-Control"]).toBe("no-store");
+    expect(res.headers["Cache-Control"]).toBe("no-store, max-age=0");
   });
 
-  it("requires an authenticated Admin session", async () => {
+  it("requires a signed-in person", async () => {
     const res = response();
     await handler({ method: "GET", headers: {} }, res);
-    expect(res.statusCode).toBe(403);
-    expect(res.body).toEqual({ error: "Admin access required" });
+    expect(res.statusCode).toBe(401);
+    expect(res.body).toEqual({ error: "Please sign in again." });
   });
 });

@@ -3,10 +3,8 @@
 import { App } from "@capacitor/app";
 import { Network } from "@capacitor/network";
 import { Capacitor } from "@capacitor/core";
+import { SUPABASE_KEY, SUPABASE_URL, accessTokenForData } from "./auth";
 import { emitAll, emitTopic, invalidateTable, queueCallChange, type Topic } from "./liveData";
-
-const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL as string | undefined) ?? "https://zdhhylubcwfycviccwdh.supabase.co";
-const SUPABASE_KEY = (import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined) ?? "sb_publishable_cscXIe_uZzpQfGrnwlaiDg_tKcrVLiw";
 
 type Row = Record<string, string | null | undefined>;
 
@@ -25,7 +23,6 @@ const TABLE_TOPIC: Record<string, Topic[]> = {
   telephony_routes: ["routes"],
   agent_call_preferences: ["prefs"],
   routing_change_requests: ["routing"],
-  callflow_zoho_calls: ["zoho"],
 };
 
 const FALLBACK_MS = 2 * 60 * 1000;
@@ -36,9 +33,13 @@ export function startRealtime() {
   let stopped = false;
   let closeSocket = () => {};
   // supabase-js (~55 KB gzip) is only needed for this socket, so it loads after first paint instead of in the entry bundle.
-  void import("@supabase/supabase-js").then(({ createClient }) => {
+  void import("@supabase/supabase-js").then(async ({ createClient }) => {
     if (stopped) return;
-    const client = createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: false, autoRefreshToken: false } });
+    // The socket asks for the token when it joins and on every heartbeat, so it follows the session's refreshes.
+    const client = createClient(SUPABASE_URL, SUPABASE_KEY, { accessToken: () => accessTokenForData().catch(() => null) });
+    // Wait for the token: a channel joined before it is known joins as anon, which receives no changes.
+    await client.realtime.setAuth();
+    if (stopped) return;
     let channel = client.channel("callingflow-live");
     for (const table of Object.keys(TABLE_TOPIC)) {
       channel = channel.on("postgres_changes", { event: "*", schema: "public", table }, () => {

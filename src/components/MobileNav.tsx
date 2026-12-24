@@ -1,7 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Link, matchPath, useLocation } from "react-router-dom";
+import { DotsThreeOutline } from "@phosphor-icons/react";
+import { Link, useLocation } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
-import { adminLinks, agentLinks } from "./Sidebar";
+import { SidePanel } from "../ledger/ui";
+import { isHere, linksFor, type NavItem } from "../routes/nav";
+
+const MORE: NavItem = { to: "", label: "More", icon: DotsThreeOutline };
 
 /** Floating pill bar (option 1c): one orange pill slides under the active item; its label expands. Maths in docs/03-mobile-nav-spec.md. */
 export function MobileNav() {
@@ -11,8 +15,13 @@ export function MobileNav() {
   const labels = useRef<(HTMLSpanElement | null)[]>([]);
   const [m, setM] = useState({ w: 0, tw: [] as number[] });
   const [ready, setReady] = useState(false);
-  const links = user?.role === "admin" ? adminLinks : agentLinks;
-  const active = Math.max(0, links.findIndex((l) => matchPath({ path: l.to, end: !!l.end }, pathname)));
+  const [more, setMore] = useState(false);
+  const all = user ? linksFor(user) : [];
+  // Five fit. A longer menu shows four and puts the rest behind "More"; today's single-company menu keeps all six.
+  const links = user?.workspace && all.length > 5 ? [...all.slice(0, 4), MORE] : all;
+  const rest = links.includes(MORE) ? all.slice(4) : [];
+  const here = (l: NavItem) => isHere(l, pathname);
+  const active = Math.max(0, links.findIndex((l) => (l === MORE ? rest.some(here) : here(l))));
 
   useLayoutEffect(() => {
     const el = bar.current;
@@ -51,11 +60,16 @@ export function MobileNav() {
       <span aria-hidden className="lg-pill" style={{ left, width: widths[active] }} />
       {links.map(({ to, label, short, icon: I }, i) => {
         const on = i === active;
-        return <Link key={to} to={to} aria-current={on ? "page" : undefined} aria-label={label} className="lg-pillitem" style={{ width: widths[i] }}>
+        const body = <>
           <I size={on ? 19 : 21} weight={on ? "fill" : "regular"} />
           <span ref={(el) => { labels.current[i] = el; }} style={{ maxWidth: on ? m.tw[i] : 0, marginLeft: on ? 7 : 0, opacity: on ? 1 : 0 }}>{short ?? label}</span>
-        </Link>;
+        </>;
+        const look = { "aria-current": on ? "page" as const : undefined, "aria-label": label, className: "lg-pillitem", style: { width: widths[i] } };
+        return to ? <Link key={to} to={to} {...look}>{body}</Link> : <button key="more" type="button" aria-expanded={more} onClick={() => setMore(true)} {...look}>{body}</button>;
       })}
     </nav>
+    <SidePanel open={more} onClose={() => setMore(false)} title="More">
+      <nav aria-label="More pages" className="lg-nav lg-morenav">{rest.map(({ to, label, icon: I, ...l }) => <Link key={to} to={to} aria-current={here({ to, label, icon: I, ...l }) ? "page" : undefined} onClick={() => setMore(false)}><I size={18} />{label}</Link>)}</nav>
+    </SidePanel>
   </div>;
 }

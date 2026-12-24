@@ -5,11 +5,15 @@ def keystorePropsFile = rootProject.file("keystore.properties")
 def keystoreProps = new Properties()
 if (keystorePropsFile.exists()) keystorePropsFile.withInputStream { keystoreProps.load(it) }
 
+// The only server this app accepts. Empty until the web address is known; scripts/build-app.mjs refuses to build then.
+def site = new groovy.json.JsonSlurper().parse(rootProject.file("../clients/dsk/company.json")).site ?: "address-not-set.invalid"
+
 android {
-    namespace = "com.geniusmundi10.salesflow"
+    namespace = "ai.growbro.callflow"
     compileSdk = rootProject.ext.compileSdkVersion
     defaultConfig {
-        applicationId "com.geniusmundi10.salesflow"
+        applicationId "ai.growbro.callflow.dsk" // never change it: phones would see a different app
+        buildConfigField "String", "API_BASE", "\"https://${site}\""
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 24
@@ -20,6 +24,11 @@ android {
              // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
+    }
+    buildFeatures { buildConfig true }
+    applicationVariants.configureEach { variant ->
+        variant.resValue "string", "package_name", variant.applicationId
+        variant.resValue "string", "custom_url_scheme", variant.applicationId
     }
     lint {
         // False positive: MainActivity extends Capacitor's BridgeActivity (an Activity), which lint cannot resolve.

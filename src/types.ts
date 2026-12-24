@@ -1,5 +1,6 @@
-import type { Team } from "./lib/registration";
-export type Role = "admin" | "sales_agent";
+import type { Workspace } from "./contracts/core";
+/** Which area of the app opens: company owners, admins and managers use "admin"; the exact role is in workspace.role. */
+export type Role = "admin" | "sales_agent" | "platform";
 
 export type Presence = "available" | "on_call" | "offline";
 
@@ -8,11 +9,15 @@ export interface User {
   name: string;
   email: string | null;
   role: Role;
-  /** HR/Ops users keep role "sales_agent" (same desk) but get Minutes of Meeting instead of sales analysis. */
-  team?: Team;
+  /** The key of their team (teams.key). Some teams get minutes instead of sales analysis. */
+  team?: string;
   status: "active" | "inactive";
   presence: Presence;
   avatarColor: string;
+  /** Company, role and switched-on modules, from my_context(). */
+  workspace: Workspace;
+  /** GrowBro staff who haven't entered their authenticator code in this session. */
+  needsSecondStep?: boolean;
 }
 
 export type NumberType = "website" | "agent";

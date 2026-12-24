@@ -36,6 +36,9 @@ class AppPreferences(context: Context) {
          */
         private const val LOOPBACK_PORT_MIN = 47000
         private const val LOOPBACK_PORT_MAX = 59999
+
+        /** Whether [port] can only have been armed by this recorder, in this app or in another one built from it. */
+        fun isLoopbackPort(port: Int) = port in LOOPBACK_PORT_MIN..LOOPBACK_PORT_MAX
     }
 
     /**
@@ -353,7 +356,7 @@ class AppPreferences(context: Context) {
      */
     fun getLoopbackAdbPort(): Int {
         val existing = getInt(Key.LOOPBACK_ADB_PORT, 0)
-        if (existing in LOOPBACK_PORT_MIN..LOOPBACK_PORT_MAX) return existing
+        if (isLoopbackPort(existing)) return existing
         val port = LOOPBACK_PORT_MIN + java.security.SecureRandom().nextInt(LOOPBACK_PORT_MAX - LOOPBACK_PORT_MIN + 1)
         setInt(Key.LOOPBACK_ADB_PORT, port)
         return port

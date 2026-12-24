@@ -1,23 +1,22 @@
 {
   "rewrites": [
-    { "source": "/((?!api(?:/|$)).*)", "destination": "/index.html" }
+    {
+      "source": "/((?!api(?:/|$)).*)",
+      "destination": "/index.html"
+    }
   ],
   "functions": {
     "api/analytics/**/*.ts": {
       "maxDuration": 120,
       "includeFiles": "node_modules/ffmpeg-static/ffmpeg*"
     },
-    "api/zoho/**/*.ts": {
-      "maxDuration": 60
+    "api/platform/**/*.ts": {
+      "maxDuration": 300
     }
   },
   "crons": [
     {
       "path": "/api/analytics/process-pending",
-      "schedule": "* * * * *"
-    },
-    {
-      "path": "/api/zoho/sync-pending",
       "schedule": "* * * * *"
     }
   ]

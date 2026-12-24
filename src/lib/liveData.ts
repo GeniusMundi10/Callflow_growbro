@@ -5,12 +5,12 @@ import { QueryClient, queryOptions } from "@tanstack/react-query";
 import { persistQueryClient } from "@tanstack/react-query-persist-client";
 import { createSyncStoragePersister } from "@tanstack/query-sync-storage-persister";
 
-export type Topic = "calls" | "routes" | "prefs" | "routing" | "zoho" | "agents" | "clients";
-const ALL_TOPICS: Topic[] = ["calls", "routes", "prefs", "routing", "zoho", "agents", "clients"];
+export type Topic = "calls" | "routes" | "prefs" | "routing" | "agents" | "clients";
+const ALL_TOPICS: Topic[] = ["calls", "routes", "prefs", "routing", "agents", "clients"];
 const DAY = 24 * 60 * 60 * 1000;
 const STATIC_STALE = 5 * 60 * 1000;
 const COALESCE_MS = 1200;
-const UNPERSISTED = new Set(["calls", "zohoCalls"]);
+const UNPERSISTED = new Set(["calls"]);
 
 // --- cache for near-static lookups (routes, history, clients, agents) -------------------------------
 export const queryClient = new QueryClient({ defaultOptions: { queries: { gcTime: DAY, retry: 1 } } });
@@ -20,7 +20,7 @@ try {
     queryClient,
     persister: createSyncStoragePersister({ storage: window.localStorage, key: "callingflow.cache.v1" }),
     maxAge: DAY,
-    // Call lists and their Zoho maps are large and change constantly; they keep their own small snapshot (peekCalls).
+    // Call lists are large and change constantly; they keep their own small snapshot (peekCalls).
     dehydrateOptions: { shouldDehydrateQuery: (query) => query.state.status === "success" && !UNPERSISTED.has(String(query.queryKey[0])) },
   });
 } catch {
@@ -56,11 +56,10 @@ const TABLE_KEYS: Record<string, string[]> = {
 
 /** Query keys each realtime topic refreshes. invalidateQueries refetches only what is on screen; the rest refetch on next view. */
 const TOPIC_QUERIES: Record<Topic, string[]> = {
-  calls: ["calls", "zohoCalls", "opsHealth", "leadCalls", "leadSignals"],
+  calls: ["calls", "opsHealth", "leadCalls", "leadSignals"],
   routes: ["routes"],
   prefs: ["callPreference"],
   routing: ["routingStatus", "priorityTargets"],
-  zoho: ["zohoCalls", "zohoList"],
   agents: ["agents"],
   clients: ["clients", "leadAssignments"],
 };

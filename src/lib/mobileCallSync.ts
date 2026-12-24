@@ -32,6 +32,8 @@ export type SyncItem = {
 };
 
 export type SetupStatus = {
+  /** The server this Android build talks to. */
+  apiBase?: string;
   queue?: SyncItem[];
   uploadedTotal?: number;
   pbxTotal?: number;
@@ -45,6 +47,8 @@ export type SetupStatus = {
   batteryExempt: boolean;
   tokenSaved: boolean;
   syncAll: boolean;
+  /** The company has no line yet and doesn't sync this phone's other calls. Missing in older app versions. */
+  nothingToSync?: boolean;
   agentId: string;
   lastRunMs: number;
   lastSummary: string;
@@ -73,7 +77,7 @@ type MobileCallSyncPlugin = {
   requestGroup(options: { group: PermissionGroup }): Promise<SetupStatus>;
   requestBatteryExemption(): Promise<SetupStatus>;
   openNotificationAccess(): Promise<SetupStatus>;
-  saveSyncConfig(options: { deviceToken: string; expiresAtMs: number; apiBase?: string; agentId: string }): Promise<SetupStatus>;
+  saveSyncConfig(options: { deviceToken: string; expiresAtMs: number; apiBase?: string; agentId: string; agreedAllCalls: boolean }): Promise<SetupStatus>;
   clearSyncConfig(): Promise<SetupStatus>;
   startBackgroundSync(): Promise<SetupStatus>;
   syncNow(): Promise<SetupStatus>;

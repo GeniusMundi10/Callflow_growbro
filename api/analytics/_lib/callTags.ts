@@ -1,4 +1,7 @@
-import { analysisModel, modelParams } from "./openaiModel.js";
+import { HttpError, type CompanyDb } from "../../_lib/db.js";
+import { companyBackground, type CompanyProfile } from "./companyProfile.js";
+import { analysisModel, modelParams, openAiFailure } from "./openaiModel.js";
+import { tokensOf, type ModelUsage } from "./usage.js";
 import { SKIP_NO_SPEECH, SKIP_TOO_SHORT, SKIP_UNCLEAR } from "./callFilter.js";
 
 // Call tags: a fixed vocabulary (table call_tag_defs, migration 20261028120000_call_tags) the model must pick from.
@@ -11,8 +14,8 @@ export interface TagDef { dimension: Dimension; key: string; label: string; desc
 export interface TagRow { dimension: Dimension; tag_key: string; note: string | null }
 export interface RawTags { callType?: unknown; serviceLines?: unknown; objections?: unknown; nextSteps?: unknown; leadActions?: unknown; serviceOther?: unknown; objectionOther?: unknown; confidence?: unknown }
 
-/** What the tagging code needs from the host: a Supabase REST call (service role) and the OpenAI key. */
-export interface TagContext { request: (path: string, init?: RequestInit) => Promise<Response>; openAiKey: string; onUsage?: (usage: { prompt_tokens?: number; completion_tokens?: number }) => void }
+/** What a model call needs besides the call itself. */
+export interface TagContext { openAiKey: string; profile: CompanyProfile; onTokens?: (tokens: number) => void }
 
 const keysOf = (defs: TagDef[], dimension: Dimension) => defs.filter((def) => def.dimension === dimension).map((def) => def.key);
 const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim().slice(0, 160) : null);
@@ -46,29 +49,13 @@ export function buildTagSchema(defs: TagDef[]) {
   };
 }
 
-// ELT's item master (Items Master - Final.xlsx), condensed to category -> the service_line tag it belongs to. Callers name these in Hinglish or loosely, so the model sees what we really sell.
-const SERVICE_CATALOGUE = `ELT's service catalogue, and the serviceLines tag each belongs to:
-- fssai: FSSAI basic registration, state/central licence, modification, annual return, consulting.
-- medical_device: MDR / CDSCO: importer registration, import endorsement, manufacturing and loan licence, non-sterile non-measuring (NSNM) devices, MD-42 selling and distribution, NPPA, investigational devices and testing, export certificates (FSC, non-conviction, market standing), USFDA and CE consulting.
-- cosmetics: COS-2 / COS-4A CDSCO registration, cosmetic manufacturing or loan licence, cosmetics testing.
-- bis: CRS / ISI certification and model inclusion, FMCS, Hallmark jeweller registration, product testing arrangements.
-- import_iec: GTA: IEC, RCMC, FEMA and customs consulting, AEO certification, Free Sales Certificate.
-- legal_metrology: LM consulting and notices, LMPC registration, LM director nomination, dealer / manufacturing licence, importer registration, model approval.
-- gst_company: Tax and accounts: accounting, MCA / ROC compliance, Pvt Ltd / LLP / MSME (Udyam) registration, DSC class 3, GST, income tax; also IPR (trademark, design, copyright, patent).
-- drug_wholesale: drug import (Form 40/41 overseas site, Form 8/10 import licence, dual-use NOC), drug manufacturing and wholesale / retail licence (State FDA).
-- iso_cert: ISO consulting.
-- epr: EPR for battery, e-waste and plastic waste (CPCB), environmental consulting.
-- other (say which in serviceOther): Agmark, GEM consulting, legal consulting and litigation, WPC ETA (telecom), Zoho software and services, Delhi Shop & Establishment / MCD trade licence, document attestation / apostille / translation, reimbursements.`;
-
-export function tagSystemPrompt(defs: TagDef[]) {
+export function tagSystemPrompt(defs: TagDef[], profile: CompanyProfile) {
   const section = (dimension: Dimension, title: string) => `${title}:\n${defs.filter((def) => def.dimension === dimension).map((def) => `- ${def.key}: ${def.description}`).join("\n")}`;
-  return `You tag calls for ELT Corporate, an Indian regulatory and licensing consultancy (FSSAI, medical device, cosmetics, BIS, import, Legal Metrology and similar services). The transcript may be English or Romanized Hinglish and may label speakers Speaker 1/Speaker 2. Use only the transcript; never invent facts. Return only the requested JSON.
+  return `You tag calls for ${profile.name}. The transcript may be English or Romanized Hinglish and may label speakers Speaker 1/Speaker 2. Use only the transcript; never invent facts. Return only the requested JSON.
 
 ${section("call_type", "callType (exactly one, the main nature of the call)")}
 
 ${section("service_line", "serviceLines (every service the call is about; an empty list for voicemail, silence or a wrong number)")}
-
-${SERVICE_CATALOGUE}
 
 ${section("objection", "objections (every objection or hesitation the customer raised; [\"none\"] when there was none)")}
 
@@ -77,7 +64,9 @@ ${section("next_step", "nextSteps (only what was actually agreed or promised on 
 ${hasActions(defs) ? `${section("lead_action", "leadActions (what the team should do to keep or win back this lead; independent of nextSteps)")}
 
 ` : ""}
-Rules: leadActions is about saving the lead. If the customer raised any objection or hesitation, or the call ended without a commitment, choose the action(s) most likely to keep the lead (price or a cheaper competitor: offer_discount or negotiate; unsure about process, eligibility or documents: educate; not ready now: nurture; requirement unclear: qualify). Use "none" only when the lead is won, was never a prospect (voicemail, wrong number, internal, an existing client's service request), or the customer clearly refused for a reason we cannot address. Telling these call types apart: wrong_number = misdialled or the wrong person; unrelated = nothing to do with ELT's business at all; not_interested = the right person who says they have no requirement or declines (use this, not wrong_number, whenever an ELT agent reached the intended customer and the customer said no). A short but genuine conversation about a requirement is NOT voicemail_silent. Use "other" only when nothing listed fits, and then say what you heard in serviceOther or objectionOther (a few words). confidence is 0 to 1 for the callType choice.`;
+Rules: leadActions is about saving the lead. If the customer raised any objection or hesitation, or the call ended without a commitment, choose the action(s) most likely to keep the lead (price or a cheaper competitor: offer_discount or negotiate; unsure about process, eligibility or documents: educate; not ready now: nurture; requirement unclear: qualify). Use "none" only when the lead is won, was never a prospect (voicemail, wrong number, internal, an existing client's service request), or the customer clearly refused for a reason we cannot address. Telling these call types apart: wrong_number = misdialled or the wrong person; unrelated = nothing to do with the company's business at all; not_interested = the right person who says they have no requirement or declines (use this, not wrong_number, whenever a company agent reached the intended customer and the customer said no). A short but genuine conversation about a requirement is NOT voicemail_silent. Use "other" only when nothing listed fits, and then say what you heard in serviceOther or objectionOther (a few words). confidence is 0 to 1 for the callType choice.
+
+${companyBackground(profile, true)}`;
 }
 
 /** Keeps only vocabulary keys, one call type, no duplicates, and the "none" / "no_followup" defaults. Returns null without a valid call type. */
@@ -127,27 +116,23 @@ export function skippedCallTags(reason: string | null | undefined): TagRow[] | n
     : null;
 }
 
-let defsCache: { at: number; defs: TagDef[] | null } | null = null;
-/** The active vocabulary, or null when the tables are not installed yet (so deploying before the migration is harmless). Cached for a minute. */
-export async function loadTagDefs(ctx: TagContext, now = Date.now()): Promise<TagDef[] | null> {
-  if (defsCache && now - defsCache.at < 60_000) return defsCache.defs;
+const defsCache = new Map<string, { at: number; defs: TagDef[] | null }>(); // by company: each has its own vocabulary
+/** The company's active vocabulary, or null when it has none (or it can't be read). Cached for a minute. */
+export async function loadTagDefs(db: CompanyDb, now = Date.now()): Promise<TagDef[] | null> {
+  const cached = defsCache.get(db.companyId);
+  if (cached && now - cached.at < 60_000) return cached.defs;
   let defs: TagDef[] | null = null;
   try {
-    const response = await ctx.request("/rest/v1/call_tag_defs?select=dimension,key,label,description&active=eq.true&order=dimension.asc,sort.asc", { headers: { Accept: "application/json" } });
-    const rows = (await response.json()) as TagDef[];
+    const rows = await db.query<TagDef[]>("call_tag_defs?select=dimension,key,label,description&active=eq.true&order=dimension.asc,sort.asc");
     defs = Array.isArray(rows) && rows.length ? rows.filter((row) => DIMENSIONS.includes(row.dimension)) : null;
   } catch { defs = null; }
-  defsCache = { at: now, defs };
+  defsCache.set(db.companyId, { at: now, defs });
   return defs;
 }
-export const resetTagDefsCache = () => { defsCache = null; };
+export const resetTagDefsCache = () => defsCache.clear();
 
 export interface TagInput { transcript: string; agentName?: string | null; direction?: string | null; summary?: string | null }
 
-/** Rough size of one tagging call, for the backfill's dry run: the prompt (~vocabulary) plus the transcript in, a small JSON out. */
-export function estimateTagTokens(transcriptChars: number) {
-  return { input: Math.ceil(Math.min(transcriptChars, MAX_TRANSCRIPT_CHARS) / 3.5) + 900, output: 90 };
-}
 const MAX_TRANSCRIPT_CHARS = 20_000;
 
 export async function classifyCall(ctx: TagContext, input: TagInput, defs: TagDef[], deadline: number): Promise<RawTags> {
@@ -161,55 +146,55 @@ export async function classifyCall(ctx: TagContext, input: TagInput, defs: TagDe
       ...modelParams(),
       response_format: buildTagSchema(defs),
       messages: [
-        { role: "system", content: tagSystemPrompt(defs) },
+        { role: "system", content: tagSystemPrompt(defs, ctx.profile) },
         { role: "user", content: `Agent=${input.agentName || "unknown"}; direction=${input.direction || "unknown"}.${input.summary ? `\nSummary: ${input.summary}` : ""}\n\nTranscript:\n${input.transcript.slice(0, MAX_TRANSCRIPT_CHARS)}` },
       ],
     }),
   });
-  if (!response.ok) throw new Error(`Call tagging failed (${response.status}): ${(await response.text()).slice(0, 300)}`);
-  const payload = (await response.json()) as { choices?: { message?: { content?: unknown } }[]; usage?: { prompt_tokens?: number; completion_tokens?: number } };
-  if (payload.usage) ctx.onUsage?.(payload.usage);
+  if (!response.ok) throw await openAiFailure("Call tagging", response);
+  const payload = (await response.json()) as { choices?: { message?: { content?: unknown } }[]; usage?: ModelUsage };
+  ctx.onTokens?.(tokensOf(payload.usage));
   const content = payload.choices?.[0]?.message?.content;
   if (typeof content !== "string") throw new Error("Tagging model returned no structured result");
   return JSON.parse(content) as RawTags;
 }
 
 /** Replaces the AI's tags for the recording (manual tags are never touched). */
-export async function saveAiTags(ctx: TagContext, recordingId: string, rows: TagRow[], confidence: number | null) {
-  await ctx.request(`/rest/v1/call_tags?recording_id=eq.${encodeURIComponent(recordingId)}&source=eq.ai`, { method: "DELETE" });
+export async function saveAiTags(db: CompanyDb, recordingId: string, rows: TagRow[], confidence: number | null) {
+  await db.query(`call_tags?recording_id=eq.${encodeURIComponent(recordingId)}&source=eq.ai`, { method: "DELETE" });
   if (!rows.length) return;
   const now = new Date().toISOString();
-  await ctx.request("/rest/v1/call_tags", {
+  await db.query("call_tags", {
     method: "POST",
-    headers: { "Content-Type": "application/json", Prefer: "return=minimal" },
+    headers: { Prefer: "return=minimal" },
     body: JSON.stringify(rows.map((row) => ({ recording_id: recordingId, dimension: row.dimension, tag_key: row.tag_key, source: "ai", note: row.note, confidence: row.dimension === "call_type" ? confidence : null, set_at: now }))),
   });
 }
 
-/** Tags one analysed call. Returns the saved rows, or null when tagging is not set up or the model gave no valid call type. Throws only on request errors: callers decide if that matters. */
-export async function tagCall(ctx: TagContext, recordingId: string, input: TagInput, deadline: number): Promise<TagRow[] | null> {
-  const defs = await loadTagDefs(ctx);
+/** Tags one analysed call. Returns the saved rows, or null when the company has no vocabulary or the model gave no valid call type. Throws only on request errors: callers decide if that matters. */
+export async function tagCall(db: CompanyDb, recordingId: string, input: TagInput, deadline: number, ctx: TagContext): Promise<TagRow[] | null> {
+  const defs = await loadTagDefs(db);
   if (!defs) return null;
   const raw = await classifyCall(ctx, input, defs, deadline);
   const rows = normalizeTags(raw, defs);
   if (!rows) return null;
   const confidence = typeof raw.confidence === "number" ? Math.max(0, Math.min(1, raw.confidence)) : null;
-  await saveAiTags(ctx, recordingId, rows, confidence);
+  await saveAiTags(db, recordingId, rows, confidence);
   return rows;
 }
 
 /** Manual edit of one dimension: replaces the person's rows for it. keys=null removes them, so the AI's tags show again. */
-export async function saveManualTags(ctx: TagContext, recordingId: string, dimension: Dimension, keys: string[] | null, editor: string, defs: TagDef[]) {
+export async function saveManualTags(db: CompanyDb, recordingId: string, dimension: Dimension, keys: string[] | null, editor: string, defs: TagDef[]) {
   const valid = new Set(keysOf(defs, dimension));
   const clean = keys === null ? null : [...new Set(keys)].filter((key) => valid.has(key));
-  if (clean && !clean.length) throw new Error("Choose at least one tag, or reset to the AI's tags");
-  if (dimension === "call_type" && clean && clean.length !== 1) throw new Error("A call has exactly one call type");
-  await ctx.request(`/rest/v1/call_tags?recording_id=eq.${encodeURIComponent(recordingId)}&dimension=eq.${dimension}&source=eq.manual`, { method: "DELETE" });
+  if (clean && !clean.length) throw new HttpError(400, "Choose at least one tag, or reset to the AI's tags");
+  if (dimension === "call_type" && clean && clean.length !== 1) throw new HttpError(400, "A call has exactly one call type");
+  await db.query(`call_tags?recording_id=eq.${encodeURIComponent(recordingId)}&dimension=eq.${dimension}&source=eq.manual`, { method: "DELETE" });
   if (!clean) return;
   const now = new Date().toISOString();
-  await ctx.request("/rest/v1/call_tags", {
+  await db.query("call_tags", {
     method: "POST",
-    headers: { "Content-Type": "application/json", Prefer: "return=minimal" },
+    headers: { Prefer: "return=minimal" },
     body: JSON.stringify(clean.map((key) => ({ recording_id: recordingId, dimension, tag_key: key, source: "manual", note: null, confidence: null, set_by: editor, set_at: now }))),
   });
 }

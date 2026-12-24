@@ -7,14 +7,19 @@ import {
 } from "react";
 import type { User } from "../types";
 import {
+  CONFIG_ERROR,
+  accessNotice,
   changePassword as changeSupabasePassword,
   peekStoredUser,
   restoreSession,
   signInWithPassword,
   signOut,
   startSessionKeeper,
+  subscribeUser,
+  watchOtherTabs,
 } from "../lib/auth";
 import { stopBackgroundSync } from "../lib/mobileBackground";
+import { Banner } from "../ledger/ui";
 
 interface AuthContextValue {
   user: User | null;
@@ -31,26 +36,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(() => peekStoredUser());
   const [loading, setLoading] = useState(() => peekStoredUser() === null);
 
+  // Sign-in, restore, refresh and sign-out all change the saved person, so it is the one thing to follow.
+  // Keep the same object when nothing changed, so nothing re-renders or re-runs for no reason.
   useEffect(() => {
-    let cancelled = false;
-    void restoreSession()
-      .then((result) => {
-        // Keep the same object when nothing changed, so nothing re-renders or re-runs for no reason.
-        if (!cancelled) setUser((current) => (current && result?.user && current.id === result.user.id && current.role === result.user.role && current.email === result.user.email ? current : result?.user ?? null));
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
+    const sync = () => {
+      const next = peekStoredUser();
+      setUser((current) => (JSON.stringify(current) === JSON.stringify(next) ? current : next));
+      // Ended by the server, not by the person: this phone must stop uploading too.
+      if (!next && accessNotice()) void stopBackgroundSync().catch(() => undefined);
     };
+    const stopListening = subscribeUser(sync);
+    // A reload drops everything the previous person's screens hold in memory.
+    const stopWatching = watchOtherTabs(() => window.location.reload());
+    void restoreSession().then(sync).finally(() => setLoading(false));
+    return () => { stopListening(); stopWatching(); };
   }, []);
 
-  const login = async (email: string, password: string) => {
-    const result = await signInWithPassword(email, password);
-    setUser(result.user);
-    return result.user;
-  };
+  const login = async (email: string, password: string) => (await signInWithPassword(email, password)).user;
 
   // Keep the login fresh while the app is open or resumed, so a session is never lost just because it sat idle.
   useEffect(() => (user ? startSessionKeeper() : undefined), [user]);
@@ -64,6 +66,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const changePassword = async (password: string) => {
     await changeSupabasePassword(password);
   };
+
+  if (CONFIG_ERROR) return <main className="lg-solo"><Banner tone="danger">{CONFIG_ERROR}</Banner></main>;
 
   return (
     <AuthContext.Provider value={{ user, loading, login, logout, changePassword }}>

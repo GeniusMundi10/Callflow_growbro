@@ -60,8 +60,9 @@ interface WebCallContextValue {
 export const WebCallContext = createContext<WebCallContextValue | null>(null);
 /** The dial-pad text changes on every keystroke, so it lives in its own context: typing re-renders only the dial pad. */
 export const DestinationContext = createContext<{ destination: string; setDestination: (value: string) => void } | null>(null);
-const WSS_SERVER = "wss://telephone.eltcorporate.com:8089/ws";
-const SIP_DOMAIN = "telephone.eltcorporate.com";
+// The phone server, set per build. Nobody has a browser line until one is set up, so an empty value is never dialled.
+const SIP_DOMAIN = (import.meta.env.VITE_SIP_DOMAIN as string | undefined) ?? "";
+const WSS_SERVER = `wss://${SIP_DOMAIN}:8089/ws`;
 const WEBRTC_LOCK_TTL_MS = 15000;
 
 function normalizeDialTarget(value: string) {

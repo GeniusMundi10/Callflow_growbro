@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { normalizeWebsiteNumber, replacePrimaryAgent } from "./routing";
 import { createRoutingChangeRequest, priorityTargetsQuery, routingStatusQuery, updateRouteWebsiteNumber, type LiveRoute, type LiveAgent } from "./telephony";
 import { queryClient } from "./liveData";
+vi.mock("./auth", () => ({ SUPABASE_URL: "https://project.test", SUPABASE_KEY: "public", accessTokenForData: async () => "token" }));
 const targets = [{ agent_id: "old", ring_seconds: 20, enabled: true }, { agent_id: "new", ring_seconds: 15, enabled: true }, { agent_id: "third", ring_seconds: 30, enabled: true }];
 afterEach(() => vi.unstubAllGlobals());
 describe("routing reassignment", () => {
@@ -16,11 +17,11 @@ describe("routing reassignment", () => {
   });
 });
 describe("website number display mapping", () => {
-  it.each(["9218182012", "+91 9218182012", "91-9218182012"])("normalizes %s", (value) => expect(normalizeWebsiteNumber(value)).toBe("+919218182012"));
-  it("supports landlines and blanks", () => { expect(normalizeWebsiteNumber("1144454640")).toBe("+911144454640"); expect(normalizeWebsiteNumber("")).toBeNull(); });
-  it("rejects malformed input", () => expect(() => normalizeWebsiteNumber("abcd9218182012")).toThrow());
+  it.each(["9210000012", "+91 9210000012", "91-9210000012"])("normalizes %s", (value) => expect(normalizeWebsiteNumber(value)).toBe("+919210000012"));
+  it("supports landlines and blanks", () => { expect(normalizeWebsiteNumber("1140000640")).toBe("+911140000640"); expect(normalizeWebsiteNumber("")).toBeNull(); });
+  it("rejects malformed input", () => expect(() => normalizeWebsiteNumber("abcd9210000012")).toThrow());
   it("patches only display metadata, never forwarding or agent ownership", async () => {
-    const fetcher = vi.fn<typeof fetch>(async () => new Response(null, { status: 204 }));vi.stubGlobal("fetch", fetcher);
+    const fetcher = vi.fn<typeof fetch>(async () => new Response(JSON.stringify([{ id: "route" }])));vi.stubGlobal("fetch", fetcher);
     await updateRouteWebsiteNumber("route", "7669066813");expect(JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body))).toEqual({ website_number: "+917669066813" });
   });
 });

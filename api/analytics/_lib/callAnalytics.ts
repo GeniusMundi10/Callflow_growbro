@@ -3,12 +3,14 @@ import { toWav16k } from "./audioConvert.js";
 import { decodeWav } from "./wav.js";
 import { convertLinesGuarded } from "./hinglish.js";
 import { transcribeInPieces, type PieceSource } from "./scribeLong.js";
-import { ELT_CONTEXT } from "./eltContext.js";
+import { HttpError, type CompanyDb } from "../../_lib/db.js";
+import { companyBackground, loadCompanyProfile, type CompanyProfile } from "./companyProfile.js";
+import { recordTokens, recordUsage, tokensOf } from "./usage.js";
 import { analyzeMinutes, type Minutes } from "./minutes.js";
 import { isGarbled, skipBeforeTranscribe, skipForSilence, SKIP_UNREADABLE } from "./callFilter.js";
-import { analysisModel, modelParams } from "./openaiModel.js";
+import { analysisModel, modelParams, openAiFailure } from "./openaiModel.js";
 import { buildKeyterms, fetchScribe, scribePiece, scribeResult, submitScribe } from "./elevenLabs.js";
-import { loadTagDefs, saveAiTags, skippedCallTags, tagCall, type TagContext } from "./callTags.js";
+import { loadTagDefs, saveAiTags, skippedCallTags, tagCall } from "./callTags.js";
 
 const DEFAULT_BUCKET = "call-recordings";
 const ANALYSIS_TABLE = "telephony_call_analyses";
@@ -19,6 +21,7 @@ type AnyRecord = Record<string, any>;
 export const MAX_ANALYTICS_ATTEMPTS = 3;
 export const RETRY_BACKOFF_MINUTES = [2, 10];
 export const CONFIG_RETRY_MINUTES = 30;
+export const SKIP_AI_OFF = "AI is switched off for this team's calls.";
 
 /** Thrown by transcribe() when the audio holds no speech: saved as a skipped result, not a failure. */
 export class SkippedCall extends Error {
@@ -73,12 +76,6 @@ export function nextRetryAt(failures: number, configError: boolean, now = Date.n
   const minutes = configError ? CONFIG_RETRY_MINUTES : RETRY_BACKOFF_MINUTES[Math.min(failures, RETRY_BACKOFF_MINUTES.length) - 1];
   return new Date(now + minutes * 60 * 1000).toISOString();
 }
-export function analysisRetryDue(row: AnyRecord, now = Date.now()) {
-  if (row.analysis_status === "processing" || row.analysis_status === "completed") return false;
-  if (Number(row.consecutive_failures ?? row.processing_attempts ?? 0) >= MAX_ANALYTICS_ATTEMPTS) return false;
-  return !row.next_attempt_at || new Date(row.next_attempt_at).getTime() <= now;
-}
-
 export type CallAnalysis = {
   customerName: string | null;
   companyName: string | null;
@@ -107,7 +104,7 @@ export type CallAnalysis = {
   improvementAreas: string[] | null;
   recommendedActionables: Array<"quotation" | "send_information" | "demand_information" | "meeting" | "callback"> | null;
   agentSpeaker: string; // "Speaker 1".."Speaker 4", or "unknown"
-  agentName?: string | null; // the name the ELT agent gives for themselves ("this is Rahul from ELT"); null when never said
+  agentName?: string | null; // the name the company's agent gives for themselves; null when never said
 };
 
 /** "Speaker 2:" lines become "<agent name>:" and "Customer:". Left as they are when the transcript has no speaker labels or the model could not tell which speaker is the agent. */
@@ -248,31 +245,10 @@ export function computeEfficacy(evaluations: MetricEvaluation[]): ComputedEffica
   return { evaluations: normalized, rawScore, maxPossible, compositeScore: Math.round(compositeScore * 10) / 10, mandatorySubscore: Math.round(mandatorySubscore * 10) / 10, optionalSubscore: Math.round(optionalSubscore * 10) / 10, penaltyApplied, passedGate, mandatoryAllHit, optionalHitRate: Math.round(optionalHitRate * 1000) / 1000, negativeFlagCount, gateReasoning: passedGate ? "Passed: mandatory metrics were handled, no negative flags were detected, and optional performance met the threshold." : `Failed gate: ${reasons.join("; ") || "insufficient applicable evidence"}.`, efficacyStatus };
 }
 
-function config() {
-  const supabaseUrl = process.env.CALLINGFLOW_SUPABASE_URL || process.env.SUPABASE_URL;
-  const serviceKey = process.env.CALLINGFLOW_SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY;
-  const openAiKey = process.env.OPENAI_API_KEY;
-  if (!supabaseUrl || !serviceKey) throw new Error("CallingFlow Supabase server secrets are not configured");
-  if (!openAiKey) throw new Error("OPENAI_API_KEY is required on the server");
-  return { supabaseUrl: supabaseUrl.replace(/\/$/, ""), serviceKey, openAiKey };
-}
-
-function supabaseHeaders(serviceKey: string, json = false): Record<string, string> {
-  return {
-    apikey: serviceKey,
-    Authorization: `Bearer ${serviceKey}`,
-    ...(json ? { "Content-Type": "application/json" } : {}),
-  };
-}
-
-async function supabaseRequest(path: string, init: RequestInit = {}) {
-  const { supabaseUrl, serviceKey } = config();
-  const response = await fetch(`${supabaseUrl}${path}`, {
-    ...init,
-    headers: { ...supabaseHeaders(serviceKey), ...(init.headers || {}) },
-  });
-  if (!response.ok) throw new Error(`Supabase request failed (${response.status}): ${(await response.text()).slice(0, 500)}`);
-  return response;
+function openAiKey() {
+  const key = process.env.OPENAI_API_KEY;
+  if (!key) throw new Error("OPENAI_API_KEY is required on the server");
+  return key;
 }
 
 function validUuid(value: string) {
@@ -280,7 +256,7 @@ function validUuid(value: string) {
 }
 
 function validStoragePath(value: string) {
-  return value.length > 0 && value.length <= 1024 && !value.startsWith("/") && !value.includes("..") && !/[\u0000-\u001f]/.test(value);
+  return value.length > 0 && value.length <= 1024 && !value.startsWith("/") && !value.split("/").includes("..") && !/[\u0000-\u001f]/.test(value);
 }
 
 export function validateRecordingId(value: unknown): string {
@@ -288,72 +264,64 @@ export function validateRecordingId(value: unknown): string {
   return value;
 }
 
-async function getRecording(recordingId: string): Promise<AnyRecord> {
-  const response = await supabaseRequest(`/rest/v1/call_recordings?id=eq.${encodeURIComponent(recordingId)}&select=*&limit=1`, { headers: { Accept: "application/json" } });
-  const rows = await response.json() as AnyRecord[];
-  const recording = rows[0];
-  if (!recording) throw new Error("Recording not found");
-  if (recording.upload_status !== "uploaded") throw new Error("Recording is not uploaded yet");
+async function getRecording(db: CompanyDb, recordingId: string): Promise<AnyRecord> {
+  const [recording] = await db.query<AnyRecord[]>(`call_recordings?id=eq.${encodeURIComponent(recordingId)}&select=*&limit=1`);
+  if (!recording) throw new HttpError(404, "Recording not found");
+  if (recording.upload_status !== "uploaded") throw new HttpError(409, "Recording is not uploaded yet");
   const explicitStatus = String(recording.call_status || recording.disposition || "").toUpperCase();
   const legacyAnswered = !recording.answered_at && !explicitStatus && Number(recording.size_bytes || 0) > 44;
-  if (!recording.answered_at && !["ANSWERED"].includes(explicitStatus) && !legacyAnswered) throw new Error("Only answered calls are analyzed");
+  if (!recording.answered_at && !["ANSWERED"].includes(explicitStatus) && !legacyAnswered) throw new HttpError(409, "Only answered calls are analyzed");
   const bucket = recording.storage_bucket || DEFAULT_BUCKET;
   const storagePath = recording.storage_path;
-  if (bucket !== DEFAULT_BUCKET || typeof storagePath !== "string" || !validStoragePath(storagePath)) throw new Error("Recording has no valid private storage path");
-  if ((recording.size_bytes ?? 0) <= 44) throw new Error("Recording audio is empty");
+  if (bucket !== DEFAULT_BUCKET || typeof storagePath !== "string" || !validStoragePath(storagePath)) throw new HttpError(409, "Recording has no valid private storage path");
+  if ((recording.size_bytes ?? 0) <= 44) throw new HttpError(409, "Recording audio is empty");
   return { ...recording, storage_bucket: bucket, storage_path: storagePath };
 }
 
-async function getExistingAnalysis(recordingId: string): Promise<AnyRecord | null> {
-  const response = await supabaseRequest(`/rest/v1/${ANALYSIS_TABLE}?recording_id=eq.${encodeURIComponent(recordingId)}&select=*&limit=1`, { headers: { Accept: "application/json" } });
-  const rows = await response.json() as AnyRecord[];
+export async function getAnalysis(db: CompanyDb, recordingId: string): Promise<AnyRecord | null> {
+  validateRecordingId(recordingId);
+  const rows = await db.query<AnyRecord[]>(`${ANALYSIS_TABLE}?recording_id=eq.${encodeURIComponent(recordingId)}&select=*&limit=1`);
   return rows[0] || null;
 }
 
-async function upsertAnalysis(values: AnyRecord) {
-  const { serviceKey } = config();
-  const response = await supabaseRequest(`/rest/v1/${ANALYSIS_TABLE}?on_conflict=recording_id`, {
+async function upsertAnalysis(db: CompanyDb, values: AnyRecord): Promise<AnyRecord> {
+  const rows = await db.query<AnyRecord[]>(`${ANALYSIS_TABLE}?on_conflict=recording_id`, {
     method: "POST",
-    headers: { ...supabaseHeaders(serviceKey, true), Prefer: "resolution=merge-duplicates,return=representation" },
+    headers: { Prefer: "resolution=merge-duplicates,return=representation" },
     body: JSON.stringify({ ...values, updated_at: new Date().toISOString() }),
   });
-  const rows = await response.json() as AnyRecord[];
   return rows[0] || values;
 }
 
-async function claimAnalysis(recordingId: string, attempts: number) {
-  const { serviceKey } = config();
-  const response = await supabaseRequest(`/rest/v1/${ANALYSIS_TABLE}?recording_id=eq.${encodeURIComponent(recordingId)}&analysis_status=in.(pending,failed)&locked_at=is.null`, {
+/** PATCH of one call's analysis row; returns the rows that matched. */
+async function patchAnalysis(db: CompanyDb, recordingId: string, filter: string, values: AnyRecord): Promise<AnyRecord[]> {
+  return db.query<AnyRecord[]>(`${ANALYSIS_TABLE}?recording_id=eq.${encodeURIComponent(recordingId)}${filter}`, {
     method: "PATCH",
-    headers: { ...supabaseHeaders(serviceKey, true), Prefer: "return=representation" },
-    body: JSON.stringify({
-      transcript_status: "processing",
-      analysis_status: "processing",
-      analysis_error: null,
-      processing_attempts: attempts,
-      next_attempt_at: null,
-      locked_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    }),
+    headers: { Prefer: "return=representation" },
+    body: JSON.stringify({ updated_at: new Date().toISOString(), ...values }),
   });
-  const rows = await response.json() as AnyRecord[];
+}
+
+async function claimAnalysis(db: CompanyDb, recordingId: string, attempts: number) {
+  const rows = await patchAnalysis(db, recordingId, "&analysis_status=in.(pending,failed)&locked_at=is.null", {
+    transcript_status: "processing",
+    analysis_status: "processing",
+    analysis_error: null,
+    processing_attempts: attempts,
+    next_attempt_at: null,
+    locked_at: new Date().toISOString(),
+  });
   return rows[0] || null;
 }
 
-async function claimScoringBackfill(recordingId: string, attempts: number) {
-  const { serviceKey } = config();
-  const response = await supabaseRequest(`/rest/v1/${ANALYSIS_TABLE}?recording_id=eq.${encodeURIComponent(recordingId)}&analysis_status=eq.completed&transcript_status=eq.completed&metric_evaluations=is.null&locked_at=is.null`, {
-    method: "PATCH",
-    headers: { ...supabaseHeaders(serviceKey, true), Prefer: "return=representation" },
-    body: JSON.stringify({ analysis_status: "processing", analysis_error: null, processing_attempts: attempts, locked_at: new Date().toISOString(), updated_at: new Date().toISOString() }),
-  });
-  const rows = await response.json() as AnyRecord[];
+async function claimScoringBackfill(db: CompanyDb, recordingId: string, attempts: number) {
+  const rows = await patchAnalysis(db, recordingId, "&analysis_status=eq.completed&transcript_status=eq.completed&metric_evaluations=is.null&locked_at=is.null", { analysis_status: "processing", analysis_error: null, processing_attempts: attempts, locked_at: new Date().toISOString() });
   return rows[0] || null;
 }
 
-async function downloadRecording(recording: AnyRecord) {
-  const path = recording.storage_path.split("/").map((part: string) => encodeURIComponent(part)).join("/");
-  const response = await supabaseRequest(`/storage/v1/object/${encodeURIComponent(recording.storage_bucket)}/${path}`);
+async function downloadRecording(db: CompanyDb, recording: AnyRecord) {
+  const response = await db.download(recording.storage_bucket, recording.storage_path);
+  if (!response.ok) throw new Error(`Recording download failed (${response.status})`);
   const bytes = new Uint8Array(await response.arrayBuffer());
   if (bytes.length < 256) throw new Error("Downloaded recording is empty");
   return { bytes, contentType: response.headers.get("content-type") || "audio/wav", filename: recording.filename || "call.wav" };
@@ -363,12 +331,12 @@ async function downloadRecording(recording: AnyRecord) {
  * Latin-script Hinglish for lines that have Hindi/Urdu script. The model only changes the script (reasoning off, the most repeatable
  * setting; Luna accepts no temperature). hinglish.ts checks every line afterwards and keeps the original when a line fails the check.
  */
-async function romanizeLines(lines: string[], deadline: number): Promise<string[] | null> {
-  const { openAiKey } = config();
+async function romanizeLines(lines: string[], deadline: number, onTokens?: (tokens: number) => void): Promise<string[] | null> {
+  const key = openAiKey();
   const response = await fetch("https://api.openai.com/v1/chat/completions", {
     method: "POST",
     signal: requestSignal(deadline),
-    headers: { Authorization: `Bearer ${openAiKey}`, "Content-Type": "application/json" },
+    headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
     body: JSON.stringify({
       model: analysisModel(),
       ...modelParams("none"),
@@ -379,11 +347,13 @@ async function romanizeLines(lines: string[], deadline: number): Promise<string[
     }),
   });
   if (!response.ok) throw new Error(`Hinglish conversion failed (${response.status})`);
-  const content = ((await response.json()) as AnyRecord).choices?.[0]?.message?.content;
+  const payload = (await response.json()) as AnyRecord;
+  onTokens?.(tokensOf(payload.usage));
+  const content = payload.choices?.[0]?.message?.content;
   return typeof content === "string" ? content.replace(/[\u0964\u0965]/g, ".").split("\n").map((line) => line.trim()) : null; // the model sometimes keeps the Devanagari full stop
 }
 
-export const convertToHinglish = (texts: string[], deadline = Date.now() + RUN_BUDGET_MS) => convertLinesGuarded(texts, (lines) => romanizeLines(lines, deadline));
+export const convertToHinglish = (texts: string[], deadline = Date.now() + RUN_BUDGET_MS, onTokens?: (tokens: number) => void) => convertLinesGuarded(texts, (lines) => romanizeLines(lines, deadline, onTokens));
 
 interface TranscriptionResult {
   text: string;
@@ -422,11 +392,18 @@ export async function decodeAudio(file: { bytes: Uint8Array; filename: string })
   return { decoded, seconds };
 }
 
-/** ElevenLabs' words -> "Speaker N:" lines in Latin-script Hinglish. The whole call is one piece, so there is never a hand-over (no deadline for it). */
-async function finishTranscript(got: { words: any[]; language: string | null }, deadline: number): Promise<TranscriptionResult> {
+/**
+ * ElevenLabs' words -> "Speaker N:" lines in Latin-script Hinglish. The whole call is one piece, so there is never a hand-over (no deadline for it).
+ * The minutes are counted here, as soon as a transcript arrives and before the row can say it is transcribed: once per recording, and once more each time somebody asks for a new transcription.
+ */
+async function finishTranscript(db: CompanyDb, recording: AnyRecord, got: { words: any[]; language: string | null }, deadline: number): Promise<TranscriptionResult> {
+  const seconds = got.words.reduce((longest, word) => Math.max(longest, Number(word[2]) || 0), Number(recording.duration_seconds) || 0);
+  await recordUsage(db, "transcription", recording.usage_key ?? recording.id, seconds / 60, "minute");
+  let tokens = 0;
   // seconds is 1: a single plan piece (planPieces keeps every word of a last piece: keepTo = Infinity).
-  const source: PieceSource = { seconds: 1, signature: "scribe3:whole", wav: () => ({ bytes: new Uint8Array(), contentType: "audio/wav", filename: "whole" }), transcribe: async () => got, convert: (texts) => convertToHinglish(texts, deadline) };
+  const source: PieceSource = { seconds: 1, signature: "scribe3:whole", wav: () => ({ bytes: new Uint8Array(), contentType: "audio/wav", filename: "whole" }), transcribe: async () => got, convert: (texts) => convertToHinglish(texts, deadline, (used) => { tokens += used; }) };
   const outcome = await transcribeInPieces(source, null, Number.POSITIVE_INFINITY);
+  await recordTokens(db, recording.id, "script", tokens);
   if (!outcome.done) throw new Error("ElevenLabs transcription returned an empty transcript"); // unreachable
   return { text: outcome.text, language: outcome.language, duration: null };
 }
@@ -439,35 +416,35 @@ const waitFor = (checkpoint: ScribeJob, nextAt: number): TranscriptionResult => 
  * /api/analytics/elevenlabs-webhook has stored the words (or, if the webhook never comes, once the result can be fetched by id).
  * Client-side chunking (scribeChunks.ts / scribeLong.ts) is kept for a provider without its own long-audio handling; here it only adds billed overlap.
  */
-async function transcribe(recording: AnyRecord, checkpoint: AnyRecord | null | undefined, deadline: number, checks = true): Promise<TranscriptionResult> {
+async function transcribe(db: CompanyDb, recording: AnyRecord, companyTerms: () => Promise<string[]>, checkpoint: AnyRecord | null | undefined, deadline: number, checks = true): Promise<TranscriptionResult> {
   // A job is already with ElevenLabs: collect it (no download, no new upload, no new bill).
   if (checkpoint?.v === "scribe-async" && typeof checkpoint.job === "string") {
     const job = checkpoint as ScribeJob;
-    if (job.words) return finishTranscript({ words: job.words, language: job.language ?? null }, deadline);
+    if (job.words) return finishTranscript(db, recording, { words: job.words, language: job.language ?? null }, deadline);
     const age = Date.now() - job.at;
     const expired = age >= SCRIBE_GIVE_UP_MS;
     if (job.id && age >= SCRIBE_FIRST_CHECK_MS) {
       const got = await fetchScribe(job.id, requestSignal(deadline)).catch((error) => { if (expired) return null; throw error; });
-      if (got) return finishTranscript(got, deadline);
+      if (got) return finishTranscript(db, recording, got, deadline);
     }
     // checkpoint: null drops the dead job, so the next try sends the audio again.
     if (expired) throw Object.assign(new Error("ElevenLabs transcription did not finish in time"), { checkpoint: null });
     return waitFor(job, age < SCRIBE_FIRST_CHECK_MS ? job.at + SCRIBE_FIRST_CHECK_MS : Date.now() + SCRIBE_RECHECK_MS);
   }
-  const file = await downloadRecording(recording);
+  const file = await downloadRecording(db, recording);
   // First run only (no saved progress): a WAV with no speech is not worth a transcription call. Other formats and unreadable WAVs go on to ElevenLabs.
   if (checks && !checkpoint && file.filename.toLowerCase().endsWith(".wav")) {
     let reason: string | null = null;
     try { const wav = decodeWav(file.bytes); reason = skipForSilence(wav.samples, wav.sampleRate); } catch { /* ElevenLabs reports unreadable audio */ }
     if (reason) throw new SkippedCall(reason);
   }
-  const keyterms = buildKeyterms(recording.agent_name);
+  const keyterms = buildKeyterms(await companyTerms(), recording.agent_name);
   const original = { bytes: file.bytes, contentType: file.contentType, filename: file.filename };
-  if (!webhookConfigured()) return finishTranscript(await scribePiece(original, requestSignal(deadline, 95_000), keyterms), deadline);
+  if (!webhookConfigured()) return finishTranscript(db, recording, await scribePiece(original, requestSignal(deadline, 95_000), keyterms), deadline);
   const job: ScribeJob = { v: "scribe-async", job: randomUUID(), at: Date.now() };
-  await patchAnalysis(recording.id, "", { transcription_checkpoint: job }); // saved BEFORE sending, so the webhook can never arrive too early
+  await patchAnalysis(db, recording.id, "", { transcription_checkpoint: job }); // saved BEFORE sending, so the webhook can never arrive too early
   try {
-    const sent = await submitScribe(original, requestSignal(deadline, 95_000), keyterms, { recording_id: recording.id, job: job.job });
+    const sent = await submitScribe(original, requestSignal(deadline, 95_000), keyterms, { company_id: db.companyId, recording_id: recording.id, job: job.job });
     return waitFor({ ...job, ...sent }, job.at + SCRIBE_FIRST_CHECK_MS);
   } catch (error) {
     // Rejected (or never sent): forget the job. No answer at all: keep it, ElevenLabs may have the file and still deliver.
@@ -476,60 +453,49 @@ async function transcribe(recording: AnyRecord, checkpoint: AnyRecord | null | u
   }
 }
 
-async function patchAnalysis(recordingId: string, filter: string, values: AnyRecord): Promise<AnyRecord[]> {
-  const response = await supabaseRequest(`/rest/v1/${ANALYSIS_TABLE}?recording_id=eq.${encodeURIComponent(recordingId)}${filter}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json", Prefer: "return=representation" },
-    body: JSON.stringify({ ...values, updated_at: new Date().toISOString() }),
-  });
-  return await response.json() as AnyRecord[];
-}
-
 const jobFilter = (job: string) => `&transcription_checkpoint->>job=eq.${encodeURIComponent(job)}`;
 
-/** A delivered result makes the row runnable at once. Never takes the lock from a running worker. */
-async function releaseDelivered(recordingId: string, job: string) {
-  const rows = await patchAnalysis(recordingId, `${jobFilter(job)}&analysis_status=in.(pending,failed)`, { analysis_status: "pending", analysis_error: null, next_attempt_at: null, locked_at: null });
-  if (rows.length) await pushJob(recordingId);
+/** A delivered result makes the row runnable at once (the minute job picks it up). Never takes the lock from a running job. */
+async function releaseDelivered(db: CompanyDb, recordingId: string, job: string) {
+  await patchAnalysis(db, recordingId, `${jobFilter(job)}&analysis_status=in.(pending,failed)`, { analysis_status: "pending", analysis_error: null, next_attempt_at: null, locked_at: null });
 }
 
 /** End of a run that is waiting for ElevenLabs: unlock the row until nextAt. Conditional, so it never overwrites a result the webhook delivered meanwhile. */
-async function saveWaiting(recordingId: string, waiting: { checkpoint: ScribeJob; nextAt: number }) {
+async function saveWaiting(db: CompanyDb, recordingId: string, waiting: { checkpoint: ScribeJob; nextAt: number }) {
   const { job } = waiting.checkpoint;
-  const rows = await patchAnalysis(recordingId, `${jobFilter(job)}&transcription_checkpoint->>words=is.null`, { transcription_checkpoint: waiting.checkpoint, transcript_status: "pending", analysis_status: "pending", analysis_error: null, locked_at: null, next_attempt_at: new Date(waiting.nextAt).toISOString() });
+  const rows = await patchAnalysis(db, recordingId, `${jobFilter(job)}&transcription_checkpoint->>words=is.null`, { transcription_checkpoint: waiting.checkpoint, transcript_status: "pending", analysis_status: "pending", analysis_error: null, locked_at: null, next_attempt_at: new Date(waiting.nextAt).toISOString() });
   if (rows[0]) return rows[0];
-  const current = await getExistingAnalysis(recordingId);
-  if (current?.transcription_checkpoint?.job !== job) return current; // the job was ended elsewhere (error webhook)
-  const released = await patchAnalysis(recordingId, jobFilter(job), { analysis_status: "pending", transcript_status: "pending", analysis_error: null, next_attempt_at: null, locked_at: null });
-  await pushJob(recordingId);
+  const current = await getAnalysis(db, recordingId);
+  if (current?.transcription_checkpoint?.job !== job) return current!; // the job was ended elsewhere (error webhook)
+  const released = await patchAnalysis(db, recordingId, jobFilter(job), { analysis_status: "pending", transcript_status: "pending", analysis_error: null, next_attempt_at: null, locked_at: null });
   return released[0] ?? current;
 }
 
-/** The row a webhook is about, if the call is still waiting for that job. */
-async function openScribeJob(recordingId: string, job: string) {
+/** The row a webhook is about, if this company's call is still waiting for that job. */
+async function openScribeJob(db: CompanyDb, recordingId: string, job: string) {
   if (!validUuid(recordingId)) return null;
-  const row = await getExistingAnalysis(recordingId);
+  const row = await getAnalysis(db, recordingId);
   return row?.transcription_checkpoint?.job === job && row.transcript_status !== "completed" ? row : null;
 }
 
-/** Webhook "transcription completed": store the words on the row and queue the call. Unknown or stale deliveries change nothing. */
-export async function receiveScribeResult(recordingId: string, job: string, transcription: AnyRecord): Promise<"saved" | "ignored"> {
-  const row = await openScribeJob(recordingId, job);
+/** Webhook "transcription completed": store the words on the row and make it pending. Unknown or stale deliveries change nothing. */
+export async function receiveScribeResult(db: CompanyDb, recordingId: string, job: string, transcription: AnyRecord): Promise<"saved" | "ignored"> {
+  const row = await openScribeJob(db, recordingId, job);
   if (!row) return "ignored";
   const checkpoint = row.transcription_checkpoint as ScribeJob;
-  if (!checkpoint.words) await patchAnalysis(recordingId, `${jobFilter(job)}&transcript_status=neq.completed`, { transcription_checkpoint: { ...checkpoint, ...scribeResult(transcription) } });
-  await releaseDelivered(recordingId, job);
+  if (!checkpoint.words) await patchAnalysis(db, recordingId, `${jobFilter(job)}&transcript_status=neq.completed`, { transcription_checkpoint: { ...checkpoint, ...scribeResult(transcription) } });
+  await releaseDelivered(db, recordingId, job);
   return "saved";
 }
 
 /** Webhook "transcription failed": counts as one try and drops the job, so the retry sends the audio again. */
-export async function receiveScribeError(recordingId: string, job: string, reason: string): Promise<"saved" | "ignored"> {
-  const row = await openScribeJob(recordingId, job);
+export async function receiveScribeError(db: CompanyDb, recordingId: string, job: string, reason: string): Promise<"saved" | "ignored"> {
+  const row = await openScribeJob(db, recordingId, job);
   if (!row || row.transcription_checkpoint.words) return "ignored";
   const message = `ElevenLabs transcription failed (webhook; ${reason.replace(/[^a-zA-Z0-9 _.-]/g, "").slice(0, 120) || "unknown"})`;
   const { configError } = classifyFailure(message);
   const failures = Number(row.consecutive_failures || 0) + (configError ? 0 : 1);
-  await patchAnalysis(recordingId, `${jobFilter(job)}&transcript_status=neq.completed`, { transcript_status: "failed", analysis_status: "failed", analysis_error: message, consecutive_failures: failures, next_attempt_at: nextRetryAt(failures, configError), locked_at: null, transcription_checkpoint: null });
+  await patchAnalysis(db, recordingId, `${jobFilter(job)}&transcript_status=neq.completed`, { transcript_status: "failed", analysis_status: "failed", analysis_error: message, consecutive_failures: failures, next_attempt_at: nextRetryAt(failures, configError), locked_at: null, transcription_checkpoint: null });
   return "saved";
 }
 
@@ -591,37 +557,44 @@ const ANALYSIS_SCHEMA = {
   },
 };
 
-/** Which pipeline an agent's calls use. Any lookup problem (e.g. migration not applied yet) falls back to the sales analysis. */
-async function agentTeam(agentName: unknown): Promise<string> {
-  if (typeof agentName !== "string" || !agentName.trim()) return "sales";
-  try {
-    const response = await supabaseRequest(`/rest/v1/sales_agents?select=team&full_name=eq.${encodeURIComponent(agentName)}&limit=1`, { headers: { Accept: "application/json" } });
-    const team = ((await response.json()) as AnyRecord[])[0]?.team;
-    return team === "hr" || team === "ops" ? team : "sales";
-  } catch { return "sales"; }
+/** Which analysis a call gets (its agent's team; unknown agent = sales) and whether the company has that module on. */
+async function aiModeFor(db: CompanyDb, agentId: unknown) {
+  let minutes = false;
+  if (typeof agentId === "string" && agentId) {
+    const [agent] = await db.query<Array<{ team?: string }>>(`sales_agents?id=eq.${encodeURIComponent(agentId)}&select=team&limit=1`);
+    if (agent?.team) {
+      const [team] = await db.query<Array<{ minutes_mode?: boolean }>>(`teams?key=eq.${encodeURIComponent(agent.team)}&select=minutes_mode&limit=1`);
+      minutes = team?.minutes_mode === true;
+    }
+  }
+  const entitled = await db.rpc<{ modules?: string[] } | null>("company_entitlements");
+  return { minutes, enabled: entitled?.modules?.includes(minutes ? "minutes" : "ai_insights") === true };
 }
 
-/** Prompt note listing the sales team, so a misheard self-introduction is matched to a real person. Shared Phone1..8 and tester accounts are not people; names come from self-registration, so only plain short names go into the prompt. */
+/** Prompt note listing the sales team, so a misheard self-introduction is matched to a real person. Shared phones and tester accounts are not people; names come from registration, so only plain short names go into the prompt. */
 export function rosterNote(names: unknown[]) {
   const people = [...new Set(names.map((name) => String(name ?? "").replace(/\s+/g, " ").trim()))]
     .filter((name) => /^\p{L}[\p{L}\p{M} .'-]{1,59}$/u.test(name) && name.split(" ").length <= 5 && !/^(phone|tester)/i.test(name));
   if (!people.length) return "";
-  return `\n\nELT'S ACTIVE SALES AGENTS (names only): ${people.join("; ")}.\nSpeech recognition often misspells these names. When the name the ELT agent gives for themselves sounds like exactly one of them, set agentName to that full name as listed. When it could be more than one of them, or none, write it as spoken. This list never supplies a name that was not said on the call, and is never used for the customer's name.`;
+  return `\n\nTHE COMPANY'S ACTIVE SALES AGENTS (names only): ${people.join("; ")}.\nSpeech recognition often misspells these names. When the name the agent gives for themselves sounds like exactly one of them, set agentName to that full name as listed. When it could be more than one of them, or none, write it as spoken. This list never supplies a name that was not said on the call, and is never used for the customer's name.`;
 }
 
 /** Best effort: without the list the name is simply reported as heard. */
-async function salesRosterNote() {
+async function salesRosterNote(db: CompanyDb) {
   try {
-    const response = await supabaseRequest("/rest/v1/sales_agents?select=full_name&active=eq.true&team=eq.sales&order=full_name.asc", { headers: { Accept: "application/json" } });
-    return rosterNote(((await response.json()) as AnyRecord[]).map((row) => row.full_name));
+    const [agents, minutesTeams] = await Promise.all([
+      db.query<Array<{ full_name: string; team: string }>>("sales_agents?select=full_name,team&active=eq.true&order=full_name.asc"),
+      db.query<Array<{ key: string }>>("teams?select=key&minutes_mode=eq.true"),
+    ]);
+    const other = new Set(minutesTeams.map((team) => team.key));
+    return rosterNote(agents.filter((agent) => !other.has(agent.team)).map((agent) => agent.full_name));
   } catch { return ""; }
 }
 
-async function upsertMinutes(recordingId: string, minutes: Minutes) {
-  const { serviceKey } = config();
-  await supabaseRequest(`/rest/v1/telephony_call_minutes?on_conflict=recording_id`, {
+async function upsertMinutes(db: CompanyDb, recordingId: string, minutes: Minutes) {
+  await db.query("telephony_call_minutes?on_conflict=recording_id", {
     method: "POST",
-    headers: { ...supabaseHeaders(serviceKey, true), Prefer: "resolution=merge-duplicates" },
+    headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
     body: JSON.stringify({ recording_id: recordingId, ...minutes, updated_at: new Date().toISOString() }),
   });
 }
@@ -631,27 +604,28 @@ function callDateOf(recording: AnyRecord) {
   return String(recording.answered_at || recording.created_at || new Date().toISOString()).slice(0, 10);
 }
 
-async function analyzeTranscript(recording: AnyRecord, transcript: string, deadline: number): Promise<CallAnalysis> {
-  const { openAiKey } = config();
-  if (!openAiKey) throw new Error("OPENAI_API_KEY is required for structured sales-field extraction");
+async function analyzeTranscript(db: CompanyDb, recording: AnyRecord, profile: CompanyProfile, transcript: string, deadline: number): Promise<CallAnalysis> {
+  const key = openAiKey();
+  const name = profile.name;
   const model = analysisModel();
-  const extra = `\n\nResolve relative or partial dates (e.g. "12 November", "next month") against the call date in the metadata and return nextFollowUpDate as YYYY-MM-DD. Use the customer number from the metadata for phoneNumber unless the customer states a different one. Use "negative" only with a quoted evidence line.${process.env.ANALYSIS_ELT_CONTEXT === "off" ? "" : `\n\nCOMPANY AND SALES-TRAINING CONTEXT (use it to judge the metrics, buying urgency and revenue band):\n${ELT_CONTEXT}`}${await salesRosterNote()}`;
+  const extra = `\n\nResolve relative or partial dates (e.g. "12 November", "next month") against the call date in the metadata and return nextFollowUpDate as YYYY-MM-DD. Use the customer number from the metadata for phoneNumber unless the customer states a different one. Use "negative" only with a quoted evidence line.\n\nUse the background below to judge the metrics, buying urgency and revenue band.\n${companyBackground(profile)}${await salesRosterNote(db)}`;
   const response = await fetch("https://api.openai.com/v1/chat/completions", {
     method: "POST",
     signal: requestSignal(deadline, 90_000),
-    headers: { Authorization: `Bearer ${openAiKey}`, "Content-Type": "application/json" },
+    headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
     body: JSON.stringify({
       model,
       ...modelParams(), // gpt-6-luna takes no custom temperature
       response_format: ANALYSIS_SCHEMA,
       messages: [
-        { role: "system", content: `You analyze Indian sales calls. Return only the requested JSON. Never invent facts; use null, unknown, or not_applicable when evidence is absent. Write summary, reasoning, coaching, and evidence in English or Romanized Hinglish using Latin script only. leadScore must be 0 for silence, IVR-only, hold music, automated messages, or unusable conversations. Extract customer name, company, requirement, budget, timeline, objections, buying signals, next action and revenue potential from the transcript. For buyingUrgency use within_15_days, within_1_month, after_1_month, or unknown. For potentialRevenueBand use above_2_5_lakhs, 50k_to_2_5_lakhs, less_than_50k, or unknown. Evaluate every metric exactly once using these IDs: ${EFFICACY_METRICS.map((metric) => `${metric.id} (${metric.type})`).join(", ")}. Trigger metrics: if the client situation never arose, use not_applicable; if it arose and the rep handled it, use hit; if it arose and the rep did not handle it, use missed. Behavioral metrics are always applicable: use negative only for clear negative evidence, otherwise hit. Never mark a trigger metric negative. Evidence must be a short faithful quote or paraphrase grounded in the transcript; do not invent quotes. For ambiguous triggers prefer not_applicable with lower confidence. Recommended actionables may include only quotation, send_information, demand_information, meeting, callback. FIELD DEFINITIONS: revenueCategory = high_potential when the customer states a concrete requirement and a near-term purchase intent; needs_followup when interested but a document, quotation, decision or timeline is still missing; low_potential when there is a real conversation but no real requirement, only a price enquiry, or clear disinterest; no_conversation ONLY when there is no real two-way business conversation (silence, IVR, voicemail, wrong number, call dropped within seconds, or mostly unintelligible text). A short but genuine conversation about a requirement is NOT no_conversation. sentiment = the customer's overall attitude. estimatedRevenue = the ELT professional fee in INR (excluding GST and government fee) for the services the customer needs, summed from the price list below; 0 when the service or fee is unknown. callQualityScore = 0-100 for how well the agent handled the call, null for no_conversation. SPEAKERS: the transcript may label speakers as Speaker 1 / Speaker 2. The ELT agent is the speaker who introduces ELT Corporate, explains its services and asks the discovery questions; the other is the customer. Never decide it from who speaks first: on an outbound call the person who picks up usually says "Hello" first, and both sides often say it at the same time. Judge the agent's behaviour only from the agent's own lines. Set agentSpeaker to the label of the ELT agent (for example "Speaker 2"), or "unknown" when the transcript has no speaker labels or you cannot tell. Set agentName to the name the ELT agent gives for themselves when introducing themselves (for example "this is Rahul from ELT" gives "Rahul"; a full name if they say one), or null when the agent never says their own name; never use the customer's name, a name the customer calls the agent only if the agent confirms it, or a company name. If the text is mostly unintelligible, repeated or fragmentary, return no_conversation, null text fields, null callQualityScore and not_applicable for trigger metrics.${extra}` },
+        { role: "system", content: `You analyze Indian sales calls. Return only the requested JSON. Never invent facts; use null, unknown, or not_applicable when evidence is absent. Write summary, reasoning, coaching, and evidence in English or Romanized Hinglish using Latin script only. leadScore must be 0 for silence, IVR-only, hold music, automated messages, or unusable conversations. Extract customer name, company, requirement, budget, timeline, objections, buying signals, next action and revenue potential from the transcript. For buyingUrgency use within_15_days, within_1_month, after_1_month, or unknown. For potentialRevenueBand use above_2_5_lakhs, 50k_to_2_5_lakhs, less_than_50k, or unknown. Evaluate every metric exactly once using these IDs: ${EFFICACY_METRICS.map((metric) => `${metric.id} (${metric.type})`).join(", ")}. Trigger metrics: if the client situation never arose, use not_applicable; if it arose and the rep handled it, use hit; if it arose and the rep did not handle it, use missed. Behavioral metrics are always applicable: use negative only for clear negative evidence, otherwise hit. Never mark a trigger metric negative. Evidence must be a short faithful quote or paraphrase grounded in the transcript; do not invent quotes. For ambiguous triggers prefer not_applicable with lower confidence. Recommended actionables may include only quotation, send_information, demand_information, meeting, callback. FIELD DEFINITIONS: revenueCategory = high_potential when the customer states a concrete requirement and a near-term purchase intent; needs_followup when interested but a document, quotation, decision or timeline is still missing; low_potential when there is a real conversation but no real requirement, only a price enquiry, or clear disinterest; no_conversation ONLY when there is no real two-way business conversation (silence, IVR, voicemail, wrong number, call dropped within seconds, or mostly unintelligible text). A short but genuine conversation about a requirement is NOT no_conversation. sentiment = the customer's overall attitude. estimatedRevenue = the company's own fee or price in INR (excluding taxes and government fees) for what the customer needs, summed from the prices in the background below; 0 when the service or price is unknown. callQualityScore = 0-100 for how well the agent handled the call, null for no_conversation. SPEAKERS: the transcript may label speakers as Speaker 1 / Speaker 2. The company's agent is the speaker who introduces ${name}, explains its services and asks the discovery questions; the other is the customer. Never decide it from who speaks first: on an outbound call the person who picks up usually says "Hello" first, and both sides often say it at the same time. Judge the agent's behaviour only from the agent's own lines. Set agentSpeaker to the label of the company's agent (for example "Speaker 2"), or "unknown" when the transcript has no speaker labels or you cannot tell. Set agentName to the name the company's agent gives for themselves when introducing themselves (for example "this is Rahul from ${name}" gives "Rahul"; a full name if they say one), or null when the agent never says their own name; never use the customer's name, a name the customer calls the agent only if the agent confirms it, or a company name. If the text is mostly unintelligible, repeated or fragmentary, return no_conversation, null text fields, null callQualityScore and not_applicable for trigger metrics.${extra}` },
         { role: "user", content: `Call metadata: customer number=${customerNumber(recording) || "unknown"}; called line (DID)=${recording.called_did || "unknown"}; agent=${recording.agent_name || "unknown"}; direction=${recording.direction || "unknown"}; source=${recording.source_name || "unknown"}; call date=${callDateOf(recording)}.\n\nTranscript:\n${transcript}` },
       ],
     }),
   }).catch(timedOut("Call analysis"));
-  if (!response.ok) throw new Error(`Call analysis failed (${response.status}): ${(await response.text()).slice(0, 500)}`);
+  if (!response.ok) throw await openAiFailure("Call analysis", response);
   const payload = await response.json() as AnyRecord;
+  await recordTokens(db, recording.id, "score", tokensOf(payload.usage));
   const content = payload.choices?.[0]?.message?.content;
   if (typeof content !== "string") throw new Error("Analysis model returned no structured result");
   return JSON.parse(content) as CallAnalysis;
@@ -683,51 +657,30 @@ export function scoringFieldsFor(analysis: CallAnalysis) {
   };
 }
 
-/** Supabase + OpenAI access for the tagging module (call_tags tables, migration 20261028120000). */
-/** A call taken on a shared source phone (Phone1..8) belongs to the sales agent who named themselves on it. The agent is rewritten on the call's phone-system rows, its identity and the recording, so every screen, count, filter and the CRM follow; the handset stays in agent_number. The matching is the CRM's own `resolve_spoken_agent` (one clear active sales agent, else null). Only rows still carrying the phone's name change; the recording goes last, so a half-done run is repaired by the next analysis. Best effort: on any error the call simply stays on the phone. */
-export async function assignSharedPhoneAgent(recording: AnyRecord, spoken: unknown): Promise<string | null> {
-  const phone = String(recording.agent_name ?? "");
-  const said = typeof spoken === "string" ? spoken.trim().slice(0, 80) : "";
-  if (!said || !/^phone\s*\d/i.test(phone)) return null;
-  try {
-    const matched = await queueRpc("resolve_spoken_agent", { p: said });
-    if (typeof matched !== "string" || !matched) return null;
-    const still = `agent_name=eq.${encodeURIComponent(phone)}`;
-    const patch = (path: string) => supabaseRequest(`/rest/v1/${path}`, { method: "PATCH", headers: { "Content-Type": "application/json", Prefer: "return=minimal" }, body: JSON.stringify({ agent_name: matched }) });
-    if (recording.linked_id) await patch(`telephony_cdr_records?linked_id=eq.${encodeURIComponent(recording.linked_id)}&${still}`);
-    if (recording.call_identity_id) await patch(`telephony_call_identities?id=eq.${encodeURIComponent(recording.call_identity_id)}&${still}`);
-    await patch(`call_recordings?id=eq.${encodeURIComponent(recording.id)}&${still}`);
-    return matched;
-  } catch { return null; }
-}
-
-export function tagContext(): TagContext {
-  return { request: supabaseRequest, openAiKey: config().openAiKey };
-}
-
-/** Tags are best effort: a missing table, a model error or a timeout is logged and never changes the analysis result. */
-async function tagBestEffort(recordingId: string, recording: AnyRecord, transcript: string, summary: string | null, deadline: number) {
+/** Tags are best effort: a missing vocabulary, a model error or a timeout is logged and never changes the analysis result. */
+async function tagBestEffort(db: CompanyDb, recording: AnyRecord, profile: CompanyProfile, transcript: string, summary: string | null, deadline: number) {
   if (process.env.CALL_TAGS === "off" || deadline - Date.now() < 15_000) return;
+  let tokens = 0;
   try {
-    await tagCall(tagContext(), recordingId, { transcript, summary, agentName: recording.agent_name, direction: recording.direction }, deadline);
-  } catch (error) { console.warn(`[analytics] tagging failed for ${recordingId}: ${error instanceof Error ? error.message : error}`); }
+    await tagCall(db, recording.id, { transcript, summary, agentName: recording.agent_name, direction: recording.direction }, deadline, { openAiKey: openAiKey(), profile, onTokens: (used) => { tokens += used; } });
+  } catch (error) { console.warn(`[analytics] tagging failed for ${recording.id}: ${error instanceof Error ? error.message : error}`); }
+  await recordTokens(db, recording.id, "tags", tokens);
 }
 
 /** A skipped call needs no model: the reason alone says it was voicemail / silence / too short. */
-async function tagSkipped(recordingId: string, reason: string) {
+async function tagSkipped(db: CompanyDb, recordingId: string, reason: string) {
   const rows = skippedCallTags(reason);
   if (!rows || process.env.CALL_TAGS === "off") return;
   try {
-    const ctx = tagContext();
-    const defs = await loadTagDefs(ctx);
-    if (defs) await saveAiTags(ctx, recordingId, rows.filter((row) => defs.some((def) => def.dimension === row.dimension && def.key === row.tag_key)), 1);
+    const defs = await loadTagDefs(db);
+    if (defs) await saveAiTags(db, recordingId, rows.filter((row) => defs.some((def) => def.dimension === row.dimension && def.key === row.tag_key)), 1);
   } catch (error) { console.warn(`[analytics] tagging skipped call failed for ${recordingId}: ${error instanceof Error ? error.message : error}`); }
 }
 
 /** A call with nothing to analyse is a result, not a failure: completed, no_conversation, no scores, and the reason in summary. */
-export async function saveSkipped(recordingId: string, reason: string, transcript?: { text: string; language: string | null }) {
-  await tagSkipped(recordingId, reason);
-  return upsertAnalysis({
+export async function saveSkipped(db: CompanyDb, recordingId: string, reason: string, transcript?: { text: string; language: string | null }) {
+  await tagSkipped(db, recordingId, reason);
+  return upsertAnalysis(db, {
     recording_id: recordingId,
     ...(transcript ? { transcript: transcript.text, transcript_language: transcript.language } : {}),
     transcript_status: "completed",
@@ -751,14 +704,26 @@ export async function saveSkipped(recordingId: string, reason: string, transcrip
 }
 
 /** opts.manual = a person pressed Retry (ignores backoff and the 3-try cap); opts.bypassFilters = a person pressed Reanalyze (analyse even if the call looks empty). */
-export async function processRecording(recordingId: string, opts: { deadline?: number; manual?: boolean; bypassFilters?: boolean } = {}) {
+export async function processRecording(db: CompanyDb, recordingId: string, opts: { deadline?: number; manual?: boolean; bypassFilters?: boolean } = {}): Promise<AnyRecord> {
   const deadline = opts.deadline ?? Date.now() + RUN_BUDGET_MS;
   validateRecordingId(recordingId);
-  const recording = await getRecording(recordingId);
-  const existing = await getExistingAnalysis(recordingId);
-  // Parked after 3 failed tries: only a person (Retry button) wakes it up again, never a webhook or the sweep.
+  const key = openAiKey(); // a server without its key must fail before it touches the row or burns a try
+  let recording: AnyRecord;
+  try {
+    recording = await getRecording(db, recordingId);
+  } catch (error) {
+    // Its file can't be used, now or later. Said on the row, or the call would stay first in the company's queue for good.
+    if (!(error instanceof HttpError) || error.statusCode !== 409) throw error;
+    const before = await getAnalysis(db, recordingId);
+    if (before?.analysis_status === "completed") return await upsertAnalysis(db, { recording_id: recordingId, metric_evaluations: before.metric_evaluations ?? [] }); // an old result stays; it just can't be scored again
+    return await saveSkipped(db, recordingId, SKIP_UNREADABLE);
+  }
+  const existing = await getAnalysis(db, recordingId);
+  const round = Number(existing?.transcription_round ?? 1);
+  if (round > 1) recording.usage_key = `${recordingId}:${round}`;
+  // Parked after 3 failed tries: only a person (Retry button) wakes it up again, never a webhook or the job.
   if (!opts.manual && existing?.analysis_status === "failed" && Number(existing.consecutive_failures ?? 0) >= MAX_ANALYTICS_ATTEMPTS) return existing;
-  if (!existing) await upsertAnalysis({ recording_id: recordingId, transcript_status: "pending", analysis_status: "pending", processing_attempts: 0, locked_at: null });
+  if (!existing) await upsertAnalysis(db, { recording_id: recordingId, transcript_status: "pending", analysis_status: "pending", processing_attempts: 0, locked_at: null });
   const scoringBackfill = existing?.analysis_status === "completed" && existing?.transcript_status === "completed" && !existing.metric_evaluations && typeof existing.transcript === "string" && existing.transcript.trim().length > 0;
   if (existing?.analysis_status === "completed" && existing?.transcript_status === "completed" && !scoringBackfill) return existing;
   if (existing?.analysis_status === "processing") {
@@ -766,41 +731,50 @@ export async function processRecording(recordingId: string, opts: { deadline?: n
     if (!Number.isNaN(lockedAt) && Date.now() - lockedAt < 15 * 60 * 1000) return existing;
   }
   const attempts = (existing?.processing_attempts || 0) + 1;
-  const claimed = scoringBackfill ? await claimScoringBackfill(recordingId, attempts) : await claimAnalysis(recordingId, attempts);
+  const claimed = scoringBackfill ? await claimScoringBackfill(db, recordingId, attempts) : await claimAnalysis(db, recordingId, attempts);
   if (!claimed) {
-    const current = await getExistingAnalysis(recordingId);
-    return current || existing;
+    const current = await getAnalysis(db, recordingId);
+    return (current || existing)!;
   }
   try {
     const reuseTranscript = existing?.transcript_status === "completed" && typeof existing.transcript === "string" && existing.transcript.trim().length > 0;
     const checks = !opts.bypassFilters;
     const tooShort = checks && !reuseTranscript ? skipBeforeTranscribe(recording.duration_seconds) : null;
-    if (tooShort) return await saveSkipped(recordingId, tooShort);
-    const tx = reuseTranscript ? { text: existing.transcript as string, language: existing.transcript_language || "en", duration: null } : await transcribe(recording, existing?.transcription_checkpoint, deadline, checks);
+    if (tooShort) return await saveSkipped(db, recordingId, tooShort);
+    const mode = await aiModeFor(db, recording.agent_id);
+    // Switched off: nothing new is transcribed. A job already sent is paid for, so it is still collected (and counted) below.
+    if (!mode.enabled && !reuseTranscript && existing?.transcription_checkpoint?.v !== "scribe-async") return await saveSkipped(db, recordingId, SKIP_AI_OFF);
+    let loaded: Promise<CompanyProfile> | undefined;
+    const profile = () => (loaded ??= loadCompanyProfile(db)); // once per run
+    const tx = reuseTranscript ? { text: existing.transcript as string, language: existing.transcript_language || "en", duration: null } : await transcribe(db, recording, async () => (await profile()).keyTerms, existing?.transcription_checkpoint, deadline, checks);
     // Sent to ElevenLabs and not back yet. consecutive_failures is kept, so a call that keeps failing still gets parked.
-    if ("waiting" in tx && tx.waiting) return await saveWaiting(recordingId, tx.waiting);
-    if (!reuseTranscript) await upsertAnalysis({ recording_id: recordingId, transcript: tx.text, transcript_language: tx.language, transcript_status: "completed", analysis_status: "processing" });
+    if ("waiting" in tx && tx.waiting) return await saveWaiting(db, recordingId, tx.waiting);
+    if (!reuseTranscript) await upsertAnalysis(db, { recording_id: recordingId, transcript: tx.text, transcript_language: tx.language, transcript_status: "completed", analysis_status: "processing" });
+    if (!mode.enabled) {
+      // An old completed row waiting for its score keeps its summary; [] just stops the job picking it up again.
+      if (scoringBackfill) return await upsertAnalysis(db, { recording_id: recordingId, analysis_status: "completed", metric_evaluations: [], locked_at: null });
+      return await saveSkipped(db, recordingId, SKIP_AI_OFF, { text: tx.text, language: tx.language });
+    }
     // Nothing worth analysing (too short, sparse, or repeated words): keep the transcript, skip the model call. Old completed rows being re-scored are left alone.
     const garbled = checks && !scoringBackfill ? isGarbled(tx.text, Number(recording.duration_seconds) || 0) : null;
-    if (garbled) return await saveSkipped(recordingId, garbled, { text: tx.text, language: tx.language });
+    if (garbled) return await saveSkipped(db, recordingId, garbled, { text: tx.text, language: tx.language });
     // Transcript is saved; if too little time is left for the analysis call, hand over (next run reuses the transcript).
-    if (deadline - Date.now() < ANALYSIS_BUDGET_MS) return await upsertAnalysis({ recording_id: recordingId, transcript_status: "completed", analysis_status: "pending", analysis_error: null, locked_at: null, next_attempt_at: null, consecutive_failures: 0, transcription_checkpoint: null });
-    if (await agentTeam(recording.agent_name) !== "sales") {
-      const minutes = await analyzeMinutes(recording, tx.text, config().openAiKey);
-      await upsertMinutes(recordingId, minutes);
-      // metric_evaluations = [] (not null) so the scoring-backfill sweep never re-queues a MoM call.
-      const savedMinutes = await upsertAnalysis({ recording_id: recordingId, transcript: tx.text, transcript_language: tx.language, transcript_status: "completed", analysis_status: "completed", analysis_error: null, summary: minutes.summary, next_action_required: minutes.next_steps, next_follow_up_date: minutes.next_follow_up_date, metric_evaluations: [], analyzed_by: "CallingFlow MoM", analyzed_at: new Date().toISOString(), next_attempt_at: null, locked_at: null, consecutive_failures: 0, transcription_checkpoint: null });
-      await tagBestEffort(recordingId, recording, tx.text, minutes.summary, deadline); // every department's calls are tagged, not only sales
+    if (deadline - Date.now() < ANALYSIS_BUDGET_MS) return await upsertAnalysis(db, { recording_id: recordingId, transcript_status: "completed", analysis_status: "pending", analysis_error: null, locked_at: null, next_attempt_at: null, consecutive_failures: 0, transcription_checkpoint: null });
+    if (mode.minutes) {
+      let tokens = 0;
+      const minutes = await analyzeMinutes(recording, tx.text, key, (await profile()).name, (used) => { tokens += used; });
+      await recordTokens(db, recordingId, "minutes", tokens);
+      await upsertMinutes(db, recordingId, minutes);
+      // metric_evaluations = [] (not null) so the scoring backfill never re-queues a MoM call.
+      const savedMinutes = await upsertAnalysis(db, { recording_id: recordingId, transcript: tx.text, transcript_language: tx.language, transcript_status: "completed", analysis_status: "completed", analysis_error: null, summary: minutes.summary, next_action_required: minutes.next_steps, next_follow_up_date: minutes.next_follow_up_date, metric_evaluations: [], analyzed_by: "CallingFlow MoM", analyzed_at: new Date().toISOString(), next_attempt_at: null, locked_at: null, consecutive_failures: 0, transcription_checkpoint: null });
+      await tagBestEffort(db, recording, await profile(), tx.text, minutes.summary, deadline); // every team's calls are tagged, not only sales
       return savedMinutes;
     }
-    const analysis = sanitizeAnalysis(await analyzeTranscript(recording, tx.text, deadline), callDateOf(recording));
+    const analysis = sanitizeAnalysis(await analyzeTranscript(db, recording, await profile(), tx.text, deadline), callDateOf(recording));
     const scoringFields = scoringFieldsFor(analysis);
-    // Before the analysis is saved, so the CRM and Zoho triggers that fire on that save already see the person. Transcript labels and tags then use the name too.
-    const assigned = await assignSharedPhoneAgent(recording, analysis.agentName);
-    if (assigned) recording.agent_name = assigned;
     // The backfill also names the speakers: transcripts saved before the neutral "Speaker N" labels may carry guessed Agent/Customer labels (a one-off SQL turns them back into Speaker N first).
-    if (scoringBackfill) return await upsertAnalysis({ recording_id: recordingId, transcript: relabelSpeakers(tx.text, analysis.agentSpeaker, recording.agent_name), ...scoringFields, analysis_status: "completed", transcript_status: "completed", analysis_error: null, locked_at: null, next_attempt_at: null, analyzed_at: new Date().toISOString(), consecutive_failures: 0, transcription_checkpoint: null });
-    const saved = await upsertAnalysis({
+    if (scoringBackfill) return await upsertAnalysis(db, { recording_id: recordingId, transcript: relabelSpeakers(tx.text, analysis.agentSpeaker, recording.agent_name), ...scoringFields, analysis_status: "completed", transcript_status: "completed", analysis_error: null, locked_at: null, next_attempt_at: null, analyzed_at: new Date().toISOString(), consecutive_failures: 0, transcription_checkpoint: null });
+    const saved = await upsertAnalysis(db, {
       recording_id: recordingId,
       transcript: relabelSpeakers(tx.text, analysis.agentSpeaker, recording.agent_name),
       transcript_language: tx.language,
@@ -834,58 +808,29 @@ export async function processRecording(recordingId: string, opts: { deadline?: n
       consecutive_failures: 0,
       transcription_checkpoint: null,
     });
-    await tagBestEffort(recordingId, recording, tx.text, analysis.summary, deadline); // after the analysis is saved: tags can never lose it
+    await tagBestEffort(db, recording, await profile(), tx.text, analysis.summary, deadline); // after the analysis is saved: tags can never lose it
     return saved;
   } catch (error) {
-    if (error instanceof SkippedCall) return await saveSkipped(recordingId, error.reason);
+    if (error instanceof SkippedCall) return await saveSkipped(db, recordingId, error.reason);
     const message = error instanceof Error ? error.message : "Analytics processing failed";
     const { permanent, configError } = classifyFailure(message); // permanent: the audio can never work; configError: key/billing problem, not the call's fault (retry in 30 min, no attempt used)
-    if (permanent) return await saveSkipped(recordingId, SKIP_UNREADABLE);
+    if (permanent) return await saveSkipped(db, recordingId, SKIP_UNREADABLE);
     const failures = Number(existing?.consecutive_failures || 0) + (configError ? 0 : 1);
     const checkpoint = (error as { checkpoint?: AnyRecord | null })?.checkpoint; // undefined = leave the saved one, null = clear it
-    const current = await getExistingAnalysis(recordingId).catch(() => null);
-    await upsertAnalysis({ recording_id: recordingId, transcript_status: typeof current?.transcript === "string" && current.transcript.trim() ? "completed" : "failed", analysis_status: "failed", analysis_error: message, consecutive_failures: failures, next_attempt_at: nextRetryAt(failures, configError), locked_at: null, ...(checkpoint !== undefined ? { transcription_checkpoint: checkpoint } : {}) }).catch(() => {});
+    const current = await getAnalysis(db, recordingId).catch(() => null);
+    await upsertAnalysis(db, { recording_id: recordingId, transcript_status: typeof current?.transcript === "string" && current.transcript.trim() ? "completed" : "failed", analysis_status: "failed", analysis_error: message, consecutive_failures: failures, next_attempt_at: nextRetryAt(failures, configError), locked_at: null, ...(checkpoint !== undefined ? { transcription_checkpoint: checkpoint } : {}) }).catch(() => {});
     throw error;
   }
 }
 
-export async function enqueueRecording(recordingId: string) {
+export async function enqueueRecording(db: CompanyDb, recordingId: string) {
   validateRecordingId(recordingId);
-  await getRecording(recordingId);
-  const existing = await getExistingAnalysis(recordingId);
-  if (existing?.analysis_status === "completed" && existing?.transcript_status === "completed" && existing.metric_evaluations) return existing;
-  if (existing?.analysis_status === "processing") return existing;
-  if (existing) return existing; // A duplicate webhook must not bypass retry timing or clear an active lock.
-  const row = await upsertAnalysis({ recording_id: recordingId, transcript_status: "pending", analysis_status: "pending", analysis_error: null, next_attempt_at: null, locked_at: null });
-  await pushJob(recordingId);
-  return row;
+  await getRecording(db, recordingId);
+  const existing = await getAnalysis(db, recordingId);
+  if (existing) return existing; // A repeat must not bypass retry timing or clear an active lock.
+  // A pending row is all it takes: the minute job picks it up.
+  return upsertAnalysis(db, { recording_id: recordingId, transcript_status: "pending", analysis_status: "pending", analysis_error: null, next_attempt_at: null, locked_at: null });
 }
-
-// ---- Supabase queue (pgmq) glue: supabase/migrations/20261026120000_call_analysis_queue.sql ----
-// The queue only says "process this now". Retries/backoff/stale locks stay in telephony_call_analyses and are picked up by the slow sweep (process-pending).
-async function queueRpc(name: string, args: AnyRecord = {}) {
-  const { serviceKey } = config();
-  const response = await supabaseRequest(`/rest/v1/rpc/${name}`, { method: "POST", headers: supabaseHeaders(serviceKey, true), body: JSON.stringify(args) });
-  const text = await response.text(); // void functions answer with an empty body
-  return text ? JSON.parse(text) : null;
-}
-
-/** Best effort: if the queue is not installed yet or down, the sweep still finds the pending row. */
-export async function pushJob(recordingId: string) {
-  try {
-    await queueRpc("analysis_queue_enqueue", { p_recording_id: recordingId });
-    await queueRpc("analysis_wake_workers");
-  } catch { /* sweep fallback */ }
-}
-
-export type QueueJob = { msg_id: number; read_ct: number; recording_id: string };
-export async function readJob(): Promise<QueueJob | null> {
-  const rows = await queueRpc("analysis_queue_read", { p_vt: 150 }) as QueueJob[]; // lease > 120 s function limit: a crashed worker's job reappears after 150 s
-  return rows[0] ?? null;
-}
-export const finishJob = (msgId: number) => queueRpc("analysis_queue_done", { p_msg_id: msgId });
-export const retryJobNow = (msgId: number) => queueRpc("analysis_queue_delay", { p_msg_id: msgId, p_vt: 0 });
-export const wakeWorkers = () => queueRpc("analysis_wake_workers").catch(() => 0);
 
 export const REANALYZE_COOLDOWN_MS = 60 * 1000;
 
@@ -899,30 +844,34 @@ export function reanalysisPatch(hasTranscript: boolean, retranscribe: boolean, n
   };
 }
 
+/** Trial or paid time over: no new AI work, the same rule as the job's queue (ai_open() in the database). */
+export async function requireAiOpen(db: CompanyDb) {
+  const entitled = await db.rpc<{ ai_open?: boolean } | null>("company_entitlements");
+  if (!entitled?.ai_open) throw new HttpError(402, "Your plan has ended, so calls can't be analysed. Ask GrowBro to renew it.");
+}
+
+/** Is AI on for calls like this one? A Reanalyze asks first: it wipes what the run would then not replace. */
+export async function aiEnabledFor(db: CompanyDb, agentId: unknown) {
+  return (await aiModeFor(db, agentId)).enabled;
+}
+
 /** Retry button on a parked call: give it a fresh round of 3 tries. */
-export async function clearParked(recordingId: string) {
+export async function clearParked(db: CompanyDb, recordingId: string) {
   validateRecordingId(recordingId);
-  await supabaseRequest(`/rest/v1/${ANALYSIS_TABLE}?recording_id=eq.${encodeURIComponent(recordingId)}&analysis_status=eq.failed`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json", Prefer: "return=minimal" },
-    body: JSON.stringify({ consecutive_failures: 0, next_attempt_at: null, updated_at: new Date().toISOString() }),
-  });
+  await patchAnalysis(db, recordingId, "&analysis_status=eq.failed", { consecutive_failures: 0, next_attempt_at: null });
 }
 
 /** Agent-requested redo of ONE recording: back to pending, keeping the saved transcript so only the analysis runs again. Old scored fields stay until the new result overwrites them. */
-export async function resetForReanalysis(recordingId: string, opts: { retranscribe?: boolean } = {}) {
+export async function resetForReanalysis(db: CompanyDb, recordingId: string, opts: { retranscribe?: boolean } = {}) {
   validateRecordingId(recordingId);
-  const existing = await getExistingAnalysis(recordingId);
+  const existing = await getAnalysis(db, recordingId);
   if (!existing || existing.analysis_status === "pending") return;
   // The filter makes the claim atomic: a double click or a run in progress matches no row.
   const cooldownEnd = encodeURIComponent(new Date(Date.now() - REANALYZE_COOLDOWN_MS).toISOString());
-  const response = await supabaseRequest(`/rest/v1/${ANALYSIS_TABLE}?recording_id=eq.${encodeURIComponent(recordingId)}&analysis_status=in.(completed,failed)&updated_at=lt.${cooldownEnd}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json", Prefer: "return=representation" },
-    body: JSON.stringify(reanalysisPatch(typeof existing.transcript === "string" && existing.transcript.trim().length > 0, opts.retranscribe === true)),
-  });
-  const rows = await response.json() as AnyRecord[];
-  if (!rows.length) throw Object.assign(new Error("This call was analyzed a moment ago or is being analyzed. Try again in a minute."), { status: 409 });
+  const hasTranscript = typeof existing.transcript === "string" && existing.transcript.trim().length > 0;
+  const again = hasTranscript && opts.retranscribe === true; // paid for a second time, so counted a second time
+  const rows = await patchAnalysis(db, recordingId, `&analysis_status=in.(completed,failed)&updated_at=lt.${cooldownEnd}`, { ...reanalysisPatch(hasTranscript, opts.retranscribe === true), ...(again ? { transcription_round: Number(existing.transcription_round ?? 1) + 1 } : {}) });
+  if (!rows.length) throw new HttpError(409, "This call was analyzed a moment ago or is being analyzed. Try again in a minute.");
 }
 
 /** Start of today in India (IST, UTC+5:30) as an ISO time: "the calls of the day" means the IST day. */
@@ -934,100 +883,26 @@ export function istDayStart(now = Date.now()) {
 const inChunks = <T>(items: T[], size: number) => Array.from({ length: Math.ceil(items.length / size) }, (_, index) => items.slice(index * size, (index + 1) * size));
 
 /** Recordings from `sinceIso` on whose analysis failed, whether still on backoff or parked after 3 tries. */
-export async function failedRecordingIdsSince(sinceIso: string, limit = 500): Promise<string[]> {
-  const recordings = await (await supabaseRequest(`/rest/v1/call_recordings?select=id&upload_status=eq.uploaded&started_at=gte.${encodeURIComponent(sinceIso)}&order=started_at.desc&limit=2000`, { headers: { Accept: "application/json" } })).json() as Array<{ id: string }>;
+export async function failedRecordingIdsSince(db: CompanyDb, sinceIso: string, limit = 500): Promise<string[]> {
+  const recordings = await db.query<Array<{ id: string }>>(`call_recordings?select=id&upload_status=eq.uploaded&started_at=gte.${encodeURIComponent(sinceIso)}&order=started_at.desc&limit=2000`);
   const ids: string[] = [];
   for (const part of inChunks(recordings.map((row) => row.id), 80)) {
-    const rows = await (await supabaseRequest(`/rest/v1/${ANALYSIS_TABLE}?select=recording_id&analysis_status=eq.failed&recording_id=in.(${part.join(",")})`, { headers: { Accept: "application/json" } })).json() as Array<{ recording_id: string }>;
+    const rows = await db.query<Array<{ recording_id: string }>>(`${ANALYSIS_TABLE}?select=recording_id&analysis_status=eq.failed&recording_id=in.(${part.join(",")})`);
     ids.push(...rows.map((row) => row.recording_id));
   }
   return ids.slice(0, limit);
 }
 
-/** Failed calls back to pending with a fresh round of 3 tries, all put on the queue, workers woken once. Saved transcripts are kept, so only calls that never got one are transcribed again. */
-export async function requeueFailed(recordingIds: string[]) {
-  const requeued: string[] = [];
+/** Failed calls back to pending with a fresh round of 3 tries; the minute job picks them up. Saved transcripts are kept, so only calls that never got one are transcribed again. */
+export async function requeueFailed(db: CompanyDb, recordingIds: string[]) {
+  let requeued = 0;
   for (const part of inChunks(recordingIds, 80)) {
-    const response = await supabaseRequest(`/rest/v1/${ANALYSIS_TABLE}?analysis_status=eq.failed&recording_id=in.(${part.join(",")})`, {
+    const rows = await db.query<unknown[]>(`${ANALYSIS_TABLE}?analysis_status=eq.failed&recording_id=in.(${part.join(",")})`, {
       method: "PATCH",
-      headers: { "Content-Type": "application/json", Prefer: "return=representation" },
+      headers: { Prefer: "return=representation" },
       body: JSON.stringify({ analysis_status: "pending", consecutive_failures: 0, next_attempt_at: null, analysis_error: null, locked_at: null, updated_at: new Date().toISOString() }),
     });
-    requeued.push(...(await response.json() as Array<{ recording_id: string }>).map((row) => row.recording_id));
+    requeued += rows.length;
   }
-  for (const id of requeued) await queueRpc("analysis_queue_enqueue", { p_recording_id: id }).catch(() => null); // best effort: the minute sweep also picks up pending rows
-  if (requeued.length) await wakeWorkers();
-  return requeued.length;
-}
-
-export async function getPendingRecordingIds(limit = 3) {
-  const now = encodeURIComponent(new Date().toISOString());
-  const staleBefore = encodeURIComponent(new Date(Date.now() - 15 * 60 * 1000).toISOString());
-  await supabaseRequest(`/rest/v1/${ANALYSIS_TABLE}?analysis_status=eq.processing&locked_at=lt.${staleBefore}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json", Prefer: "return=minimal" },
-    body: JSON.stringify({ analysis_status: "pending", transcript_status: "pending", locked_at: null, next_attempt_at: null, analysis_error: "Recovered stale analytics lock" }),
-  });
-  const cappedLimit = Math.min(Math.max(limit, 1), 10);
-  const response = await supabaseRequest(`/rest/v1/${ANALYSIS_TABLE}?select=recording_id&analysis_status=in.(pending,failed)&consecutive_failures=lt.${MAX_ANALYTICS_ATTEMPTS}&or=(next_attempt_at.is.null,next_attempt_at.lte.${now})&order=created_at.asc&limit=${cappedLimit}`, { headers: { Accept: "application/json" } });
-  const pending = await response.json() as Array<{ recording_id: string }>;
-  if (pending.length >= cappedLimit) return pending;
-
-  const backfillResponse = await supabaseRequest(`/rest/v1/${ANALYSIS_TABLE}?select=recording_id&analysis_status=eq.completed&transcript_status=eq.completed&metric_evaluations=is.null&transcript=not.is.null&order=updated_at.asc&limit=${cappedLimit - pending.length}`, { headers: { Accept: "application/json" } });
-  const backfills = await backfillResponse.json() as Array<{ recording_id: string }>;
-  const queuedBackfills = new Set(pending.map((job) => job.recording_id));
-  for (const backfill of backfills) {
-    if (pending.length >= cappedLimit || queuedBackfills.has(backfill.recording_id)) break;
-    pending.push(backfill);
-    queuedBackfills.add(backfill.recording_id);
-  }
-  if (pending.length >= cappedLimit) return pending;
-
-  const eligibleResponse = await supabaseRequest(`/rest/v1/call_recordings?select=id,answered_at,call_status,disposition,size_bytes&upload_status=eq.uploaded&size_bytes=gt.44&order=created_at.desc&limit=100`, { headers: { Accept: "application/json" } });
-  const eligibleRows = await eligibleResponse.json() as Array<{ id: string; answered_at: string | null; call_status: string | null; disposition: string | null; size_bytes: number | null }>;
-  const eligible = eligibleRows.filter((recording) => {
-    const explicitStatus = String(recording.call_status || recording.disposition || "").toUpperCase();
-    return Boolean(recording.answered_at || explicitStatus === "ANSWERED" || !explicitStatus);
-  });
-  const queued = new Set(pending.map((job) => job.recording_id));
-  for (const recording of eligible) {
-    if (queued.has(recording.id) || pending.length >= cappedLimit) continue;
-    const existing = await getExistingAnalysis(recording.id);
-    if (existing?.analysis_status === "completed" && existing?.transcript_status === "completed") continue;
-    if (existing && !analysisRetryDue(existing)) continue;
-    if (!existing) {
-      await upsertAnalysis({ recording_id: recording.id, transcript_status: "pending", analysis_status: "pending", analysis_error: null, next_attempt_at: null, locked_at: null });
-    }
-    pending.push({ recording_id: recording.id });
-    queued.add(recording.id);
-  }
-  return pending;
-}
-
-export async function getAnalysis(recordingId: string) {
-  validateRecordingId(recordingId);
-  return getExistingAnalysis(recordingId);
-}
-
-export function integrationSecretValid(received: string | undefined) {
-  const expected = process.env.CALLINGFLOW_INTEGRATION_SECRET || process.env.ANALYTICS_WEBHOOK_SECRET;
-  return Boolean(expected && received && received === expected);
-}
-
-export function extractRecordingId(body: AnyRecord) {
-  const record = body?.recording || body?.record || body?.new || body;
-  return validateRecordingId(record?.recording_id || record?.id);
-}
-
-export function publicAnalysis(row: AnyRecord | null) {
-  if (!row) return null;
-  return row;
-}
-
-export const ANALYTICS_TABLE_NAME = ANALYSIS_TABLE;
-export const RECORDINGS_BUCKET = DEFAULT_BUCKET;
-
-export async function getUploadedAnsweredRecordingIds(limit = 20) {
-  const response = await supabaseRequest(`/rest/v1/call_recordings?select=id&upload_status=eq.uploaded&answered_at=not.is.null&order=created_at.desc&limit=${Math.min(limit, 100)}`, { headers: { Accept: "application/json" } });
-  return response.json() as Promise<Array<{ id: string }>>;
+  return requeued;
 }

@@ -18,13 +18,13 @@ describe("callerNameFor", () => {
   });
   it("keeps a call-log contact name and never labels a call that has a number", () => {
     expect(callerNameFor("  Gaurav  ", null, std, "x_voip-WhatsApp_unknown_unknown_Other.ogg")).toBe("Gaurav");
-    expect(callerNameFor(null, "+918585900538", std, "x_voip-WhatsApp_unknown_8585900538.ogg")).toBeNull();
+    expect(callerNameFor(null, "+918500000138", std, "x_voip-WhatsApp_unknown_8500000138.ogg")).toBeNull();
   });
   it("leaves ordinary phone calls alone", () => {
     expect(callerNameFor(null, null, "20261026_150420_other_out_7840078221.m4a", "Call recording 7840078221_261026_150420.m4a")).toBeNull();
     expect(callerNameFor(null, null, undefined)).toBeNull();
   });
   it("keeps the contact name when the app also sends the number it found", () => {
-    expect(callerNameFor("Amit Kumar", "919717552533", std, "x_voip-WhatsAppBusiness_unknown_unknown_Amit Kumar.ogg")).toBe("Amit Kumar");
+    expect(callerNameFor("Amit Kumar", "919700000133", std, "x_voip-WhatsAppBusiness_unknown_unknown_Amit Kumar.ogg")).toBe("Amit Kumar");
   });
 });

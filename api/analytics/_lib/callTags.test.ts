@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { buildTagSchema, estimateTagTokens, loadTagDefs, normalizeTags, resetTagDefsCache, saveAiTags, saveManualTags, skippedCallTags, tagCall, type TagContext, type TagDef } from "./callTags.js";
+import { beforeEach, describe, expect, it } from "vitest";
+import { buildTagSchema, loadTagDefs, normalizeTags, resetTagDefsCache, saveAiTags, saveManualTags, skippedCallTags, tagCall, tagSystemPrompt, type TagContext, type TagDef } from "./callTags.js";
 import { SKIP_TOO_SHORT, SKIP_UNREADABLE } from "./callFilter.js";
+import { COMPANY_A, COMPANY_B, fakeDb, type Store } from "./fakeDb.js";
 
 const def = (dimension: TagDef["dimension"], key: string): TagDef => ({ dimension, key, label: key, description: `${key} description` });
 const defs: TagDef[] = [
@@ -10,10 +11,7 @@ const defs: TagDef[] = [
   def("next_step", "callback"), def("next_step", "no_followup"),
 ];
 
-const ctxWith = (respond: (path: string, init?: RequestInit) => unknown) => {
-  const request = vi.fn(async (path: string, init?: RequestInit) => ({ ok: true, json: async () => respond(path, init), text: async () => "" }) as unknown as Response);
-  return { ctx: { request, openAiKey: "k" } as TagContext, request };
-};
+const ctx: TagContext = { openAiKey: "k", profile: { name: "Acme", about: "", services: [], scoringNotes: "", keyTerms: [] } };
 
 beforeEach(() => resetTagDefsCache());
 
@@ -54,11 +52,6 @@ describe("tag schema and normalisation", () => {
   it("skipped calls: short, silent and unclear are voicemail_silent; unreadable audio gets nothing", () => {
     expect(skippedCallTags(SKIP_TOO_SHORT)!.find((r) => r.dimension === "call_type")!.tag_key).toBe("voicemail_silent");
     expect(skippedCallTags(SKIP_UNREADABLE)).toBeNull();
-  });
-
-  it("estimates tokens with a cap so a huge transcript cannot blow up the dry run", () => {
-    expect(estimateTagTokens(3_500).input).toBe(1_900);
-    expect(estimateTagTokens(10_000_000).input).toBe(estimateTagTokens(20_000).input);
   });
 });
 
@@ -105,30 +98,45 @@ describe("recommended action (never lose a recoverable lead)", () => {
 });
 
 describe("tag I/O", () => {
-  it("no vocabulary table yet (migration not applied) means tagging is skipped, not an error", async () => {
-    const { ctx } = ctxWith(() => { throw new Error("relation does not exist"); });
-    expect(await loadTagDefs(ctx)).toBeNull();
-    expect(await tagCall(ctx, "r1", { transcript: "hello" }, Date.now() + 60_000)).toBeNull();
+  const vocabulary = (company_id: string, keys: TagDef[] = defs) => keys.map((row) => ({ ...row, company_id, active: true }));
+
+  it("no vocabulary (or a failed read) means tagging is skipped, not an error", async () => {
+    const db = fakeDb(COMPANY_A, {});
+    expect(await loadTagDefs(db)).toBeNull();
+    resetTagDefsCache();
+    db.query = async () => { throw new Error("boom"); };
+    expect(await tagCall(db, "r1", { transcript: "hello" }, Date.now() + 60_000, ctx)).toBeNull();
   });
 
-  it("saving AI tags replaces only the AI rows", async () => {
-    const { ctx, request } = ctxWith(() => ({}));
-    await saveAiTags(ctx, "rec-1", [{ dimension: "call_type", tag_key: "new_enquiry", note: null }], 0.8);
-    const [del, post] = request.mock.calls;
-    expect(del[0]).toContain("source=eq.ai");
-    expect(del[1]?.method).toBe("DELETE");
-    expect(JSON.parse(String(post[1]?.body))[0]).toMatchObject({ recording_id: "rec-1", source: "ai", confidence: 0.8 });
+  it("the cached vocabulary of one company is never handed to another", async () => {
+    const store: Store = { call_tag_defs: [...vocabulary(COMPANY_A), ...vocabulary(COMPANY_B, [def("call_type", "appointment")])] };
+    expect((await loadTagDefs(fakeDb(COMPANY_A, store)))!.length).toBe(defs.length);
+    expect((await loadTagDefs(fakeDb(COMPANY_B, store)))!.map((row) => row.key)).toEqual(["appointment"]);
+  });
+
+  it("saving AI tags replaces only this company's AI rows", async () => {
+    const row = (source: string, company_id = COMPANY_A) => ({ company_id, recording_id: "rec-1", dimension: "call_type", tag_key: "wrong_number", source });
+    const store: Store = { call_tags: [row("ai"), row("manual"), row("ai", COMPANY_B)] };
+    await saveAiTags(fakeDb(COMPANY_A, store), "rec-1", [{ dimension: "call_type", tag_key: "new_enquiry", note: null }], 0.8);
+    expect(store.call_tags.map((r) => [r.company_id, r.source, r.tag_key])).toEqual([[COMPANY_A, "manual", "wrong_number"], [COMPANY_B, "ai", "wrong_number"], [COMPANY_A, "ai", "new_enquiry"]]);
+    expect(store.call_tags[2]).toMatchObject({ recording_id: "rec-1", confidence: 0.8 });
   });
 
   it("manual edits: one call type, valid keys only, null resets to the AI's tags", async () => {
-    const { ctx, request } = ctxWith(() => ({}));
-    await expect(saveManualTags(ctx, "rec-1", "call_type", ["new_enquiry", "wrong_number"], "a@b.c", defs)).rejects.toThrow(/exactly one/);
-    await expect(saveManualTags(ctx, "rec-1", "service_line", ["nonsense"], "a@b.c", defs)).rejects.toThrow(/at least one/);
-    request.mockClear();
-    await saveManualTags(ctx, "rec-1", "service_line", null, "a@b.c", defs);
-    expect(request).toHaveBeenCalledTimes(1); // only the delete: the AI's rows show again
-    request.mockClear();
-    await saveManualTags(ctx, "rec-1", "service_line", ["cosmetics", "fssai"], "a@b.c", defs);
-    expect(JSON.parse(String(request.mock.calls[1][1]?.body)).map((r: any) => [r.tag_key, r.source, r.set_by])).toEqual([["cosmetics", "manual", "a@b.c"], ["fssai", "manual", "a@b.c"]]);
+    const store: Store = {};
+    const db = fakeDb(COMPANY_A, store);
+    await expect(saveManualTags(db, "rec-1", "call_type", ["new_enquiry", "wrong_number"], "Asha", defs)).rejects.toThrow(/exactly one/);
+    await expect(saveManualTags(db, "rec-1", "service_line", ["nonsense"], "Asha", defs)).rejects.toThrow(/at least one/);
+    await saveManualTags(db, "rec-1", "service_line", null, "Asha", defs);
+    expect(db.calls).toHaveLength(1); // only the delete: the AI's rows show again
+    await saveManualTags(db, "rec-1", "service_line", ["cosmetics", "fssai"], "Asha", defs);
+    expect(store.call_tags.map((r) => [r.tag_key, r.source, r.set_by])).toEqual([["cosmetics", "manual", "Asha"], ["fssai", "manual", "Asha"]]);
+  });
+
+  it("the prompt names the company it was given and lists its services", () => {
+    const prompt = tagSystemPrompt(defs, { ...ctx.profile, services: ["repairs: Pump repairs"] });
+    expect(prompt).toContain("You tag calls for Acme.");
+    expect(prompt).toContain("- repairs: Pump repairs");
+    expect(prompt).not.toMatch(/\bE[L]T\b/);
   });
 });

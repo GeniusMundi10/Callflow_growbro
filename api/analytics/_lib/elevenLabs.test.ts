@@ -1,28 +1,29 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { buildKeyterms, DOMAIN_KEYTERMS, fetchScribe, scribePiece, scribeWords, submitScribe } from "./elevenLabs.js";
+import { buildKeyterms, fetchScribe, scribePiece, scribeWords, submitScribe } from "./elevenLabs.js";
 import { classifyFailure } from "./callAnalytics.js";
 
 describe("buildKeyterms", () => {
+  const company = ["CDSCO", "ISI mark", "MD-14", "gap analysis"];
   it("sends none unless asked, because they are billed extra", () => {
-    expect(buildKeyterms("Priya Nair", undefined)).toEqual([]);
+    expect(buildKeyterms(company, "Priya Nair", undefined)).toEqual([]);
   });
-  it("when on, sends the domain terms plus the agent's name, all within the API's rules", () => {
-    const terms = buildKeyterms("Priya Nair", "on");
+  it("when on, sends the company's terms plus the agent's name, all within the API's rules", () => {
+    const terms = buildKeyterms(company, "Priya Nair", "on");
     expect(terms).toContain("CDSCO");
     expect(terms).toContain("Priya Nair");
     expect(terms.length).toBeLessThanOrEqual(100);
     for (const term of terms) { expect(term.length).toBeLessThan(50); expect(term.split(" ").length).toBeLessThanOrEqual(5); expect(term).not.toMatch(/[<>{}[\]\\]/); }
   });
   it("cleans, dedupes and drops what the API would reject", () => {
-    const terms = buildKeyterms("cdsco", "Foo [Bar], x y z a b c, " + "z".repeat(60) + ", MD-14");
+    const terms = buildKeyterms(company, "cdsco", "Foo [Bar], x y z a b c, " + "z".repeat(60) + ", MD-14");
     expect(terms.filter((term) => term.toLowerCase() === "cdsco")).toHaveLength(1);
     expect(terms).toContain("Foo Bar");
     expect(terms.some((term) => term.startsWith("x y z"))).toBe(false); // 6 words
     expect(terms.some((term) => term.length >= 50)).toBe(false);
   });
   it("can be switched off", () => {
-    expect(buildKeyterms("Priya", "off")).toEqual([]);
-    expect(DOMAIN_KEYTERMS.length).toBeGreaterThan(10);
+    expect(buildKeyterms(company, "Priya", "off")).toEqual([]);
+    expect(buildKeyterms([], undefined, "on")).toEqual([]);
   });
 });
 
@@ -50,7 +51,7 @@ describe("scribePiece", () => {
     process.env.ELEVENLABS_API_KEY = "test-key";
     const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ language_code: "hin", words: [{ text: "Namaste", type: "word", start: 0, end: 1, speaker_id: "speaker_0" }] }) });
     vi.stubGlobal("fetch", fetchMock);
-    const result = await scribePiece(file, new AbortController().signal, ["CDSCO", "ELT Corporate"]);
+    const result = await scribePiece(file, new AbortController().signal, ["CDSCO", "Acme Traders"]);
     expect(result).toEqual({ words: [["Namaste", 0, 1, "speaker_0"]], language: "hin" });
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe("https://api.elevenlabs.io/v1/speech-to-text");
@@ -59,7 +60,7 @@ describe("scribePiece", () => {
     expect(form.get("diarize")).toBe("true");
     expect(form.get("temperature")).toBe("0");
     expect(form.get("timestamps_granularity")).toBe("word");
-    expect(form.getAll("keyterms")).toEqual(["CDSCO", "ELT Corporate"]);
+    expect(form.getAll("keyterms")).toEqual(["CDSCO", "Acme Traders"]);
     expect(form.has("no_verbatim")).toBe(false);
   });
 
@@ -94,10 +95,10 @@ describe("async mode", () => {
     process.env.ELEVENLABS_API_KEY = "test-key";
     const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ message: "ok", request_id: "r1", transcription_id: "t1" }) });
     vi.stubGlobal("fetch", fetchMock);
-    expect(await submitScribe(file, new AbortController().signal, [], { recording_id: "rec", job: "j1" })).toEqual({ id: "t1", requestId: "r1" });
+    expect(await submitScribe(file, new AbortController().signal, [], { company_id: "co", recording_id: "rec", job: "j1" })).toEqual({ id: "t1", requestId: "r1" });
     const form = fetchMock.mock.calls[0][1].body as FormData;
     expect(form.get("webhook")).toBe("true");
-    expect(JSON.parse(form.get("webhook_metadata") as string)).toEqual({ recording_id: "rec", job: "j1" });
+    expect(JSON.parse(form.get("webhook_metadata") as string)).toEqual({ company_id: "co", recording_id: "rec", job: "j1" });
   });
 
   it("collects the result by id, and reports null while it is not ready", async () => {

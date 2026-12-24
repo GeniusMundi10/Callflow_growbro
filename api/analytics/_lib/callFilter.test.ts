@@ -33,7 +33,7 @@ describe("speechShare", () => {
 });
 
 describe("isGarbled", () => {
-  const talk = "Namaste sir main ELT Corporate se bol raha hoon aap CDSCO registration ke baare mein jaankari chahte the aapka product kya hai aur kaun si class mein aata hai bataiye ";
+  const talk = "Namaste sir main Acme Corporate se bol raha hoon aap CDSCO registration ke baare mein jaankari chahte the aapka product kya hai aur kaun si class mein aata hai bataiye ";
   it("flags tiny transcripts", () => {
     expect(isGarbled("Hello hello", 12)).toBe(SKIP_UNCLEAR);
   });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { analysisRetryDue, decodeAudio } from "./callAnalytics.js";
+import { decodeAudio } from "./callAnalytics.js";
 import { decodeWav, sliceToWav } from "./wav.js";
 
 function wav(seconds: number, rate = 8000) {
@@ -21,10 +21,4 @@ describe("analytics audio reliability", () => {
     expect(sliceToWav(decoded, 600, 700).length).toBe(44 + 10 * 16000 * 2); // a piece past the end is clamped, not an error
   });
   it("rejects the tiny zero-talk audio before submitting transcription", async () => { await expect(decodeAudio({ bytes: wav(0.02), filename: "x.wav" })).rejects.toThrow("less than half a second"); });
-  it("never bypasses retry timing or runs capped/processing/completed rows", () => {
-    expect(analysisRetryDue({ analysis_status: "failed", processing_attempts: 2, next_attempt_at: "2099-01-01" })).toBe(false);
-    expect(analysisRetryDue({ analysis_status: "failed", processing_attempts: 6 })).toBe(false);
-    expect(analysisRetryDue({ analysis_status: "processing", processing_attempts: 1 })).toBe(false);
-    expect(analysisRetryDue({ analysis_status: "pending", processing_attempts: 0 })).toBe(true);
-  });
 });

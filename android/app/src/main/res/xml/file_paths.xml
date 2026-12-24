@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
-    <external-path name="my_images" path="." />
+    <!-- Capacitor's WebView camera capture writes to getExternalFilesDir(PICTURES); its notification assets use the external cache.
+         The recorder module only shares files from cache/logs (covered by cache-path) and recordings through the folder picker. -->
+    <external-files-path name="my_images" path="." />
+    <external-cache-path name="my_external_cache" path="." />
     <cache-path name="my_cache_images" path="." />
 </paths>

@@ -20,10 +20,10 @@ describe("conversionOk", () => {
   it("rejects a changed digit, code or English word", () => {
     expect(conversionOk(hindi, "Ji ji, hamari team aapki madad kar sakti hai. Aapka MD-15 ka kaam 5 mahine mein ho jaayega.")).toBe(false);
     expect(conversionOk(hindi, "Ji ji, hamari team aapki madad kar sakti hai. Aapka MD-14 ka kaam 6 mahine mein ho jaayega.")).toBe(false);
-    expect(conversionOk("हमारी ELT Corporate से", "hamari team Corporate se")).toBe(false);
+    expect(conversionOk("हमारी Acme Corporate से", "hamari team Corporate se")).toBe(false);
   });
   it("ignores case and the Devanagari full stop", () => {
-    expect(conversionOk("नमस्ते सर मैं elt से बात कर रहा हूँ।", "Namaste sir main ELT se baat kar raha hoon.")).toBe(true);
+    expect(conversionOk("नमस्ते सर मैं acme से बात कर रहा हूँ।", "Namaste sir main Acme se baat kar raha hoon.")).toBe(true);
     expect(hasIndicScript("hello।")).toBe(false);
   });
 });

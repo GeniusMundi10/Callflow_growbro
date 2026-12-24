@@ -2,16 +2,15 @@ import { Suspense, useEffect, useRef } from "react";
 import { Outlet, useLocation } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { PageFallback } from "./PageFallback";
-import { Sidebar, adminLinks, agentLinks } from "./Sidebar";
+import { isHere, linksFor } from "../routes/nav";
+import { Sidebar } from "./Sidebar";
 import { Topbar } from "./Topbar";
 import { MobileNav } from "./MobileNav";
-import { CorporateFooter } from "./CorporateFooter";
 
 // Pages not yet rebuilt in Ledger get their title here; a rebuilt page owns its own header, so delete its entry.
 const TITLES: Record<string, string> = {
   "/admin/numbers": "Numbers & routing",
   "/admin/agents": "Sales agents",
-  "/admin/zoho": "Zoho CRM",
   "/agent/personal": "Personal contacts",
 };
 
@@ -26,12 +25,13 @@ export function DashboardLayout() {
   const title = TITLES[path];
   // Lead Journey is edge to edge and owns its scroll; picking another lead must not remount the page.
   const section = path.match(/^\/(?:admin\/clients|agent\/contacts)/)?.[0];
-  const pageKey = section ?? path;
+  // Settings pages share one layout, which stays mounted too.
+  const pageKey = section ?? path.match(/^\/admin\/settings/)?.[0] ?? path;
 
   // Mobile page slide direction follows the tab order (docs/03).
   if (prev.current !== pathname) {
-    const links = user?.role === "admin" ? adminLinks : agentLinks;
-    const idx = (p: string) => links.findIndex((l) => p === l.to || (!l.end && p.startsWith(l.to + "/")));
+    const links = user ? linksFor(user) : [];
+    const idx = (p: string) => links.findIndex((l) => isHere(l, p));
     dir.current = Math.sign(idx(pathname) - idx(prev.current)) || 1;
     prev.current = pathname;
   }
@@ -49,7 +49,6 @@ export function DashboardLayout() {
           <div className={section ? "h-full" : "workspace-content"}>
             {title && <h1 className="mb-6 text-[28px] font-semibold tracking-[-0.025em] md:text-[34px]">{title}</h1>}
             <div key={pageKey} className={section ? "h-full" : "lg-page-in"} style={{ ["--lg-dir" as string]: dir.current }}><Suspense fallback={<PageFallback inline />}><Outlet /></Suspense></div>
-            {!section && <CorporateFooter className="mt-9 pt-5" />}
           </div>
         </main>
       </div>

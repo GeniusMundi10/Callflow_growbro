@@ -1,0 +1,31 @@
+name: checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: tests, run: "npm test" }
+          - { name: types and lint, run: "npx tsc -b --noEmit && npm run typecheck:api && npm run lint" }
+          - { name: build, run: "npm run build" }
+          - { name: companies stay apart, run: "node supabase/saas/tests/companies.mjs && seq 4 | xargs -P 4 -I{} node supabase/saas/tests/companies.mjs --faults --part {}/4" }
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci --no-audit --no-fund
+      - run: ${{ matrix.run }}
+        env:
+          OPENAI_API_KEY: not-a-real-key

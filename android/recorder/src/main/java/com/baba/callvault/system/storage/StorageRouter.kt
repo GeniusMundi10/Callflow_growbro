@@ -30,7 +30,7 @@ object StorageRouter {
     private const val TAG = "CV:StorageRouter"
 
     fun route(context: Context, localUri: Uri, displayName: String, mimeType: String) {
-        // Host-app hook: tell the embedding app (Salesflow) a file landed so its sync runs now.
+        // Host-app hook: tell the embedding app (Callflow) a file landed so its sync runs now.
         runCatching {
             context.sendBroadcast(
                 android.content.Intent("${context.packageName}.RECORDING_ADDED").setPackage(context.packageName),

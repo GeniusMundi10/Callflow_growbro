@@ -44,12 +44,14 @@ export function SetupGate({ children }: { children: ReactNode }) {
       if (!live || !policy) return;
       const agreed = hasAgreed(agentId, policy);
       setAsked({ agentId, policy, agreed });
-      if (!agreed) await ensureBackgroundSync(agentId).catch(() => undefined); // stops the phone's sync until they agree
+      // Not agreed: stops the phone's sync until they do. Agreed: switches it on if the connection dropped the first time.
+      await ensureBackgroundSync(agentId).catch(() => undefined);
     };
     const onVisible = () => { if (document.visibilityState === "visible") void check(); };
     void check();
     document.addEventListener("visibilitychange", onVisible);
-    return () => { live = false; document.removeEventListener("visibilitychange", onVisible); };
+    window.addEventListener("online", onVisible);
+    return () => { live = false; document.removeEventListener("visibilitychange", onVisible); window.removeEventListener("online", onVisible); };
   }, [agentId]);
 
   const current = asked && asked.agentId === agentId ? asked : null;

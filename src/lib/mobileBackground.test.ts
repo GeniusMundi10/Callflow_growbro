@@ -66,4 +66,17 @@ describe("agreement to call sync", () => {
     expect(phone.startBackgroundSync).toHaveBeenCalled();
     expect(phone.clearSyncConfig).not.toHaveBeenCalled();
   });
+
+  it("a connection lost right after agreeing is made good by the next try", async () => {
+    phone.getSetupStatus.mockResolvedValue({ agentId: "agent-1", tokenSaved: false });
+    recordAgreement("agent-1", narrow);
+    const online = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("offline"); }));
+    await ensureBackgroundSync("agent-1", true);
+    expect(phone.saveSyncConfig).not.toHaveBeenCalled();
+    vi.stubGlobal("fetch", online);
+    await ensureBackgroundSync("agent-1");
+    expect(phone.saveSyncConfig).toHaveBeenCalledWith(expect.objectContaining({ deviceToken: "dt.x", agentId: "agent-1" }));
+    phone.getSetupStatus.mockResolvedValue({ agentId: "agent-1", tokenSaved: true });
+  });
 });

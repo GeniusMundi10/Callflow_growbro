@@ -46,6 +46,10 @@ android {
         }
     }
     buildTypes {
+        debug {
+            // "npm run android:build Laptop" only. A release always uses the address above.
+            if (project.hasProperty("testServer")) buildConfigField "String", "API_BASE", "\"${project.property("testServer")}\""
+        }
         release {
             if (keystorePropsFile.exists()) signingConfig signingConfigs.release
             minifyEnabled false

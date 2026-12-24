@@ -42,6 +42,7 @@ npm run setup:company -- clients/dsk --link their@email
 **5. Android app**: "Callflow", ID `ai.growbro.callflow.dsk`.
 - Put the two `VITE_SUPABASE_` values in `.env.local`, then `npm run android:build` for a test app, or `npm run android:build Release` for the real one.
 - It takes the server address from `site` in `company.json` and refuses any other server, so a new address means a new app.
+- To try it on a phone with a USB cable before there is a web address: `npm run dev -- --port 5190 --host 127.0.0.1`, `adb reverse tcp:5190 tcp:5190`, then `npm run android:build Laptop`. That app only works with this computer.
 - A release needs `android/keystore.properties` with this app's own signing key. Back that key up: without it nobody can update the installed app.
 
 **6. Check with one real call**: upload, transcript, score, and that another agent can't see it.

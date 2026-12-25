@@ -60,7 +60,7 @@
 
         <!-- Exported on purpose: the shell-uid recorder daemon delivers its Binder through this provider. -->
         <provider android:name=".server.RecorderBinderProvider"
-            android:authorities="com.baba.callvault.recorder"
+            android:authorities="${applicationId}.recorder"
             android:enabled="true" android:exported="true" />
     </application>
 </manifest>

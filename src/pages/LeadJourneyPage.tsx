@@ -9,11 +9,12 @@ import { useAuth } from "../context/AuthContext";
 import { useWebCall } from "../context/WebCallContext";
 import { Modal } from "../components/Modal";
 import { CallIntelligence, ReanalyzeChoices, prettyLabel } from "../components/CallIntelligence";
+import { MinutesPanel } from "../components/MinutesPanel";
 import { CallPlayer, usePlayerState } from "../components/CallPlayer";
 import { Button, SearchInput } from "../ledger/ui";
 import { groupPhone } from "../ledger/format";
 import { DESKTOP, useMediaQuery } from "../lib/useMediaQuery";
-import { retryCallAnalysis } from "../lib/operations";
+import { MINUTES_ANALYST, canManage, hasModule, reassignTargets, retryCallAnalysis, visibleCalls } from "../lib/operations";
 import { TagChips } from "../components/CallTags";
 import { ClientStage } from "../components/ClientStage";
 import { STAGES, STAGE_LABEL, stateForRecordings, type Stage } from "../lib/clientState";
@@ -72,7 +73,9 @@ export default function LeadJourneyPage({ role }: { role: Role }) {
   const navigate = useNavigate();
   const { user } = useAuth();
   const recordings = useQuery(recordingSummariesQuery);
-  const signals = useQuery(leadSignalsQuery);
+  // Lead temperature and follow-up dates are the sales analysis: none without that module.
+  const scored = hasModule(user, "ai_insights");
+  const signals = useQuery({ ...leadSignalsQuery, enabled: scored });
   const assignments = useQuery(leadAssignmentsQuery);
   const agentsResult = useQuery(agentsQuery);
   const agents = agentsResult.data ?? [];
@@ -92,8 +95,8 @@ export default function LeadJourneyPage({ role }: { role: Role }) {
   const servicesOf = (row: LeadRow) => [...new Set(row.recordings.flatMap((r) => tagData.byRecording.get(r.id)?.service_line ?? []))];
 
   const rows = useMemo(
-    () => buildLeadRows(recordings.data ?? [], signals.data ?? [], assignments.data ?? [], agents.map((agent) => agent.mobile)).filter((row) => visibleTo(row, me)),
-    [recordings.data, signals.data, assignments.data, agentsResult.data, me?.id, me?.name], // eslint-disable-line react-hooks/exhaustive-deps
+    () => buildLeadRows(recordings.data ?? [], (scored && signals.data) || [], assignments.data ?? [], agents.map((agent) => agent.mobile)).filter((row) => visibleTo(row, me)),
+    [recordings.data, signals.data, assignments.data, agentsResult.data, me?.id, me?.name, scored], // eslint-disable-line react-hooks/exhaustive-deps
   );
   const filtered = rows.filter((row) => {
     if ((filter === "hot" || filter === "warm" || filter === "cold") && row.temperature !== filter) return false;
@@ -117,7 +120,8 @@ export default function LeadJourneyPage({ role }: { role: Role }) {
   useEffect(() => { const main = scroller(); if (!main) return; main.scrollTop = key ? 0 : listScroll.current; }, [key]);
 
   const chips: { value: ListFilter; label: string }[] = [
-    { value: "all", label: "All" }, { value: "hot", label: "Hot" }, { value: "warm", label: "Warm" }, { value: "cold", label: "Cold" }, { value: "due", label: desktop ? "Follow-up due" : "Follow-up" },
+    { value: "all", label: "All" },
+    ...(scored ? [{ value: "hot" as const, label: "Hot" }, { value: "warm" as const, label: "Warm" }, { value: "cold" as const, label: "Cold" }, { value: "due" as const, label: desktop ? "Follow-up due" : "Follow-up" }] : []),
     ...(role === "admin" ? [{ value: "unassigned" as const, label: "Unassigned" }] : []),
   ];
   const title = role === "admin" ? "Clients" : "Contacts";
@@ -133,7 +137,7 @@ export default function LeadJourneyPage({ role }: { role: Role }) {
     {loading && Array.from({ length: 6 }, (_, i) => <div key={i} className="lj-skel" />)}
     {!loading && recordings.error && <p className="lj-empty" role="alert">Unable to load {title.toLowerCase()}. {recordings.error.message}</p>}
     {assignments.error && <p className="lj-empty" role="alert" style={{ padding: "0 16px 12px", textAlign: "left" }}>Lead ownership is unavailable right now.</p>}
-    {!loading && !filtered.length && !recordings.error && <p className="lj-empty">No {title.toLowerCase()} match. {(search || filter !== "all" || service || stageFilter) && <button type="button" className="lj-link" onClick={() => { setQuery(""); setFilter("all"); setService(""); setStageFilter(""); }}>Clear filters</button>}</p>}
+    {!loading && !filtered.length && !recordings.error && <p className="lj-empty">{rows.length === 0 ? `No ${title.toLowerCase()} yet. They appear after ${role === "admin" ? "the" : "your"} first call.` : <>No {title.toLowerCase()} match. {(search || filter !== "all" || service || stageFilter) && <button type="button" className="lj-link" onClick={() => { setQuery(""); setFilter("all"); setService(""); setStageFilter(""); }}>Clear filters</button>}</>}</p>}
     {!loading && filtered.map((row) => {
       const on = row.key === selectedKey;
       const status = STATUS[row.temperature];
@@ -151,7 +155,7 @@ export default function LeadJourneyPage({ role }: { role: Role }) {
 
   const detail = selectedKey
     ? <LeadDetail key={selectedKey} leadKey={selectedKey} row={selectedRow} role={role} base={base} me={me} agents={agents} desktop={desktop} ownerId={(assignments.data ?? []).find((a) => a.phone_number.endsWith(selectedKey))?.assigned_agent_id ?? null} />
-    : desktop ? <div className="lj-detail"><p className="lj-empty">Select a {role === "admin" ? "client" : "contact"} to see their calls.</p></div> : null;
+    : desktop && rows.length > 0 ? <div className="lj-detail"><p className="lj-empty">Select a {role === "admin" ? "client" : "contact"} to see their calls.</p></div> : null;
 
   if (!desktop) return <div className="lj">{key ? detail : list}</div>;
   return <div className="lj">{list}{detail}</div>;
@@ -167,7 +171,13 @@ function LeadDetail({ leadKey, row, role, base, me, agents, desktop, ownerId }: 
   const routes = useQuery({ ...routesQuery, enabled: role === "admin" }).data ?? [];
   const targets = useQuery({ ...priorityTargetsQuery, enabled: role === "admin" }).data ?? {};
   const { dial, state: phoneState } = useWebCall();
-  const calls = callsResult.data ?? NO_CALLS;
+  const { user } = useAuth();
+  const scored = hasModule(user, "ai_insights");
+  const ai = scored || hasModule(user, "minutes");
+  const browser = hasModule(user, "browser_calling");
+  const manage = canManage(user);
+  const reassignable = reassignTargets(user, agents, ownerId);
+  const calls = useMemo(() => visibleCalls(callsResult.data ?? NO_CALLS, user), [callsResult.data, user]);
   const overrides = useQuery(clientOverridesQuery).data;
   // The client's current state: stage, services, open objections and what is next, derived from every call in date order.
   const clientState = useMemo(() => stateForRecordings(calls.filter((c) => c.recording?.id).map((c) => ({ id: c.recording!.id, at: timeOf(c), agent: c.agent_name })), tagData.byRecording, (overrides ?? []).filter((o) => o.lead_key === leadKey)), [calls, tagData.byRecording, overrides, leadKey]);
@@ -190,6 +200,8 @@ function LeadDetail({ leadKey, row, role, base, me, agents, desktop, ownerId }: 
   const [details, setDetails] = useState<Record<string, AnalysisDetail>>({});
   const [audio, setAudio] = useState<Record<string, string>>({});
   const selected = calls.find((call) => call.id === selectedId) ?? calls[0] ?? null;
+  // An agent also sees colleagues' calls with this lead, but the server lets them redo only their own.
+  const mayRedo = (call: LiveCall | null) => role !== "agent" || (!!me && call?.agent_name?.trim().toLowerCase() === me.name.trim().toLowerCase());
 
   // Transcript and metric evidence are fetched lazily, and the recording is signed, only for the open call.
   useEffect(() => {
@@ -241,7 +253,7 @@ function LeadDetail({ leadKey, row, role, base, me, agents, desktop, ownerId }: 
     { icon: <Timer size={14} />, label: "Talk time", value: clock(summary.talk), sub: `Avg ${clock(summary.connected ? summary.talk / summary.connected : 0)} per call` },
     { icon: <CalendarBlank size={14} />, label: "Journey", value: `${journeyDays} day${journeyDays === 1 ? "" : "s"}`, sub: summary.first && summary.last ? `${dayMonth.format(new Date(summary.first))} to ${dayMonth.format(new Date(summary.last))}` : "—" },
     { icon: <UsersThree size={14} />, label: "Agents", value: summary.agents.length, sub: summary.agents.map((a) => a.name).join(", ") || "—" },
-    { icon: <Clock size={14} />, label: "Follow-up", value: followUpLabel(latest?.next_follow_up_date) ?? "—", sub: latest?.next_action_required ?? "Not scheduled" },
+    ...(scored ? [{ icon: <Clock size={14} />, label: "Follow-up", value: followUpLabel(latest?.next_follow_up_date) ?? "—", sub: latest?.next_action_required ?? "Not scheduled" }] : []),
   ];
 
   const facts: [string, string | null][] = latest ? [
@@ -272,32 +284,32 @@ function LeadDetail({ leadKey, row, role, base, me, agents, desktop, ownerId }: 
     {callsResult.error && <p className="lj-empty" role="alert">Unable to load calls. {callsResult.error.message}</p>}
     <div className="lj-rail">
       {shown.map((c) => <CallEntry key={c.id} call={c} on={c.id === selected?.id} onSelect={() => setSelectedId(c.id)} reassignedFrom={reassignedAt.get(c.id)} audioUrl={c.recording ? audio[c.recording.id] : undefined}
-        analysis={c.analysis && c.recording && details[c.recording.id] ? { ...c.analysis, ...details[c.recording.id] } : c.analysis} reanalyzing={reanalyzing && c.id === selected?.id} canRetranscribe={role === "admin"} callTags={tagData.byRecording.get(c.recording?.id ?? "")} defs={tagData.defs} onReanalyze={(r) => void reanalyze(r)} />)}
+        ai={ai} analysis={c.analysis && c.recording && details[c.recording.id] ? { ...c.analysis, ...details[c.recording.id] } : c.analysis} reanalyzing={reanalyzing && c.id === selected?.id} canRetranscribe={manage} mine={mayRedo(c)} callTags={tagData.byRecording.get(c.recording?.id ?? "")} defs={tagData.defs} onReanalyze={(r) => void reanalyze(r)} />)}
       {first && journeyFilter === "all" && <div className="lj-entry"><span className="lj-node" data-created="true"><Broadcast size={15} /></span><span className="lj-when">Lead created · {day.format(new Date(timeOf(first)))}{first.source_name ? ` · ${first.source_name}` : ""}{first.did_e164 ? ` → ${groupPhone(first.did_e164)}` : ""}</span></div>}
     </div>
   </section>;
 
-  const reassign = role === "admin" && reassignOpen && <ReassignDialog onClose={() => setReassignOpen(false)} agents={agents.filter((a) => a.active !== false)} currentId={ownerId} leadKey={leadKey} name={name ?? groupPhone(phone)} />;
+  const reassign = reassignable && reassignOpen && <ReassignDialog onClose={() => setReassignOpen(false)} agents={reassignable} currentId={ownerId} leadKey={leadKey} name={name ?? groupPhone(phone)} />;
 
   if (!desktop) return <div className="lj-detail">
     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
       <Link to={base} className="lj-back"><CaretLeft size={14} />{role === "admin" ? "Clients" : "Contacts"}</Link>
       <span style={{ display: "flex", gap: 14 }}>
-        {role === "admin" && <button type="button" className="lj-dl" style={{ border: 0, background: "none", cursor: "pointer" }} aria-label="Reassign" onClick={() => setReassignOpen(true)}><PencilSimple size={20} /></button>}
-        <button type="button" className="lj-dl" style={{ border: 0, background: "none", cursor: "pointer" }} aria-label="Reanalyze" disabled={!selected?.analysis || reanalyzing} onClick={() => setChoosing(true)}><ArrowsClockwise size={20} className={reanalyzing ? "cl-spin" : undefined} /></button>
+        {reassignable && <button type="button" className="lj-dl" style={{ border: 0, background: "none", cursor: "pointer" }} aria-label="Reassign" onClick={() => setReassignOpen(true)}><PencilSimple size={20} /></button>}
+        {ai && mayRedo(selected) && <button type="button" className="lj-dl" style={{ border: 0, background: "none", cursor: "pointer" }} aria-label="Reanalyze" disabled={!selected?.analysis || reanalyzing} onClick={() => setChoosing(true)}><ArrowsClockwise size={20} className={reanalyzing ? "cl-spin" : undefined} /></button>}
       </span>
     </div>
     <div style={{ display: "flex", gap: 14, alignItems: "center" }}>
       <span className="lj-av" data-on="true" style={{ width: 52, height: 52, fontSize: 19 }}>{initials(name, phone)}</span>
       <div style={{ minWidth: 0 }}><h1 style={{ margin: 0, fontSize: 22, fontWeight: 600, letterSpacing: "-0.02em" }}>{name ?? groupPhone(phone)}</h1><span style={{ fontSize: 13, color: "var(--l-muted)" }}>{[company, groupPhone(phone)].filter(Boolean).join(" · ")}</span></div>
     </div>
-    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}><span className="lj-pill" data-tone={status.tone}><Pulse size={13} />{status.label}</span>{tagData.available && clientState.history.length > 0 && <span className="lj-stage" data-stage={clientState.stage}>{STAGE_LABEL[clientState.stage]}</span>}<span className="lj-pill"><Headset size={13} />{owner ?? currentAgent ?? "Unassigned"}</span></div>
-    {(choosing || picked != null) && <ReanalyzeChoices small picked={picked} canRetranscribe={role === "admin"} onPick={(r) => void reanalyze(r)} onCancel={() => setChoosing(false)} />}
+    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>{scored && <span className="lj-pill" data-tone={status.tone}><Pulse size={13} />{status.label}</span>}{tagData.available && clientState.history.length > 0 && <span className="lj-stage" data-stage={clientState.stage}>{STAGE_LABEL[clientState.stage]}</span>}<span className="lj-pill"><Headset size={13} />{owner ?? currentAgent ?? "Unassigned"}</span></div>
+    {mayRedo(selected) && (choosing || picked != null) && <ReanalyzeChoices small picked={picked} canRetranscribe={manage} onPick={(r) => void reanalyze(r)} onCancel={() => setChoosing(false)} />}
     {error && <p className="lj-empty" role="alert" style={{ padding: 0 }}>{error}</p>}
     <div className="lj-stats">{stats.slice(0, 3).map((s) => <div key={s.label}><span className="lj-lab">{s.label}</span><span className="v">{s.value}</span><span className="s">{s.sub}</span></div>)}</div>
     <div className="lj-mtabs" role="tablist" aria-label="Lead sections">{(["journey", "insights"] as const).map((tab) => <button key={tab} type="button" role="tab" aria-selected={mobileTab === tab} onClick={() => setMobileTab(tab)}>{tab === "journey" ? "Journey" : "Insights"}</button>)}</div>
     {mobileTab === "journey" ? journey : rail}
-    <div className="lj-mfoot"><Button variant="accent" onClick={call} disabled={!canCall} title={canCall ? undefined : "Browser phone is not connected"}><Phone size={19} weight="fill" />Call {firstName}</Button></div>
+    {browser && <div className="lj-mfoot"><Button variant="accent" onClick={call} disabled={!canCall} title={canCall ? undefined : "Browser phone is not connected"}><Phone size={19} weight="fill" />Call {firstName}</Button></div>}
     {reassign}
   </div>;
 
@@ -305,7 +317,7 @@ function LeadDetail({ leadKey, row, role, base, me, agents, desktop, ownerId }: 
     <header className="lj-head">
       <span className="lj-av" data-on="true" style={{ width: 56, height: 56, fontSize: 20 }}>{initials(name, phone)}</span>
       <div style={{ minWidth: 0 }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}><h1>{name ?? groupPhone(phone)}</h1><span className="lj-pill" data-tone={status.tone}><Pulse size={13} />{status.label}</span>{tagData.available && clientState.history.length > 0 && <span className="lj-stage" data-stage={clientState.stage}>{STAGE_LABEL[clientState.stage]}</span>}</div>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}><h1>{name ?? groupPhone(phone)}</h1>{scored && <span className="lj-pill" data-tone={status.tone}><Pulse size={13} />{status.label}</span>}{tagData.available && clientState.history.length > 0 && <span className="lj-stage" data-stage={clientState.stage}>{STAGE_LABEL[clientState.stage]}</span>}</div>
         <div className="lj-meta">
           {company && <span><User size={15} />{company}</span>}
           <span className="lj-mono" style={{ fontSize: 12.5 }}><Phone size={15} />{groupPhone(phone)}</span>
@@ -313,11 +325,11 @@ function LeadDetail({ leadKey, row, role, base, me, agents, desktop, ownerId }: 
         </div>
       </div>
       <div className="lj-actions">
-        {role === "admin" && <Button variant="outline" onClick={() => setReassignOpen(true)}><PencilSimple size={16} />Reassign</Button>}
-        {choosing || picked != null
-          ? <ReanalyzeChoices picked={picked} canRetranscribe={role === "admin"} onPick={(r) => void reanalyze(r)} onCancel={() => setChoosing(false)} />
+        {reassignable && <Button variant="outline" onClick={() => setReassignOpen(true)}><PencilSimple size={16} />Reassign</Button>}
+        {!ai || !mayRedo(selected) ? null : choosing || picked != null
+          ? <ReanalyzeChoices picked={picked} canRetranscribe={manage} onPick={(r) => void reanalyze(r)} onCancel={() => setChoosing(false)} />
           : <Button variant="outline" onClick={() => setChoosing(true)} disabled={!selected?.analysis || reanalyzing}><ArrowsClockwise size={16} className={reanalyzing ? "cl-spin" : undefined} />Reanalyze</Button>}
-        <Button variant="accent" onClick={call} disabled={!canCall} title={canCall ? undefined : "Browser phone is not connected"}><Phone size={16} weight="fill" />Call {firstName}</Button>
+        {browser && <Button variant="accent" onClick={call} disabled={!canCall} title={canCall ? undefined : "Browser phone is not connected"}><Phone size={16} weight="fill" />Call {firstName}</Button>}
       </div>
     </header>
     {error && <p className="lj-empty" role="alert" style={{ padding: 0, textAlign: "left" }}>{error}</p>}
@@ -327,8 +339,8 @@ function LeadDetail({ leadKey, row, role, base, me, agents, desktop, ownerId }: 
   </div>;
 }
 
-function CallEntry({ call, on, onSelect, reassignedFrom, audioUrl, analysis, reanalyzing, canRetranscribe, onReanalyze, callTags, defs }: {
-  callTags?: CallTags; defs: import("../lib/tags").TagDef[]; call: LiveCall; on: boolean; onSelect: () => void; reassignedFrom?: string; audioUrl?: string; analysis: LiveCall["analysis"]; reanalyzing: boolean; canRetranscribe: boolean; onReanalyze: (retranscribe: boolean) => void;
+function CallEntry({ call, on, onSelect, reassignedFrom, audioUrl, ai, analysis, reanalyzing, canRetranscribe, mine, onReanalyze, callTags, defs }: {
+  ai: boolean; callTags?: CallTags; defs: import("../lib/tags").TagDef[]; call: LiveCall; on: boolean; onSelect: () => void; reassignedFrom?: string; audioUrl?: string; analysis: LiveCall["analysis"]; reanalyzing: boolean; canRetranscribe: boolean; mine: boolean; onReanalyze: (retranscribe: boolean) => void;
 }) {
   const player = usePlayerState();
   const ok = connected(call);
@@ -356,8 +368,10 @@ function CallEntry({ call, on, onSelect, reassignedFrom, audioUrl, analysis, rea
       {hasRecording && (on && audioUrl
         ? <div onClick={(e) => e.stopPropagation()}><CallPlayer card state={player} url={audioUrl} fallbackSeconds={talkSeconds(call)} filename={call.recording?.filename} /></div>
         : <div className="lj-player" aria-hidden={!on}><span className="lj-play"><Play size={14} weight="fill" /></span><span className="cl-wave">{Array.from({ length: 64 }, (_, i) => <span key={i} style={{ height: 4, background: "var(--wave)" }} />)}</span><span className="lj-mono" style={{ fontSize: 12, color: "var(--l-muted)" }}>{formatDuration(talkSeconds(call))}</span></div>)}
-      {on && ok && done && analysis && <div className="lj-intel" onClick={(e) => e.stopPropagation()}><CallIntelligence analysis={analysis} duration={formatDuration(talkSeconds(call))} onReanalyze={onReanalyze} reanalyzing={reanalyzing} canRetranscribe={canRetranscribe} tagging={call.recording?.id && defs.length ? { recordingId: call.recording.id, tags: callTags, defs, canEdit: true } : undefined} /></div>}
-      {on && ok && !done && call.recording && <p className="lj-note">{analysis ? "Analysis is in progress." : "This call has not been analysed yet."}</p>}
+      {on && ok && done && analysis && <div className="lj-intel" onClick={(e) => e.stopPropagation()}>{analysis.analyzed_by === MINUTES_ANALYST && call.recording
+        ? <MinutesPanel recordingId={call.recording.id} onReanalyze={mine ? onReanalyze : undefined} reanalyzing={reanalyzing} canRetranscribe={canRetranscribe} tagging={defs.length ? { recordingId: call.recording.id, tags: callTags, defs, canEdit: mine } : undefined} />
+        : <CallIntelligence analysis={analysis} duration={formatDuration(talkSeconds(call))} onReanalyze={mine ? onReanalyze : undefined} reanalyzing={reanalyzing} canRetranscribe={canRetranscribe} tagging={call.recording?.id && defs.length ? { recordingId: call.recording.id, tags: callTags, defs, canEdit: mine } : undefined} />}</div>}
+      {ai && on && ok && !done && call.recording && <p className="lj-note">{analysis ? "Analysis is in progress." : "This call has not been analysed yet."}</p>}
     </div>
   </div>;
 }

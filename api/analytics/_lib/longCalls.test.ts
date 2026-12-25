@@ -10,11 +10,11 @@ import { decodeWav, sliceToWav } from "./wav.js";
 
 describe("call metadata guards", () => {
   it("picks the customer, not the agent's own mobile, for phone-synced outgoing calls", () => {
-    expect(customerNumber({ caller_number: "+919355700143", agent_number: "9355700143", called_did: "+918512826889" })).toBe("+918512826889");
+    expect(customerNumber({ caller_number: "+919300000143", agent_number: "9300000143", called_did: "+918500000189" })).toBe("+918500000189");
   });
   it("uses the caller for incoming and PBX calls", () => {
-    expect(customerNumber({ caller_number: "09899567160", agent_number: "+919218182015", called_did: "+911144454640" })).toBe("09899567160");
-    expect(customerNumber({ caller_number: "+919899567160", called_did: "+911144454640" })).toBe("+919899567160");
+    expect(customerNumber({ caller_number: "09800000160", agent_number: "+919210000015", called_did: "+911140000640" })).toBe("09800000160");
+    expect(customerNumber({ caller_number: "+919800000160", called_did: "+911140000640" })).toBe("+919800000160");
   });
 
   const base = { metricEvaluations: [] } as unknown as CallAnalysis;

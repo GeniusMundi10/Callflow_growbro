@@ -1,0 +1,23 @@
+{
+  "request_key": "dsk-prints-first-setup",
+  "name": "DSK Printers",
+  "site": "",
+  "timezone": "Asia/Kolkata",
+  "plan_id": "starter",
+  "seats": 20,
+  "modules": ["ai_insights"],
+  "upload_all_calls": true,
+  "ai": {
+    "about": "DSK Printers (DSK Prints Pvt Ltd) prints custom stickers in India: DTF stickers, which are heat-pressed onto fabric, and UV DTF stickers, which are applied to hard surfaces such as bottles, metal and acrylic. Customers are businesses, resellers and individuals who send their own logo or design. They usually call in Hindi or Hinglish to ask the rate, the minimum order, how many logos fit on a sheet or metre, sample availability, delivery time, courier charges and GST.\n\nFormats and printable size: A4 is 8 x 11 inches, A3 is 11 x 16 inches, 1 metre is 22.5 x 39 inches (from a 24-inch roll). Only whole metres are sold in the sticker calculation.\n\nHow many stickers fit: add 3 mm (about 0.118 inch) cutting space once to the width and once to the height, divide the printable size by that, round each down, multiply, then compare with the sticker turned 90 degrees and use the higher count. For a circle use the diameter both ways. Example: a 1.15 x 1.30 inch sticker fits 459 to a metre, 88 to an A3 sheet and 42 to an A4 sheet. For an order, divide the quantity by that count and round up.",
+    "services": [
+      { "key": "dtf_stickers", "name": "DTF stickers", "description": "Heat-press transfers for T-shirts and fabric, by the metre or sheet: rate, size, washing life, heat press settings." },
+      { "key": "uv_dtf_stickers", "name": "UV DTF stickers", "description": "Stickers for bottles, glass, plastic, metal, acrylic and other hard surfaces, by A4, A3 or metre." },
+      { "key": "design_layout", "name": "Design and gang sheet layout", "description": "Designing, file format or resolution, colour matching, or arranging several logos on one sheet." },
+      { "key": "samples", "name": "Samples", "description": "Asking for a sample or its charge." },
+      { "key": "bulk_reseller", "name": "Bulk, dealer or reseller order", "description": "Large quantity, repeat supply, or dealer and reseller rates." },
+      { "key": "order_support", "name": "Order, delivery or complaint", "description": "Payment, dispatch, tracking, a change or cancellation, a defective print, replacement or refund." }
+    ],
+    "scoring_notes": "A good call finds out, before quoting: DTF or UV DTF and the surface it goes on; the finished size with its unit (inches, cm or mm); the quantity; the format (A4, A3 or metre); whether the design file is ready; and the date and place of delivery. If the customer gives a size without a unit, the agent should ask.\n\nThe agent should tell the customer how many stickers fit on the format, and how many sheets or metres the order needs. When the last metre is only partly used, offering the lower whole-metre option as well is good. Compare counts the agent quotes with the method above only when size, unit and format are all clear in the call; otherwise treat the count as unverified.\n\nPrices, minimum order, washing life, heat press settings, delivery times, refunds and credit terms are not listed here. Never judge the agent's figure for any of these as right or wrong; note what was quoted.\n\nThe agent should answer objections about a cheaper market rate without running down others, say clearly whether GST and courier are extra, promise only what DSK can keep, and end with an agreed next step: design file on WhatsApp, quotation, sample, payment or a call-back time.",
+    "key_terms": ["DTF", "UV DTF", "DSK Prints", "gang sheet", "heat press", "hot peel", "cold peel", "A3 sheet", "A4 sheet", "per metre rate", "transparent PNG", "embossed", "reseller", "courier", "GST invoice"]
+  }
+}

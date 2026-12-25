@@ -1,7 +1,7 @@
 import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
-  appId: 'com.geniusmundi10.salesflow',
+  appId: 'ai.growbro.callflow.dsk',
   appName: 'Callflow',
   webDir: 'dist',
   bundledWebRuntime: false,

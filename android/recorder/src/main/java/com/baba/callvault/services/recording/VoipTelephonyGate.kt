@@ -45,7 +45,7 @@ object VoipTelephonyGate {
      * should lose the guard, not lose app-call recording altogether.
      */
     fun mayStart(telephonyState: Int): Boolean = when (telephonyState) {
-        // Salesflow: always true. On some phones (seen on a Samsung, 2026-10-21) the telephony state reads RINGING/OFFHOOK for
+        // Callflow: always true. On some phones (seen on a Samsung, 2026-10-21) the telephony state reads RINGING/OFFHOOK for
         // the whole of a WhatsApp call (WhatsApp registers its calls with Telecom), so this guard blocked every WhatsApp
         // recording ("mode=IN_COMMUNICATION but a carrier call is in progress"). It is not needed here: carrier recording is
         // off, and VoipRecordingCoordinator only records WhatsApp / WhatsApp Business (VoipApps), so an IMS carrier call
@@ -62,7 +62,7 @@ object VoipTelephonyGate {
      * must not cost them the app call they were recording, and if they do answer it, the OFFHOOK that
      * follows stops the capture a moment later anyway.
      */
-    fun mustStop(telephonyState: Int): Boolean = false // Salesflow: OFFHOOK is reported during WhatsApp calls themselves, so it must never stop a recording (see mayStart)
+    fun mustStop(telephonyState: Int): Boolean = false // Callflow: OFFHOOK is reported during WhatsApp calls themselves, so it must never stop a recording (see mayStart)
 
     /** Reads the live telephony state. Any failure reads as IDLE, for the fail-open reason above. */
     fun callState(context: Context): Int = runCatching {

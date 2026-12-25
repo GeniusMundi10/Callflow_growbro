@@ -80,7 +80,7 @@ object VoipRecordingCoordinator {
         // The app comes from the audio stream we are about to record, so it cannot be the wrong app;
         // the caller is then looked up scoped to THAT package, never across all notifications.
         val callPackage = resolveCallPackage(context, service)
-        // Salesflow scope: WhatsApp and WhatsApp Business only (see VoipApps). Nothing has been created yet, so just return.
+        // Callflow scope: WhatsApp and WhatsApp Business only (see VoipApps). Nothing has been created yet, so just return.
         if (!VoipApps.isAllowed(callPackage)) {
             AppLogger.i(TAG, "VoIP call from ${callPackage ?: "an unidentified app"} is not WhatsApp/WhatsApp Business — not recording")
             return

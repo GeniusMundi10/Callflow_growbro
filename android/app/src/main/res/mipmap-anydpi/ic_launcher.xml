@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 7 only: newer phones use mipmap-anydpi-v26. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item><shape android:shape="oval"><solid android:color="@color/callflow_blue" /></shape></item>
+    <item android:drawable="@drawable/callflow_mark" />
+</layer-list>

@@ -2,8 +2,9 @@ import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowsClockwise, DownloadSimple, Pulse, Signpost, Warning, PhoneIncoming, PhoneOutgoing, PhoneSlash, PhoneX, Play } from "@phosphor-icons/react";
 import { Link } from "react-router-dom";
-import { agentLabel, callRangeBounds, cleanCallerName, formatDuration, type CallRange, type LiveCall, routesQuery as routesQueryOptions } from "../../lib/telephony";
-import { type OperationsHealth } from "../../lib/operations";
+import { agentLabel, agentsQuery, callRangeBounds, cleanCallerName, formatDuration, type CallRange, type LiveCall, routesQuery as routesQueryOptions } from "../../lib/telephony";
+import { hasModule, noCallsYet, type OperationsHealth } from "../../lib/operations";
+import { useAuth } from "../../context/AuthContext";
 import { isCallHistoryComplete, loadOlderCalls, oldestLoadedDay, opsHealthQuery, useCalls } from "../../lib/queries";
 import { DESKTOP, useMediaQuery } from "../../lib/useMediaQuery";
 import { Button, Segmented } from "../../ledger/ui";
@@ -36,8 +37,11 @@ const OUTCOME = { answered: ["Answered", "var(--ink)", "var(--ink)"], missed: ["
 
 export default function AdminDashboard() {
   const desktop = useMediaQuery(DESKTOP);
+  const { user } = useAuth();
+  const ai = hasModule(user, "ai_insights") || hasModule(user, "minutes");
   const callsQuery = useCalls();
   const routesQuery = useQuery(routesQueryOptions);
+  const agents = useQuery(agentsQuery).data;
   const healthQuery = useQuery(opsHealthQuery);
   const calls = useMemo(() => callsQuery.data ?? [], [callsQuery.data]);
   const routes = routesQuery.data ?? [];
@@ -172,16 +176,16 @@ export default function AdminDashboard() {
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: desktop ? 14 : 8 }}><h2 style={h2}>Recent calls</h2><Link to="/admin/calls" style={link}>{desktop ? "All call logs →" : "All →"}</Link></div>
       {desktop && <div style={{ display: "grid", gridTemplateColumns: "96px 28px minmax(0,1.5fr) minmax(0,1fr) 130px 70px 40px", gap: 12, padding: "10px 0", fontFamily: MONO, fontSize: 10.5, letterSpacing: ".06em", color: "var(--l-faint)", borderBottom: "1px solid var(--hairline)" }}><span>TIME</span><span /><span>CONTACT</span><span>AGENT</span><span>OUTCOME</span><span style={{ textAlign: "right" }}>DUR.</span><span /></div>}
       {recent.map((call) => <RecentRow key={call.id} call={call} desktop={desktop} />)}
-      {!loading && recent.length === 0 && <p style={{ margin: "12px 0 0", fontSize: 13, color: "var(--l-muted)" }}>No call activity yet.</p>}
+      {!loading && !failure && recent.length === 0 && <p style={{ margin: "12px 0 0", fontSize: 13, color: "var(--l-muted)" }}>No calls yet. {noCallsYet(user, routesQuery.data, agents)}</p>}
     </section>
 
     <section style={{ display: "flex", alignItems: "center", gap: 16, padding: "18px 0", borderTop: "1px solid var(--hairline)", borderBottom: "1px solid var(--hairline)" }}>
       <span style={{ flex: "none", width: 40, height: 40, borderRadius: 10, background: "var(--success-bg)", display: "grid", placeItems: "center" }}><Pulse size={20} color="var(--l-success)" /></span>
-      <div style={{ display: "flex", flexDirection: "column", gap: 3, flex: 1, minWidth: 0 }}><span style={{ fontSize: 16, fontWeight: 600 }}>Routing health</span><span style={{ fontSize: 13.5, color: "var(--l-muted)" }}>{routes.filter((route) => route.enabled).length} active numbers are ready to receive calls</span></div>
+      <div style={{ display: "flex", flexDirection: "column", gap: 3, flex: 1, minWidth: 0 }}><span style={{ fontSize: 16, fontWeight: 600 }}>Routing health</span><span style={{ fontSize: 13.5, color: "var(--l-muted)" }}>{routesQuery.isSuccess && routes.length === 0 ? "No numbers connected yet. Ask GrowBro to connect yours." : `${routes.filter((route) => route.enabled).length} active numbers are ready to receive calls`}</span></div>
       <Signpost size={20} color="var(--l-faint)" />
     </section>
 
-    <PipelineCard health={healthQuery.data ?? null} loading={healthQuery.isFetching} error={healthQuery.error ? healthQuery.error.message || "Unable to load system health" : null} onRefresh={() => void healthQuery.refetch()} desktop={desktop} />
+    <PipelineCard ai={ai} health={healthQuery.data ?? null} loading={healthQuery.isFetching} error={healthQuery.error ? healthQuery.error.message || "Unable to load system health" : null} onRefresh={() => void healthQuery.refetch()} desktop={desktop} />
   </div>;
 }
 
@@ -274,20 +278,20 @@ function RecentRow({ call, desktop }: { call: LiveCall; desktop: boolean }) {
   </div>;
 }
 
-function PipelineCard({ health, loading, error, onRefresh, desktop }: { health: OperationsHealth | null; loading: boolean; error: string | null; onRefresh: () => void; desktop: boolean }) {
+function PipelineCard({ ai, health, loading, error, onRefresh, desktop }: { ai: boolean; health: OperationsHealth | null; loading: boolean; error: string | null; onRefresh: () => void; desktop: boolean }) {
   const healthy = health?.healthy === true;
   const analysisFailed = health?.analytics.failed ?? 0;
   const recordingFailed = health?.recordings.failed ?? 0;
   const cells: [string, string | number, boolean][] = health ? [
-    ["Active agents", `${health.agents.active}/${health.agents.total}`, false], ["Identity gaps", health.identities.gaps ?? 0, false], ["Route failures", health.routes.failed, false],
-    ["Recording queue", health.recordings.pending, false], ["Analytics queue", health.analytics.pending, false], ["Failed calls", health.identities.failed_calls, !!health.identities.failed_calls],
+    ["Active agents", `${health.agents.active}/${health.agents.total}`, false], ["Route failures", health.routes.failed, false],
+    ["Recording queue", health.recordings.pending, false], ...(ai ? [["Analytics queue", health.analytics.pending, false] as [string, number, boolean]] : []),
   ] : [];
-  const cols = desktop ? 6 : 2;
+  const cols = desktop ? cells.length || 1 : 2;
   return <section style={{ display: "flex", flexDirection: "column" }}>
     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 14, paddingBottom: 14, borderBottom: "1px solid var(--rule)" }}>
       <div style={{ display: "flex", alignItems: "center", gap: 16, minWidth: 0 }}>
         <span style={{ flex: "none", width: 40, height: 40, borderRadius: 10, background: healthy ? "var(--success-bg)" : "var(--accent-soft)", display: "grid", placeItems: "center" }}>{healthy ? <Pulse size={20} color="var(--l-success)" /> : <Warning size={20} color="var(--accent-text)" />}</span>
-        <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}><span style={{ fontSize: 16, fontWeight: 600 }}>Production data pipeline</span><span style={{ fontSize: 13.5, color: "var(--l-muted)" }}>Identity, recording, analytics, and routing readiness</span></div>
+        <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}><span style={{ fontSize: 16, fontWeight: 600 }}>Production data pipeline</span><span style={{ fontSize: 13.5, color: "var(--l-muted)" }}>{ai ? "Recording, analytics, and routing readiness" : "Recording and routing readiness"}</span></div>
       </div>
       {desktop ? <Button variant="outline" onClick={onRefresh} disabled={loading} style={{ height: 36 }}><ArrowsClockwise size={15} />Refresh</Button>
         : <button type="button" aria-label="Refresh system health" onClick={onRefresh} disabled={loading} style={{ flex: "none", width: 36, height: 36, border: "1px solid var(--border)", borderRadius: 8, display: "grid", placeItems: "center", background: "transparent", color: "var(--ink)", cursor: "pointer" }}><ArrowsClockwise size={16} /></button>}
@@ -300,10 +304,11 @@ function PipelineCard({ health, loading, error, onRefresh, desktop }: { health: 
         </div>)}
       </div>
       <div style={{ display: "flex", flexWrap: "wrap", gap: desktop ? "10px 32px" : "6px 20px", paddingTop: 14, fontSize: 13, color: "var(--l-muted)" }}>
-        <span>{recordingFailed} recording failure{recordingFailed === 1 ? "" : "s"}</span><span>{analysisFailed} analytics failure{analysisFailed === 1 ? "" : "s"}</span>
+        <span>{recordingFailed} recording failure{recordingFailed === 1 ? "" : "s"}</span>
+        {ai && <><span>{analysisFailed} analytics failure{analysisFailed === 1 ? "" : "s"}</span>
         <span>{health.analytics.scheduled_retries} scheduled analytics {health.analytics.scheduled_retries === 1 ? "retry" : "retries"}</span>
         <span style={health.analytics.parked ? { color: "var(--accent-text)", fontWeight: 600 } : undefined}>{health.analytics.parked} need attention (3 tries used)</span>
-        <span>{health.analytics.skipped} skipped (nothing to analyse)</span>
+        <span>{health.analytics.skipped} skipped (nothing to analyse)</span></>}
         <span>Last call {health.freshness.last_call_at ? new Date(health.freshness.last_call_at).toLocaleString("en-IN") : "not available"}</span>
       </div>
     </>}

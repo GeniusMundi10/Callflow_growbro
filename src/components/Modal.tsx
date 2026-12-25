@@ -1,38 +1,20 @@
-import type { ReactNode } from "react";
-import { X } from "lucide-react";
+import { useId, type ReactNode } from "react";
+import { X } from "@phosphor-icons/react";
+import { useDialog } from "../ledger/useDialog";
 
-export function Modal({
-  open,
-  onClose,
-  title,
-  children,
-  width = "max-w-md",
-}: {
-  open: boolean;
-  onClose: () => void;
-  title: string;
-  children: ReactNode;
-  width?: string;
-}) {
+/** Centred dialog in the Ledger look (same scrim, radius, shadow and close button as SidePanel). `locked` = something is being saved: Esc and the close button do nothing. */
+export function Modal({ open, onClose, title, children, wide, locked }: { open: boolean; onClose: () => void; title: string; children: ReactNode; wide?: boolean; locked?: boolean }) {
+  const dialog = useDialog(open, onClose, locked);
+  const titleId = useId();
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-[90] flex items-center justify-center bg-navy-950/60 backdrop-blur-sm p-4">
-      <div
-        className={`w-full ${width} max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-2xl border border-line bg-panel p-6 shadow-2xl`}
-        role="dialog"
-        aria-modal="true"
-      >
-        <div className="mb-4 flex items-center justify-between">
-          <h3 className="text-base font-semibold text-primary">{title}</h3>
-          <button
-            onClick={onClose}
-            className="rounded-lg p-1 text-muted hover:bg-raised hover:text-secondary"
-            aria-label="Close"
-          >
-            <X size={18} />
-          </button>
+    <div className="lg-panelscrim lg-modalscrim">
+      <div {...dialog} aria-labelledby={titleId} className="lg-modal" data-wide={wide}>
+        <div className="lg-panelhead">
+          <h2 id={titleId}>{title}</h2>
+          <button type="button" className="lg-icon-btn" aria-label="Close" title="Close" disabled={locked} onClick={onClose}><X size={16} /></button>
         </div>
-        {children}
+        <div className="lg-panelbody">{children}</div>
       </div>
     </div>
   );

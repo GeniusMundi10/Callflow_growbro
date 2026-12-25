@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const fetchCallDay = vi.fn();
 vi.mock("./telephony", async (importOriginal) => ({ ...(await importOriginal<typeof import("./telephony")>()), fetchCallDay }));
-vi.mock("./zohoSync", async (importOriginal) => ({ ...(await importOriginal<typeof import("./zohoSync")>()), fetchZohoCallsByKeys: vi.fn(async () => []) }));
 
 const { callsKey, fetchNewestCalls, isCallHistoryComplete, loadOlderCalls, startBackgroundFill } = await import("./queries");
 const { queryClient } = await import("./liveData");

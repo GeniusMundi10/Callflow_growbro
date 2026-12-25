@@ -29,7 +29,7 @@ import kotlin.system.exitProcess
  * A bare `app_process` entrypoint (shell uid 2000, NO Android Activity) launched DETACHED so it
  * survives Wireless debugging being turned OFF (proven by the spike's setsid-detach technique). It
  * exposes an [IRecorderService] over binder and PUSHES that binder to the app's exported
- * [RecorderBinderProvider] (authority [RecorderBinderProvider.AUTHORITY]) the same way the Shizuku
+ * [RecorderBinderProvider] (authority [RecorderBinderProvider.authorityOf]) the same way the Shizuku
  * server pushes its binder to a client app. The app then drives recording over that binder with NO
  * ADB — even while WD is OFF.
  *
@@ -43,7 +43,7 @@ import kotlin.system.exitProcess
  *    (extracted to [RecorderSession]).
  *  • Shizuku — RikkaApps/Shizuku — server/.../ShizukuService for the overall command-channel shape.
  *
- * Args (positional): `[apkPath, (optional) authority]`. `apkPath` is the daemon's own APK
+ * Args (positional): `[apkPath, authority]`. `apkPath` is the daemon's own APK
  * (`applicationInfo.sourceDir`), used to self-extract scrcpy ([ScrcpyJarExtractor]).
  */
 @Keep
@@ -66,6 +66,9 @@ object RecorderServer {
     /** The daemon's own APK path (launch arg), used to (re)extract scrcpy if it goes missing. */
     @Volatile private var apkPath: String = ""
 
+    /** The provider of the app that started this daemon (launch arg). */
+    @Volatile private var authority: String = ""
+
     /**
      * Serialises scrcpy launch/teardown OFF the binder thread (binder transactions must NOT block on
      * a multi-second scrcpy launch / 2s stop grace). Mirrors the engine's dedicated IO scope.
@@ -78,7 +81,7 @@ object RecorderServer {
      * system-context delivery fallback's ContentResolver expects a Looper thread — mirrors Shizuku's
      * server thread), self-extracts scrcpy, builds + delivers the stub, then loops until SIGTERM.
      *
-     * @param args `[apkPath, (optional) authority]`.
+     * @param args `[apkPath, authority]`.
      */
     @JvmStatic
     fun main(args: Array<String>) {
@@ -90,12 +93,12 @@ object RecorderServer {
         println("RecorderServer starting pid=$pid uid=$uid args=${args.joinToString(",")}")
         AppLogger.i(TAG, "RecorderServer starting pid=$pid uid=$uid args=${args.joinToString(",")}")
 
-        if (args.isEmpty()) {
-            AppLogger.e(TAG, "Expected at least 1 arg: <apkPath> [authority]")
+        if (args.size < 2) {
+            AppLogger.e(TAG, "Expected 2 args: <apkPath> <authority>")
             return
         }
         apkPath = args[0]
-        val authority = args.getOrNull(1) ?: RecorderBinderProvider.AUTHORITY
+        authority = args[1]
 
         try {
             // A main looper is required (binder dispatch + system-context ContentResolver fallback).
@@ -251,7 +254,7 @@ object RecorderServer {
             }
             return runCatching {
                 HandoffSource.deliverToApp(
-                    RecorderBinderProvider.AUTHORITY, source, sampleRate, channels
+                    authority, source, sampleRate, channels
                 )
             }.onFailure { AppLogger.w(TAG, "startHandoff error: ${it.message}") }.getOrDefault(false)
         }
@@ -338,7 +341,7 @@ object RecorderServer {
             }
             return runCatching {
                 HandoffSource.deliverToApp(
-                    authority = RecorderBinderProvider.AUTHORITY,
+                    authority = authority,
                     sourceCliKey = source ?: "voice-call",
                     sampleRate = sampleRate,
                     preferredChannels = channels,

@@ -116,7 +116,7 @@ class DaemonKeepAliveService : Service() {
     }.getOrDefault(false)
 
     /**
-     * Salesflow: a Wi-Fi/mobile-data switch is exactly when Android and the OEM restart adbd or drop wireless debugging, which can take
+     * Callflow: a Wi-Fi/mobile-data switch is exactly when Android and the OEM restart adbd or drop wireless debugging, which can take
      * the daemon with it. The 60 s watchdog needs TWO down reads in a row (up to ~2 minutes) and the death signal can be missed, so calls
      * during that window were lost ("recorder paused after turning Wi-Fi off and on"). Every connectivity change now schedules a health
      * check a few seconds later (debounced: Wi-Fi flaps) and again after the radios settle: dead daemon -> forced relaunch right away;

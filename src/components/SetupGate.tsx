@@ -1,15 +1,12 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { BatteryCharging, CheckCircle2, Contact, FolderOpen, Loader2, Mic, PhoneCall, Bell } from "lucide-react";
+import { useAuth } from "../context/AuthContext";
+import { apiUrl } from "../lib/apiUrl";
+import { agentIdOf, ensureBackgroundSync, fetchCallPolicy, hasAgreed, recordAgreement, type CallPolicy } from "../lib/mobileBackground";
 import { isMobileCallSyncAvailable, mobileCallSync, type SetupStatus } from "../lib/mobileCallSync";
 
 // v2: phones that finished the older setup (no Contacts step) are asked once more.
-const DONE_KEY = "salesflow.setup.v2";
-const DISCLOSURE_KEY = "salesflow.disclosure.v1";
-const PRIVACY_URL = "https://callflow.eltcorporate.com/privacy.html";
-
-function disclosureAgreed() {
-  try { return localStorage.getItem(DISCLOSURE_KEY) === "1"; } catch { return false; }
-}
+const DONE_KEY = "callflow.setup.v2";
 
 function setupAlreadyDone() {
   try { return localStorage.getItem(DONE_KEY) === "1"; } catch { return false; }
@@ -18,49 +15,82 @@ function setupAlreadyDone() {
 type StepKey = "microphone" | "callLog" | "contacts" | "notifications" | "folder" | "battery";
 
 /**
- * Shown once, on the first launch of the Android app: every permission in one place, instead of prompts scattered
- * across the app. Android cannot ask at install time, so this is the earliest possible moment.
+ * For a salesperson on the Android app, after sign-in: first what their company collects (asked again whenever that
+ * widens), then, once, every permission in one place. It lies over the app, never over the sign-in page.
  */
 export function SetupGate({ children }: { children: ReactNode }) {
-  const native = isMobileCallSyncAvailable();
-  const [done, setDone] = useState(() => !native || setupAlreadyDone());
+  const { user } = useAuth();
+  const agentId = isMobileCallSyncAvailable() ? agentIdOf(user) : "";
+  const [asked, setAsked] = useState<{ agentId: string; policy: CallPolicy; agreed: boolean } | null>(null);
+  const [notNow, setNotNow] = useState("");
+  const [done, setDone] = useState(setupAlreadyDone);
   const [status, setStatus] = useState<SetupStatus | null>(null);
   const [busy, setBusy] = useState<StepKey | "all" | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [agreed, setAgreed] = useState(disclosureAgreed);
   const [attempted, setAttempted] = useState(false); // never trap someone who tapped "Don't allow": they can continue and fix it in Settings
 
   const refresh = useCallback(async () => {
     try { setStatus(await mobileCallSync.getSetupStatus()); } catch (err) { setError(err instanceof Error ? err.message : "Unable to read permission status."); }
   }, []);
 
-  useEffect(() => { if (!done) void refresh(); }, [done, refresh]);
-  if (done) return <>{children}</>;
-  if (!agreed) {
+  useEffect(() => { if (agentId && !done) void refresh(); }, [agentId, done, refresh]);
+
+  // Read the company's setting at sign-in and every time the app comes back, so a wider setting is put to the agent.
+  useEffect(() => {
+    if (!agentId) return;
+    let live = true;
+    const check = async () => {
+      const policy = await fetchCallPolicy();
+      if (!live || !policy) return;
+      const agreed = hasAgreed(agentId, policy);
+      setAsked({ agentId, policy, agreed });
+      // Not agreed: stops the phone's sync until they do. Agreed: switches it on if the connection dropped the first time.
+      await ensureBackgroundSync(agentId).catch(() => undefined);
+    };
+    const onVisible = () => { if (document.visibilityState === "visible") void check(); };
+    void check();
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("online", onVisible);
+    return () => { live = false; document.removeEventListener("visibilitychange", onVisible); window.removeEventListener("online", onVisible); };
+  }, [agentId]);
+
+  const current = asked && asked.agentId === agentId ? asked : null;
+  const over = (screen: ReactNode) => <>{children}<div className="fixed inset-0 z-[1000] overflow-y-auto bg-canvas">{screen}</div></>;
+  if (!current || notNow === agentId) return <>{children}</>;
+  if (!current.agreed) {
+    const { company, allCalls } = current.policy;
+    const agree = () => {
+      recordAgreement(agentId, current.policy);
+      setAsked({ ...current, agreed: true });
+      void ensureBackgroundSync(agentId, true).catch(() => undefined);
+    };
     // Shown BEFORE any permission prompt: says exactly what is collected, why, and who sees it.
-    return (
-      <div className="min-h-screen bg-canvas px-4 py-8 sm:px-6">
+    return over(
+      <div className="min-h-screen px-4 py-8 sm:px-6">
         <div className="mx-auto w-full max-w-xl rounded-2xl border border-line bg-panel p-5 shadow-sm sm:p-7">
           <p className="text-xs font-semibold uppercase tracking-[0.16em] text-muted">Before you continue</p>
-          <h1 className="mt-2 text-xl font-semibold text-primary">How Callflow uses your phone's calls</h1>
-          <p className="mt-2 text-sm leading-6 text-secondary">Callflow is ELT Corporate's sales app for employees. To keep ELT's business call records and recordings in one place, it reads this phone's call log and the call recordings in the folder you choose, and uploads them to ELT's servers.</p>
+          <h1 className="mt-2 text-xl font-semibold text-primary">How {company} uses your phone's calls</h1>
+          <p className="mt-2 text-sm leading-6 text-secondary">Callflow is {company}'s sales app. It reads this phone's call log and the call recordings in the folder you choose, and sends the calls described below, with their recordings, to <strong className="text-primary">{company}</strong>.</p>
           <ul className="mt-4 list-disc space-y-2 pl-5 text-sm leading-6 text-secondary">
             <li><strong className="text-primary">What is read:</strong> call log entries (the other number, time, length, direction and saved contact name) and the recording files you choose. For a WhatsApp call to someone saved in your phone, the number saved under that contact's name is looked up too; the rest of your contact list is not used or uploaded. Calls shorter than 10 seconds are ignored.</li>
-            <li><strong className="text-primary">Which calls:</strong> calls on ELT numbers and, on a company phone set up by your admin, all calls on this phone.</li>
-            <li><strong className="text-primary">Why:</strong> so ELT can review sales calls, analyze them with AI (transcripts and call scores) and measure performance. This happens in the background, even when the app is closed.</li>
-            <li><strong className="text-primary">Who sees it:</strong> you and ELT administrators. It is not sold or used for advertising.</li>
-            <li><strong className="text-primary">Third parties:</strong> ELT's cloud providers store and process it (database and storage, hosting, and an AI transcription service).</li>
+            <li><strong className="text-primary">Which calls:</strong> {allCalls
+              ? `every call on this phone, with its recording if there is one, including personal calls, because ${company} syncs every call from this phone. Only contacts you mark as personal are left out: their calls never leave your phone.`
+              : `only calls with ${company}'s own business numbers, with their recordings. All other calls stay on your phone. If ${company} later starts syncing every call, you will be asked again first.`}</li>
+            <li><strong className="text-primary">Why:</strong> so {company} can keep business call records, review sales calls, analyze them with AI (transcripts and call scores) and measure performance. This happens in the background, even when the app is closed.</li>
+            <li><strong className="text-primary">Who sees it:</strong> you, and the people at {company} who manage you or your account (managers, administrators and owners). Colleagues who handle the same customer may see that customer's calls. It is not sold or used for advertising.</li>
+            <li><strong className="text-primary">Third parties:</strong> GrowBro runs Callflow for {company}, using providers for database and file storage, hosting, speech-to-text (ElevenLabs) and AI analysis of the transcripts (OpenAI).</li>
           </ul>
-          <p className="mt-4 text-xs leading-5 text-muted">Read the full <a href={PRIVACY_URL} target="_blank" rel="noreferrer" className="font-semibold text-brand underline">privacy policy</a>. You can stop the sync at any time by signing out, and you can revoke access in Settings.</p>
+          <p className="mt-4 text-xs leading-5 text-muted">Read the full <a href={apiUrl("/privacy.html")} target="_blank" rel="noreferrer" className="font-semibold text-brand underline">privacy policy</a>. You can stop the sync at any time by signing out, and you can revoke access in Settings.</p>
           <div className="mt-6 flex flex-col gap-2 sm:flex-row">
-            <button onClick={() => { try { localStorage.setItem(DISCLOSURE_KEY, "1"); } catch { /* ignore */ } setAgreed(true); }} className="flex-1 rounded-xl bg-cobalt px-4 py-3 text-sm font-semibold text-white">I understand and agree</button>
-            <button onClick={() => setDone(true)} className="flex-1 rounded-xl border border-line bg-panel px-4 py-3 text-sm font-semibold text-primary">Not now</button>
+            <button onClick={agree} className="flex-1 rounded-xl bg-cobalt px-4 py-3 text-sm font-semibold text-white">I understand and agree</button>
+            <button onClick={() => setNotNow(agentId)} className="flex-1 rounded-xl border border-line bg-panel px-4 py-3 text-sm font-semibold text-primary">Not now</button>
           </div>
           <p className="mt-2 text-center text-[11px] text-muted">If you choose Not now, calls and recordings will not sync. You will be asked again next time.</p>
         </div>
-      </div>
+      </div>,
     );
   }
+  if (done) return <>{children}</>;
 
   const run = async (key: StepKey) => {
     setAttempted(true);
@@ -107,12 +137,12 @@ export function SetupGate({ children }: { children: ReactNode }) {
 
   const finish = () => { try { localStorage.setItem(DONE_KEY, "1"); } catch { /* ignore */ } setDone(true); };
 
-  return (
-    <div className="min-h-screen bg-canvas px-4 py-8 sm:px-6">
+  return over(
+    <div className="min-h-screen px-4 py-8 sm:px-6">
       <div className="mx-auto w-full max-w-xl rounded-2xl border border-line bg-panel p-5 shadow-sm sm:p-7">
         <p className="text-xs font-semibold uppercase tracking-[0.16em] text-muted">Callflow setup</p>
         <h1 className="mt-2 text-xl font-semibold text-primary">Allow everything once</h1>
-        <p className="mt-1.5 text-sm leading-6 text-secondary">So business calls and recordings sync automatically in the background, with no more prompts later. Calls on ELT numbers sync; on a company phone enabled by your admin, all calls sync.</p>
+        <p className="mt-1.5 text-sm leading-6 text-secondary">So business calls and recordings sync automatically in the background, with no more prompts later. {current.policy.allCalls ? `Every call on this phone syncs to ${current.policy.company}, except your personal contacts.` : `Only calls on ${current.policy.company}'s own numbers sync.`}</p>
         <ul className="mt-5 space-y-3">
           {steps.map((step) => (
             <li key={step.key} className={`flex items-start gap-3 rounded-xl border px-3.5 py-3 ${step.ok ? "border-success/20 bg-success-soft/60" : "border-line bg-subtle"}`}>
@@ -132,6 +162,6 @@ export function SetupGate({ children }: { children: ReactNode }) {
         </div>
         {!requiredReady && <p className="mt-2 text-center text-[11px] text-muted">{attempted ? "Some permissions are still off. Calls and sync need them: turn them on later in Settings > Apps > Callflow > Permissions." : "Microphone, phone and notifications are needed for calls and sync."}</p>}
       </div>
-    </div>
+    </div>,
   );
 }

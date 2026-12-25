@@ -1,4 +1,5 @@
 import type { SyntheticEvent } from "react";
+import { SUPABASE_KEY, SUPABASE_URL, accessTokenForData } from "./auth";
 import { normalizeWebsiteNumber, replacePrimaryAgent } from "./routing";
 import { queryOptions } from "@tanstack/react-query";
 import { invalidateAllCached, invalidateTable, queryClient, staticQuery, type CallChangeKeys } from "./liveData";
@@ -91,7 +92,7 @@ export function matchSharedPhoneAgent(recorded: string | null | undefined, spoke
   return first.length === 1 ? first[0].full_name : null;
 }
 
-/** "Saiansh Arora (Phone3)" when a shared phone's call was matched, else the recorded agent. */
+/** "Aarush Arora (Phone3)" when a shared phone's call was matched, else the recorded agent. */
 export const agentLabel = (call: Pick<LiveCall, "agent_name" | "matched_agent">) => call.matched_agent ? `${call.matched_agent} (${call.agent_name})` : call.agent_name;
 
 /**
@@ -155,7 +156,7 @@ export interface TelephonyCallAnalysis {
   coaching_summary: string | null;
   improvement_areas: string[] | null;
   recommended_actionables: string[] | null;
-  /** The name the ELT agent gave for themselves on the call. */
+  /** The name the agent gave for themselves on the call. */
   spoken_agent_name?: string | null;
   analyzed_by: string | null;
   analyzed_at: string | null;
@@ -212,10 +213,10 @@ export interface LiveAgent {
   mobile: string;
   email: string | null;
   active: boolean;
-  /** Company-owned phone: the Android app uploads all of this agent's calls, not only ELT-number calls. */
+  /** Company-owned phone: the Android app uploads all of this agent's calls, not only those on the company's lines. */
   sync_all_calls?: boolean;
-  /** Which analysis the pipeline runs: sales = lead/efficacy, hr/ops = Minutes of Meeting. */
-  team?: import("./registration").Team;
+  /** A key from the company's teams; the team decides between sales analysis and meeting minutes. */
+  team?: string;
   created_at: string;
   updated_at: string;
 }
@@ -260,33 +261,30 @@ export interface RoutePriorityTarget {
   enabled: boolean;
 }
 
-const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL as string | undefined) ??
-  "https://zdhhylubcwfycviccwdh.supabase.co";
-const SUPABASE_KEY = (import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined) ??
-  "sb_publishable_cscXIe_uZzpQfGrnwlaiDg_tKcrVLiw";
-
-function assertConfig() {
-  if (!SUPABASE_URL || !SUPABASE_KEY) throw new Error("Supabase is not configured.");
-}
-
 export async function supabaseFetch<T>(path: string, init?: RequestInit): Promise<T> {
-  assertConfig();
-  const response = await fetch(`${SUPABASE_URL}${path}`, {
+  // A build without a project never gets here: AuthProvider shows CONFIG_ERROR instead of the app.
+  // Always as the signed-in person: the database decides what they may see. The public key alone gets nothing.
+  const send = (token: string) => fetch(`${SUPABASE_URL}${path}`, {
     ...init,
     headers: {
       apikey: SUPABASE_KEY,
-      Authorization: `Bearer ${SUPABASE_KEY}`,
+      Authorization: `Bearer ${token}`,
       "Content-Type": "application/json",
       ...(init?.headers ?? {}),
     },
   });
+  const token = await accessTokenForData();
+  let response = await send(token);
+  if (response.status === 401) response = await send(await accessTokenForData(token));
   if (!response.ok) {
     const detail = await response.text();
     if (response.status === 402) throw new Error("The data service is temporarily unavailable (project usage limit reached). Please contact your administrator.");
     try {
       const body = JSON.parse(detail) as { code?: string; message?: string };
       if (body.code === "P0001" && body.message) throw new Error(body.message);
-      if (body.code === "23505") throw new Error("A routing update is already queued for this DID. Refresh and try again after it finishes.");
+      if (body.code === "23505") throw new Error(body.message?.includes("mobile") ? "Somebody else already has that mobile number." : "That is already in use.");
+      // The database's own refusals are sentences; its access rules are not.
+      if (body.code === "42501" && body.message) throw new Error(/row-level security|permission denied/.test(body.message) ? "You are not allowed to do this." : body.message);
     } catch (error) { if (!(error instanceof SyntaxError)) throw error; }
     throw new Error(`Supabase request failed (${response.status}): ${detail || response.statusText}`);
   }
@@ -300,12 +298,12 @@ export async function supabaseFetch<T>(path: string, init?: RequestInit): Promis
 
 function extractWebUsername(...values: Array<string | null | undefined>) {
   for (const value of values) {
-    const match = value?.match(/\bETL_Corb_\d+\b/i);
+    const match = value?.match(/\bAgent_Line_\d+\b/i);
     if (match) return match[0].toUpperCase();
   }
   for (const value of values) {
     const match = value?.match(/(?:^|_)((?:20[1-9]|210))(?:_|\.|$)/);
-    if (match) return `ETL_CORB_${Number(match[1]) - 200}`;
+    if (match) return `AGENT_LINE_${Number(match[1]) - 200}`;
   }
   return null;
 }
@@ -546,7 +544,8 @@ const isoParam = (ms: number) => encodeURIComponent(new Date(ms).toISOString());
  * call overall). A one-row probe finds that day, so days without calls are skipped. dayStart is null once history ends.
  */
 export async function fetchCallDay(agentName?: string, before?: number): Promise<{ calls: LiveCall[]; dayStart: number | null }> {
-  const scope = agentName ? `&or=(agent_name.eq.${encodeURIComponent(agentName)},agent_name.is.null)` : "";
+  // Quoted: a comma or bracket in a name would otherwise be read as part of the filter.
+  const scope = agentName ? `&or=(agent_name.eq.${encodeURIComponent(`"${agentName.replace(/["\\]/g, "\\$&")}"`)},agent_name.is.null)` : "";
   const older = before === undefined ? "" : `&started_at=lt.${isoParam(before)}`;
   const probe = (table: string) => supabaseFetch<Array<{ started_at: string }>>(`/rest/v1/${table}?select=started_at&started_at=not.is.null${older}&order=started_at.desc&limit=1${scope}`);
   const probes = await Promise.all([probe("telephony_cdr_records"), probe("call_recordings")]);
@@ -679,15 +678,24 @@ export const fetchClients = () => queryClient.fetchQuery(clientsQuery);
 export const routesQuery = staticQuery("routes", () => supabaseFetch<LiveRoute[]>("/rest/v1/telephony_routes?select=*&order=did_e164.asc&limit=100"));
 export const fetchRoutes = () => queryClient.fetchQuery(routesQuery);
 
+/** A change the database's rules don't allow updates nothing and still answers "OK", so ask for the row back. */
+async function updateRow(table: string, id: string, changes: object) {
+  const rows = await supabaseFetch<unknown[]>(`/rest/v1/${table}?id=eq.${encodeURIComponent(id)}&select=id`, { method: "PATCH", headers: { Prefer: "return=representation" }, body: JSON.stringify(changes) });
+  if (!rows.length) throw new Error("That change wasn't saved. Your role or your company's account doesn't allow it.");
+}
+
 export async function updateRouteWebsiteNumber(routeId: string, number: string) {
   const website_number = normalizeWebsiteNumber(number);
-  await supabaseFetch<void>(`/rest/v1/telephony_routes?id=eq.${encodeURIComponent(routeId)}`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ website_number }) });
+  await updateRow("telephony_routes", routeId, { website_number });
   return website_number;
 }
 
 export function fetchRouteHistory(): Promise<RouteHistory[]> {
   return queryClient.fetchQuery(staticQuery("route-history", () => supabaseFetch<RouteHistory[]>("/rest/v1/telephony_route_history?select=route_id,did_e164,source_name,agent_id,agent_name,agent_mobile,effective_from,effective_to,web_username,delivery_mode&order=effective_from.asc&limit=1000")));
 }
+
+/** The company's own teams. */
+export const teamsQuery = staticQuery("teams", () => supabaseFetch<{ key: string; name: string }[]>("/rest/v1/teams?select=key,name&order=name.asc&limit=100"));
 
 export const agentsQuery = staticQuery("agents", () => supabaseFetch<LiveAgent[]>("/rest/v1/sales_agents?select=*&order=full_name.asc&limit=100"));
 export const fetchAgents = () => queryClient.fetchQuery(agentsQuery);
@@ -704,7 +712,7 @@ export const callPreferenceQuery = (agentName: string) => queryOptions({
 export const fetchAgentCallPreference = (agentName: string) => queryClient.fetchQuery(callPreferenceQuery(agentName));
 
 export async function setAgentCallPreference(agentName: string, webOnly: boolean) {
-  const rows = await supabaseFetch<AgentCallPreference[]>("/rest/v1/agent_call_preferences", {
+  const rows = await supabaseFetch<AgentCallPreference[]>("/rest/v1/agent_call_preferences?on_conflict=company_id,agent_name", {
     method: "POST",
     headers: { Prefer: "resolution=merge-duplicates,return=representation" },
     body: JSON.stringify({ agent_name: agentName, web_only: webOnly }),
@@ -738,21 +746,13 @@ export async function createDeliveryChangeRequest(route: LiveRoute, webOnly: boo
   return rows[0];
 }
 
-export async function createAgent(input: { full_name: string; mobile: string; email?: string }) {
-  const rows = await supabaseFetch<LiveAgent[]>("/rest/v1/sales_agents", {
-    method: "POST",
-    headers: { Prefer: "return=representation" },
-    body: JSON.stringify({ full_name: input.full_name, mobile: input.mobile, email: input.email || null, active: true }),
-  });
-  return rows[0];
+/** Only these columns may be written from the app. Names change through renameAgent; people are created by the server. */
+export async function updateAgent(id: string, input: Partial<Pick<LiveAgent, "mobile" | "team" | "active" | "sync_all_calls">>) {
+  await updateRow("sales_agents", id, input);
 }
 
-export async function updateAgent(id: string, input: Partial<Pick<LiveAgent, "full_name" | "mobile" | "email" | "active" | "sync_all_calls">>) {
-  await supabaseFetch<void>(`/rest/v1/sales_agents?id=eq.${encodeURIComponent(id)}`, {
-    method: "PATCH",
-    headers: { Prefer: "return=minimal" },
-    body: JSON.stringify(input),
-  });
+export async function renameAgent(id: string, name: string) {
+  await supabaseFetch<void>("/rest/v1/rpc/rename_agent", { method: "POST", body: JSON.stringify({ p_agent_id: id, p_name: name }) });
 }
 
 export async function createRoutingChangeRequest(route: LiveRoute, agent: LiveAgent, requestedMode: "mobile" | "web" = route.delivery_mode ?? "mobile") {
@@ -847,7 +847,6 @@ export async function createAgentDeliveryRefreshRequests(agentId: string, webOnl
 }
 
 export async function createSignedRecordingUrl(storagePath: string, expiresIn = 900) {
-  assertConfig();
   const result = await supabaseFetch<Array<{ signedURL: string }>>("/storage/v1/object/sign/call-recordings", {
     method: "POST",
     body: JSON.stringify({ paths: [storagePath], expiresIn }),
@@ -908,16 +907,8 @@ export interface CallMinutes {
 }
 
 export async function fetchCallMinutes(recordingId: string): Promise<CallMinutes | null> {
-  // This table is readable by `authenticated` only (RLS: owning agent or admin). supabaseFetch sends the anonymous key
-  // by default, which Postgres rejects, so this one request must carry the signed-in user's own session token.
-  // Imported lazily: auth.ts already imports this file.
-  const { currentAccessToken, ensureFreshSession } = await import("./auth");
-  await ensureFreshSession();
-  const token = currentAccessToken();
-  if (!token) throw new Error("Please sign in again to view the minutes.");
   const rows = await supabaseFetch<CallMinutes[]>(
     `/rest/v1/telephony_call_minutes?recording_id=eq.${encodeURIComponent(recordingId)}&select=summary,meeting_title,attendees,topics,decisions,action_items,next_follow_up_date,next_steps&limit=1`,
-    { headers: { Authorization: `Bearer ${token}` } },
   );
   return rows[0] ?? null;
 }

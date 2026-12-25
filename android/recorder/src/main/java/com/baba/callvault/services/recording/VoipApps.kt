@@ -1,6 +1,6 @@
 /*
  * Which calling apps the embedded recorder captures (GPL-3.0-or-later, see NOTICE.md at the module root).
- * Added for Salesflow: CallVault records any VoIP app; we only want WhatsApp and WhatsApp Business.
+ * Added for Callflow: CallVault records any VoIP app; we only want WhatsApp and WhatsApp Business.
  */
 
 package com.baba.callvault.services.recording
@@ -19,7 +19,7 @@ object VoipApps {
     /**
      * `<timestamp>_voip-<App>_<in|out|unknown>_<number|unknown>[_<contact name>]`. Direction is not known to the
      * recorder, so it is `unknown`. A caller that is just a phone number fills the number slot; a contact name
-     * goes last (Salesflow's matcher ignores it, it is kept for humans and `original_filename`).
+     * goes last (Callflow's matcher ignores it, it is kept for humans and `original_filename`).
      */
     fun fileBaseName(stamp: String, appLabel: String, caller: String?): String {
         val c = caller?.trim().orEmpty()

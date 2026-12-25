@@ -53,10 +53,11 @@ object RecorderServerLauncher {
      * fresh session/process-group, stdio -> /dev/null so a closing adb pipe cannot SIGHUP/EOF us, and
      * backgrounded, then a trailing `sleep` keeps the launching shell alive while the daemon starts.
      * `%1$s` is the app APK path, used twice: as the CLASSPATH for app_process AND as the daemon's first
-     * positional arg (`apkPath`, used by [RecorderServer] to self-extract scrcpy).
+     * positional arg (`apkPath`, used by [RecorderServer] to self-extract scrcpy). `%2$s` is this app's provider
+     * authority, which the daemon can't work out by itself.
      */
     private const val PRIMARY_CMD_FORMAT =
-        "setsid sh -c 'CLASSPATH=%1\$s exec app_process / $DAEMON_FQCN %1\$s' >/dev/null 2>&1 </dev/null & sleep $LAUNCH_KEEPALIVE_SEC"
+        "setsid sh -c 'CLASSPATH=%1\$s exec app_process / $DAEMON_FQCN %1\$s %2\$s' >/dev/null 2>&1 </dev/null & sleep $LAUNCH_KEEPALIVE_SEC"
 
     /**
      * How long to block-drain the launching shell. Must exceed [LAUNCH_KEEPALIVE_SEC] so we hold the
@@ -73,13 +74,16 @@ object RecorderServerLauncher {
      * loop forked a `grep` per process and measured **~25 s** on this device, dwarfing the whole rest of
      * a relaunch (the dominant chunk of the post-death "starting up" window a call races). pgrep is ~70 ms.
      *
+     * `%s` is this app's provider authority, the daemon's last argument: another app on the phone built from the same
+     * recorder has its own daemon, and killing that would cut off its recording.
+     *
      * Self-exclusion: the FQCN is written `Recorder[S]erver` so this command's OWN cmdline (which contains
      * the literal `Recorder[S]erver`) does NOT match the regex, while a real daemon's cmdline
      * (`…RecorderServer …`) does. Run only on the launch path (binder not connected), and only AFTER
      * [AdbShell.waitForShellReady] confirms the shell answers, so pgrep can't hang mid-restart.
      */
-    private const val KILL_STALE_CMD =
-        "p=\$(pgrep -f 'com.baba.callvault.server.Recorder[S]erver' 2>/dev/null); [ -n \"\$p\" ] && kill \$p 2>/dev/null; true"
+    private const val KILL_STALE_CMD_FORMAT =
+        "p=\$(pgrep -f 'com.baba.callvault.server.Recorder[S]erver .* %s' 2>/dev/null); [ -n \"\$p\" ] && kill \$p 2>/dev/null; true"
 
     /** Drain cap for [killStaleDaemons]; the command isn't backgrounded, so it usually EOFs sooner. */
     private const val KILL_DRAIN_MS = 1500L
@@ -280,7 +284,7 @@ object RecorderServerLauncher {
         } else {
             AppLogger.d(TAG, "Recent boot (uptime < ${RECENT_BOOT_GRACE_MS}ms); skipping killStaleDaemons — reboot already cleared any stale daemon")
         }
-        val command = String.format(PRIMARY_CMD_FORMAT, apk)
+        val command = String.format(PRIMARY_CMD_FORMAT, apk, RecorderBinderProvider.authorityOf(context.packageName))
         AppLogger.i(TAG, "Attempt $attempt: launching recorder daemon. apk=$apk")
 
         // Background thread: send the command and hold the shell's stream open for the keep-alive
@@ -316,12 +320,12 @@ object RecorderServerLauncher {
 
     /**
      * Best-effort: kill any already-running [RecorderServer] daemon over the embedded ADB shell so a
-     * fresh launch never has to coexist with an orphaned/stale one. See [KILL_STALE_CMD] for the
+     * fresh launch never has to coexist with an orphaned/stale one. See [KILL_STALE_CMD_FORMAT] for the
      * self-exclusion detail. The command is not backgrounded, so the shell EOFs when the scan finishes.
      */
     private fun killStaleDaemons(context: Context) {
         runCatching {
-            AdbShell.openShell(context, KILL_STALE_CMD).use { shell ->
+            AdbShell.openShell(context, String.format(KILL_STALE_CMD_FORMAT, RecorderBinderProvider.authorityOf(context.packageName))).use { shell ->
                 val deadline = System.currentTimeMillis() + KILL_DRAIN_MS
                 shell.openInputStream().use { input ->
                     val buf = ByteArray(128)

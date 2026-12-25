@@ -7,12 +7,12 @@ import { useWebCall } from "../../context/WebCallContext";
 import { Modal } from "../../components/Modal";
 import { DashboardPhone, STATUS } from "../../components/DashboardPhone";
 import { MobileCallSyncPanel } from "../../components/MobileCallSyncPanel";
-import { ZohoDialBanner } from "../../components/ZohoDialBanner";
 import { Button, MonoLabel, StatusChip } from "../../ledger/ui";
 import { patchQuery } from "../../lib/liveData";
 import { groupPhone } from "../../ledger/format";
 import { useCalls } from "../../lib/queries";
-import { callPreferenceQuery, createAgentDeliveryRefreshRequests, formatDuration, formatPhone, routesQuery, setAgentCallPreference, type AgentCallPreference } from "../../lib/telephony";
+import { hasModule, noCallsYet } from "../../lib/operations";
+import { agentsQuery, callPreferenceQuery, createAgentDeliveryRefreshRequests, formatDuration, formatPhone, routesQuery, setAgentCallPreference, type AgentCallPreference } from "../../lib/telephony";
 
 const link = { fontSize: 12.5, color: "var(--accent-text)", display: "flex", alignItems: "center", gap: 5, textDecoration: "none" } as const;
 
@@ -20,9 +20,12 @@ export default function AgentDashboard() {
   const { user } = useAuth();
   const { refresh: refreshWebCall, dial, state: phoneState } = useWebCall();
   const agentName = user?.name ?? "";
+  // Without browser calling there is no browser phone to switch on, dial from or call back with.
+  const browser = hasModule(user, "browser_calling");
   const routesResult = useQuery(routesQuery);
+  const agents = useQuery(agentsQuery).data;
   const preferenceOptions = callPreferenceQuery(agentName);
-  const preferenceResult = useQuery({ ...preferenceOptions, enabled: Boolean(user) });
+  const preferenceResult = useQuery({ ...preferenceOptions, enabled: browser });
   const callsResult = useCalls(agentName);
   const routes = useMemo(() => (routesResult.data ?? []).filter((route) => route.agent_name === agentName), [routesResult.data, agentName]);
   const preference = preferenceResult.data ?? null;
@@ -62,6 +65,7 @@ export default function AgentDashboard() {
         throw refreshError;
       }
       setConfirmWebPickup(false);
+      load(); // the change is applied at once
       await refreshWebCall();
     } catch (err) {
       rollback();
@@ -96,7 +100,7 @@ export default function AgentDashboard() {
 
   return (
     <>
-      <Modal open={confirmWebPickup} onClose={() => setConfirmWebPickup(false)} title="Use browser calling?">
+      {browser && <Modal open={confirmWebPickup} onClose={() => setConfirmWebPickup(false)} title="Use browser calling?">
         <div className="space-y-4">
           <div style={{ padding: 16, background: "var(--warn-bg)", borderRadius: 10, color: "var(--warn-text)" }}>
             <p className="text-sm font-semibold">Calls will ring in this browser</p>
@@ -108,10 +112,10 @@ export default function AgentDashboard() {
             <Button variant="accent" disabled={savingPreference} onClick={() => void applyWebPickup(true)}>{savingPreference ? "Enabling…" : "Enable Web pickup"}</Button>
           </div>
         </div>
-      </Modal>
+      </Modal>}
 
       {error && <div role="alert" style={{ marginBottom: 20, padding: "12px 16px", borderRadius: 10, background: "var(--danger-bg)", border: "1px solid var(--danger-border)", color: "var(--l-danger)", fontSize: 13 }}>{error}</div>}
-      <div className="lg-m-only" style={{ justifyContent: "space-between", alignItems: "center", marginBottom: 20 }}><span style={{ fontSize: 13, color: "var(--l-muted)" }}>Welcome back, {user.name.split(" ")[0]}</span><span style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 12, color: "var(--l-success)" }}><WifiHigh size={14} />{STATUS[phoneState] ?? "Offline"}</span></div>
+      <div className="lg-m-only" style={{ justifyContent: "space-between", alignItems: "center", marginBottom: 20 }}><span style={{ fontSize: 13, color: "var(--l-muted)" }}>Welcome back, {user.name.split(" ")[0]}</span>{browser && <span style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 12, color: "var(--l-success)" }}><WifiHigh size={14} />{STATUS[phoneState] ?? "Offline"}</span>}</div>
       <div className="lg-d-only" style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: 12, marginBottom: 30 }}>
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }}><MonoLabel style={{ letterSpacing: ".04em" }}>Your calling workspace</MonoLabel><h1 style={{ margin: 0, fontSize: 34, fontWeight: 600, letterSpacing: "-0.025em" }}>Calling desk</h1></div>
         <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
@@ -119,11 +123,10 @@ export default function AgentDashboard() {
           <Button size={34} onClick={() => void load()} disabled={loading}><CloudArrowUp size={15} />{loading ? "Refreshing…" : "Refresh"}</Button>
         </div>
       </div>
-      <ZohoDialBanner />
-      <div className="lg-desk">
-        <DashboardPhone callingFrom={first ? { number: groupPhone(first.did_e164), name: first.source_name ?? "" } : null} />
+      <div className={browser ? "lg-desk" : undefined}>
+        {browser && <DashboardPhone callingFrom={first ? { number: groupPhone(first.did_e164), name: first.source_name ?? "" } : null} />}
         <aside className="lg-aside">
-          <section className="lg-pickup">
+          {browser && <section className="lg-pickup">
             <div className="lg-sec-head lg-d-only"><span style={{ fontSize: 14, fontWeight: 600 }}>Receive calls on the web</span><Broadcast size={20} color="var(--accent-text)" /></div>
             <div className="lg-sec-head lg-m-only"><div style={{ display: "flex", flexDirection: "column", gap: 6 }}><MonoLabel style={{ fontSize: 10.5, letterSpacing: ".1em" }}>Browser pickup</MonoLabel><span style={{ fontSize: 20, fontWeight: 600, letterSpacing: "-0.02em" }}>Receive calls on the web</span></div><span style={{ flex: "none", width: 36, height: 36, border: "1px solid var(--border)", borderRadius: 10, display: "grid", placeItems: "center" }}><Broadcast size={19} color="var(--accent-text)" /></span></div>
             <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.55, color: "var(--text-2)" }}>Choose where your assigned website calls should ring. Your saved choice applies to your assigned numbers.</p>
@@ -132,12 +135,12 @@ export default function AgentDashboard() {
               <span aria-hidden style={{ flex: "none", position: "relative", width: 34, height: 20, borderRadius: 99, background: preference?.web_only ? "var(--ink)" : "var(--border)" }}><span style={{ position: "absolute", top: 2, left: preference?.web_only ? 16 : 2, width: 16, height: 16, borderRadius: "50%", background: preference?.web_only ? "var(--accent)" : "var(--surface)", transition: "left 200ms var(--ease)" }} /></span>
             </button>
             <div style={{ display: "flex", gap: 10, padding: "14px 16px", background: "var(--warn-bg)", borderRadius: 10, fontSize: 12.5, lineHeight: 1.5, color: "var(--warn-text)" }}><WarningCircle size={17} style={{ flex: "none", marginTop: 1 }} /><span><b style={{ fontWeight: 600 }}>{noteTitle}</b> {noteBody}</span></div>
-          </section>
-          <section className="lg-nums" style={{ display: "flex", flexDirection: "column" }}>
+          </section>}
+          {(browser || routes.length > 0) && <section className="lg-nums" style={{ display: "flex", flexDirection: "column" }}>
             <div className="lg-sec-head"><span style={{ fontSize: 14, fontWeight: 600 }}>Your website numbers</span><Link to="/agent/calls" style={link}>View calls<ArrowRight size={13} /></Link></div>
             {routes.map((route) => <div key={route.id} className="lg-row lg-numrow" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "16px 0" }}><div style={{ display: "flex", flexDirection: "column", gap: 3 }}><span style={{ fontFamily: "var(--font-mono)", fontSize: 14, fontWeight: 500 }}>{formatPhone(route.did_e164)}</span><span style={{ fontSize: 12.5, color: "var(--l-muted)" }}>{route.source_name}</span></div><span style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, color: "var(--success-text)" }}><CheckCircle size={16} />Active</span></div>)}
             {!loading && routes.length === 0 && <p style={{ margin: 0, padding: "24px 0", fontSize: 13, color: "var(--l-muted)" }}>No website numbers are currently routed to you.</p>}
-          </section>
+          </section>}
           <section className="lg-d-only" style={{ display: "flex", flexDirection: "column" }}>
             <div className="lg-sec-head"><span style={{ fontSize: 14, fontWeight: 600 }}>Recent calls</span><Link to="/agent/calls" style={link}>View all<ArrowRight size={13} /></Link></div>
             {recent.map((call) => {
@@ -149,10 +152,10 @@ export default function AgentDashboard() {
               return <div key={call.id} className="lg-callrow">
                 <Icon size={18} color={ok ? "var(--ink)" : "var(--accent-text)"} />
                 <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}><span style={{ fontFamily: "var(--font-mono)", fontSize: 14, fontWeight: 500 }}>{groupPhone(number)}</span><span style={{ fontSize: 12.5, color: "var(--l-muted)" }}>{ok ? `Answered · ${formatDuration(call.duration_seconds)} · ${time}` : `Missed · ${time}`}</span></div>
-                <Button variant={ok ? "outline" : "accent-outline"} sm disabled={!number} onClick={() => void dial(number ?? undefined)}><PhoneCall size={14} />{ok ? "Call" : "Call back"}</Button>
+                {browser && <Button variant={ok ? "outline" : "accent-outline"} sm disabled={!number} onClick={() => void dial(number ?? undefined)}><PhoneCall size={14} />{ok ? "Call" : "Call back"}</Button>}
               </div>;
             })}
-            {!callsResult.isLoading && recent.length === 0 && <p style={{ margin: 0, padding: "24px 0", fontSize: 13, color: "var(--l-muted)" }}>No calls yet.</p>}
+            {!callsResult.isLoading && recent.length === 0 && <p style={{ margin: 0, padding: "24px 0", fontSize: 13, color: "var(--l-muted)" }}>No calls yet. {noCallsYet(user, routesResult.data, agents)}</p>}
           </section>
         </aside>
       </div>

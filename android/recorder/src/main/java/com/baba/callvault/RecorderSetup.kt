@@ -1,6 +1,6 @@
 /*
  * Host-app facade over the embedded CallVault recorder (GPL-3.0-or-later, see NOTICE.md at the module root).
- * Everything the Salesflow plugin needs, in one Java-friendly place. Blocking calls: run OFF the main thread.
+ * Everything the Callflow plugin needs, in one Java-friendly place. Blocking calls: run OFF the main thread.
  */
 
 package com.baba.callvault
@@ -28,7 +28,7 @@ object RecorderSetup {
     fun isSupported(): Boolean = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R
 
     /**
-     * Points the recorder at [folderUri] (the folder Salesflow already syncs) and applies our fixed policy:
+     * Points the recorder at [folderUri] (the folder Callflow already syncs) and applies our fixed policy:
      * WhatsApp/VoIP only, saved locally, daemon kept warm, loopback ADB armed so it survives Wi-Fi changes.
      */
     @JvmStatic

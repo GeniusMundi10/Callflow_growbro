@@ -69,13 +69,12 @@ export default function NumbersPage() {
     setSavingId(route.id);
     setError(null);
     setSaved(null);
-    const rollback = patchQuery<Record<string, string>>(routingStatusQuery.queryKey, (current) => ({ ...current, [route.did_e164]: "pending" }));
     try {
       await createRoutingChangeRequest(route, agent);
       setEditingId(null);
       setSaved(route.id);
+      load(); // the change is applied at once
     } catch (err) {
-      rollback();
       setError(err instanceof Error ? err.message : "Unable to save route");
     } finally {
       setSavingId(null);
@@ -116,14 +115,13 @@ export default function NumbersPage() {
     setError(null);
     const route = priorityRoute;
     const rollbackTargets = patchQuery<Record<string, RoutePriorityTarget[]>>(priorityTargetsQuery.queryKey, (current) => ({ ...current, [route.id]: priorityDraft }));
-    const rollbackStatus = patchQuery<Record<string, string>>(routingStatusQuery.queryKey, (current) => ({ ...current, [route.did_e164]: "pending" }));
     try {
       await saveRoutePriorityTargets(route.id, priorityDraft.map(({ agent_id, ring_seconds, enabled }) => ({ agent_id, ring_seconds, enabled })));
       setSaved(route.id);
       closePriority();
+      load();
     } catch (err) {
       rollbackTargets();
-      rollbackStatus();
       setError(err instanceof Error ? err.message : "Unable to save priority routing");
     } finally {
       setPrioritySaving(false);
@@ -154,7 +152,7 @@ export default function NumbersPage() {
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <div>
             <p className="flex items-center gap-2 text-sm font-semibold text-primary"><Route size={16} className="text-brand" /> Route calls to the right agent</p>
-            <p className="mt-1 max-w-2xl text-sm leading-relaxed text-secondary">Choose an active agent from the roster. Each change is securely applied, verified, and recorded in route history.</p>
+            <p className="mt-1 max-w-2xl text-sm leading-relaxed text-secondary">Choose an active agent from the roster. Each change is applied at once and recorded in route history.</p>
           </div>
           <div className="flex shrink-0 items-center gap-2 rounded-xl border border-white bg-panel px-3 py-2 text-xs text-secondary shadow-sm"><ShieldCheck size={15} className="text-success" /> Server protected</div>
         </div>
@@ -166,7 +164,7 @@ export default function NumbersPage() {
       </div>
 
       {error && <div className="mt-4 rounded-xl border border-danger/20 bg-danger-soft px-4 py-3 text-sm text-danger">{error}</div>}
-      {saved && <div className="mt-4 rounded-xl border border-success/20 bg-success-soft px-4 py-3 text-sm text-success">Route-change request queued. The server worker will validate and apply it.</div>}
+      {saved && <div className="mt-4 rounded-xl border border-success/20 bg-success-soft px-4 py-3 text-sm text-success">Route saved. New calls follow it from now.</div>}
 
       {priorityRoute && <PriorityEditor route={priorityRoute} agents={activeAgents} draft={priorityDraft} loading={priorityResult.isPending} saving={prioritySaving} agentId={priorityAgentId} ringSeconds={priorityRingSeconds} onAgentChange={setPriorityAgentId} onRingChange={setPriorityRingSeconds} onItemRingChange={(agentId, value) => setPriorityDraft((current) => current.map((entry) => entry.agent_id === agentId ? { ...entry, ring_seconds: value } : entry))} onAdd={addPriorityAgent} onRemove={(agentId) => setPriorityDraft((current) => current.filter((item) => item.agent_id !== agentId).map((item, index) => ({ ...item, priority: index + 1 })))} onMove={(from, to) => setPriorityDraft((current) => { const next = [...current]; const [item] = next.splice(from, 1); next.splice(to, 0, item); return next.map((entry, index) => ({ ...entry, priority: index + 1 })); })} onSave={() => void savePriority()} onClose={closePriority} />}
 
@@ -206,7 +204,7 @@ export default function NumbersPage() {
         })}
       </div>}
 
-      {!loading && filtered.length === 0 && <p className="mt-6 rounded-2xl border border-line bg-panel px-5 py-12 text-center text-sm text-muted">No routing rows match this search.</p>}
+      {!loading && !error && filtered.length === 0 && <p className="mt-6 rounded-2xl border border-line bg-panel px-5 py-12 text-center text-sm text-muted">{routes.length ? "No routing rows match this search." : "No numbers yet. Ask GrowBro to connect your company's numbers."}</p>}
       {loading && <p className="mt-6 rounded-2xl border border-line bg-panel px-5 py-12 text-center text-sm text-muted">Loading routing…</p>}
     </>
   );

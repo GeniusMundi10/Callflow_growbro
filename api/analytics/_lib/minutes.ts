@@ -1,5 +1,6 @@
-// Minutes of Meeting analysis for HR / Ops calls (sales_agents.team = hr | ops). Sales calls never come through here.
-import { analysisModel, modelParams } from "./openaiModel.js";
+// Minutes of Meeting analysis for teams with teams.minutes_mode. Sales calls never come through here.
+import { analysisModel, modelParams, openAiFailure } from "./openaiModel.js";
+import { tokensOf } from "./usage.js";
 
 type AnyRecord = Record<string, any>;
 
@@ -41,7 +42,7 @@ export const MINUTES_SCHEMA = {
   },
 };
 
-export const MINUTES_PROMPT = "You write Minutes of Meeting (MoM) for internal ELT Corporate HR and Operations calls. Return only the requested JSON. Never invent facts: use null or an empty list when the transcript has no evidence. Write in English or Romanized Hinglish using Latin script only. summary: 2-4 sentences on what the call was about and its outcome. attendees: people named or clearly identifiable on the call. topics: the subjects discussed. decisions: only things explicitly agreed or decided. actionItems: every concrete follow-up someone committed to, with the owner (name or role) and a due date only if one was stated; dueDate must be YYYY-MM-DD or null (resolve relative dates against the call date given in the metadata). nextFollowUpDate: YYYY-MM-DD of the next meeting or check-in if one was set, else null. nextSteps: one short paragraph of what happens next, or null. For silence, IVR-only, hold music or unusable audio, return an empty summary-style note such as 'No usable conversation' and empty lists.";
+export const minutesPrompt = (companyName: string) => `You write Minutes of Meeting (MoM) for internal meeting calls at ${companyName}. Return only the requested JSON. Never invent facts: use null or an empty list when the transcript has no evidence. Write in English or Romanized Hinglish using Latin script only. summary: 2-4 sentences on what the call was about and its outcome. attendees: people named or clearly identifiable on the call. topics: the subjects discussed. decisions: only things explicitly agreed or decided. actionItems: every concrete follow-up someone committed to, with the owner (name or role) and a due date only if one was stated; dueDate must be YYYY-MM-DD or null (resolve relative dates against the call date given in the metadata). nextFollowUpDate: YYYY-MM-DD of the next meeting or check-in if one was set, else null. nextSteps: one short paragraph of what happens next, or null. For silence, IVR-only, hold music or unusable audio, return an empty summary-style note such as 'No usable conversation' and empty lists.`;
 
 const isoDate = (value: unknown): string | null => {
   if (typeof value !== "string") return null;
@@ -67,7 +68,7 @@ export function normalizeMinutes(raw: AnyRecord): Minutes {
   };
 }
 
-export async function analyzeMinutes(recording: AnyRecord, transcript: string, openAiKey: string | undefined): Promise<Minutes> {
+export async function analyzeMinutes(recording: AnyRecord, transcript: string, openAiKey: string | undefined, companyName: string, onTokens?: (tokens: number) => void): Promise<Minutes> {
   if (!openAiKey) throw new Error("OPENAI_API_KEY is required for Minutes of Meeting extraction");
   const callDate = String(recording.answered_at || recording.created_at || new Date().toISOString()).slice(0, 10);
   const response = await fetch("https://api.openai.com/v1/chat/completions", {
@@ -78,13 +79,15 @@ export async function analyzeMinutes(recording: AnyRecord, transcript: string, o
       ...modelParams(),
       response_format: MINUTES_SCHEMA,
       messages: [
-        { role: "system", content: MINUTES_PROMPT },
+        { role: "system", content: minutesPrompt(companyName) },
         { role: "user", content: `Call metadata: caller=${recording.caller_number || "unknown"}; DID=${recording.called_did || "unknown"}; owner=${recording.agent_name || "unknown"}; call date=${callDate}.\n\nTranscript:\n${transcript}` },
       ],
     }),
   });
-  if (!response.ok) throw new Error(`Minutes analysis failed (${response.status}): ${(await response.text()).slice(0, 500)}`);
-  const content = (await response.json() as AnyRecord).choices?.[0]?.message?.content;
+  if (!response.ok) throw await openAiFailure("Minutes analysis", response);
+  const payload = await response.json() as AnyRecord;
+  onTokens?.(tokensOf(payload.usage));
+  const content = payload.choices?.[0]?.message?.content;
   if (typeof content !== "string") throw new Error("Minutes model returned no structured result");
   return normalizeMinutes(JSON.parse(content));
 }

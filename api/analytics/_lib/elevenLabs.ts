@@ -5,21 +5,14 @@ import type { Word } from "./scribeChunks.js";
 type AnyRecord = Record<string, any>;
 
 // Guard rail: Scribe has no free-text prompt, but "keyterms" bias recognition towards words it would otherwise mishear (it still transcribes what is said; a keyterm never forces a match). Short, uncommon, domain words only. Costs a 20% surcharge on the transcription, so none are sent unless ELEVENLABS_KEYTERMS asks for them.
-export const DOMAIN_KEYTERMS = [
-  "ELT Corporate", "ELT Law Partners", "Nidhi Jindal", "CDSCO", "BIS", "ISI mark", "CRS registration", "Legal Metrology", "LMPC", "FSSAI", "EPR", "IMDR", "AEO",
-  "MD-14", "MD-15", "MD-42", "MD-41", "MD-03", "MD-05", "MD-07", "MD-09", "MD-13", "MD-12", "VRN", "COS-1", "COS-2", "COS-5", "COS-8",
-  "ISO 13485", "QMS", "medical device", "import license", "manufacturing license", "test license", "loan license", "notified body", "State FDA", "Class A", "Class B", "Class C", "Class D",
-  "gap analysis", "query handling", "Free Sale Certificate", "CE certificate", "Hinglish",
-];
-
-/** None by default (surcharge). ELEVENLABS_KEYTERMS="on" sends the domain terms + the agent's name, a comma separated list adds to them. Cleaned to the API's rules: under 50 characters, at most 5 words, none of < > { } [ ] \, and at most 100 (more raises the price). */
-export function buildKeyterms(agentName?: unknown, extra: string | undefined = process.env.ELEVENLABS_KEYTERMS): string[] {
+/** None by default (surcharge). ELEVENLABS_KEYTERMS="on" sends the company's key terms + the agent's name, a comma separated list adds to them. Cleaned to the API's rules: under 50 characters, at most 5 words, none of < > { } [ ] \, and at most 100 (more raises the price). */
+export function buildKeyterms(companyTerms: string[], agentName?: unknown, extra: string | undefined = process.env.ELEVENLABS_KEYTERMS): string[] {
   const setting = extra?.trim() ?? "";
   if (!setting || setting.toLowerCase() === "off") return [];
   const added = setting.toLowerCase() === "on" ? [] : setting.split(",");
   const seen = new Set<string>();
   const terms: string[] = [];
-  for (const raw of [...DOMAIN_KEYTERMS, String(agentName ?? ""), ...added]) {
+  for (const raw of [...companyTerms, String(agentName ?? ""), ...added]) {
     const term = raw.replace(/[<>{}[\]\\]/g, " ").replace(/\s+/g, " ").trim();
     if (!term || term.length >= 50 || term.split(" ").length > 5 || seen.has(term.toLowerCase())) continue;
     seen.add(term.toLowerCase());

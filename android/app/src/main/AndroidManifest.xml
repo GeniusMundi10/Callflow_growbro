@@ -2,11 +2,12 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <application
-        android:name=".SalesflowApplication"
+        android:name=".CallflowApplication"
         android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="false"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
-        android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/AppTheme">
 
@@ -25,7 +26,7 @@
 
         </activity>
 
-        <!-- Wakes the app when a phone call ends so its recording can be synced even if Salesflow is closed. -->
+        <!-- Wakes the app when a phone call ends so its recording can be synced even if Callflow is closed. -->
         <receiver android:name=".PhoneStateReceiver" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.PHONE_STATE" />
@@ -35,7 +36,7 @@
         <!-- The recordings helper app sends this after dropping a file into the recording folder (see RecordingAddedReceiver). -->
         <receiver android:name=".RecordingAddedReceiver" android:exported="true">
             <intent-filter>
-                <action android:name="com.geniusmundi10.salesflow.RECORDING_ADDED" />
+                <action android:name="${applicationId}.RECORDING_ADDED" />
             </intent-filter>
         </receiver>
 

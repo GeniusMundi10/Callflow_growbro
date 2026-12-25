@@ -17,11 +17,16 @@
     "noUnusedParameters": true
   },
   "include": [
-    "api/zoho/**/*.ts",
+    "api/_lib/**/*.ts",
+    "api/account/**/*.ts",
+    "api/billing/**/*.ts",
+    "api/company/**/*.ts",
+    "api/phone/**/*.ts",
+    "api/platform/**/*.ts",
     "api/mobile/**/*.ts",
     "api/operations/**/*.ts",
     "api/webrtc/**/*.ts",
-    "api/auth/**/*.ts",
-    "api/analytics/elevenlabs-webhook.ts"
+    "api/analytics/**/*.ts",
+    "scripts/setup-company.ts"
   ]
 }

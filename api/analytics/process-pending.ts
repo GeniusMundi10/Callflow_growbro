@@ -1,26 +1,36 @@
-import { getPendingRecordingIds, processRecording, wakeWorkers } from "./_lib/callAnalytics.js";
+import { createHash, timingSafeEqual } from "node:crypto";
+import { companyDb, HttpError, systemDb } from "../_lib/db.js";
+import { bearer } from "../_lib/member.js";
+import { route } from "../_lib/route.js";
+import { processRecording, RUN_BUDGET_MS } from "./_lib/callAnalytics.js";
 
-function authorized(req: any) {
-  const expected = process.env.CRON_SECRET || process.env.CALLINGFLOW_INTEGRATION_SECRET || process.env.ANALYTICS_WEBHOOK_SECRET;
-  const authorization = req.headers?.authorization || "";
-  const received = req.headers?.["x-callingflow-secret"] || req.headers?.["x-analytics-secret"] || (authorization.startsWith("Bearer ") ? authorization.slice(7) : undefined);
-  return Boolean(expected && received && received === expected);
-}
+// The minute job. next_ai_jobs() is the queue: it takes the companies in turn and leaves paused ones out.
+const ASK_AGAIN_UNTIL_MS = 50_000; // another round only while 70 s of Vercel's 120 s are left
 
-export default async function handler(req: any, res: any) {
-  if (req.method !== "POST" && req.method !== "GET") return res.status(405).json({ error: "Method not allowed" });
-  if (!authorized(req)) return res.status(401).json({ error: "Unauthorized" });
-  try {
-    // Slow sweep (retries on backoff, stale locks, uploads that never reached the queue). Also re-wakes queue workers if a wake-up was lost.
-    await wakeWorkers();
-    const jobs = await getPendingRecordingIds(Number(req.query?.limit || 3));
-    const settled = await Promise.allSettled(jobs.map((job) => processRecording(job.recording_id)));
-    const results = settled.map((result, index) => ({
-      recording_id: jobs[index].recording_id,
-      status: result.status === "fulfilled" ? result.value.analysis_status || "completed" : "failed",
+const digest = (value: string) => createHash("sha256").update(value).digest();
+
+async function run(req: any) {
+  const secret = process.env.CRON_SECRET;
+  if (!secret) throw new HttpError(503, "The job isn't set up.");
+  if (!timingSafeEqual(digest(bearer(req)), digest(secret))) throw new HttpError(401, "Unauthorized");
+  const started = Date.now();
+  const tried = new Set<string>(); // a call that stays pending is left for the next minute, not spun on
+  const results: Array<{ recording_id: string; status: string }> = [];
+  do {
+    const jobs = (await systemDb.rpc<Array<{ company_id: string; recording_id: string }>>("next_ai_jobs", { p_limit: 6, p_per_company: 3 })).filter((job) => !tried.has(job.recording_id));
+    if (!jobs.length) break;
+    await Promise.all(jobs.map(async ({ company_id, recording_id }) => {
+      tried.add(recording_id);
+      try {
+        const row = await processRecording(companyDb(company_id), recording_id, { deadline: started + RUN_BUDGET_MS });
+        results.push({ recording_id, status: String(row.analysis_status || "completed") });
+      } catch (error) {
+        console.error(`[analytics] job failed for ${recording_id}: ${error instanceof Error ? error.message : error}`);
+        results.push({ recording_id, status: "failed" });
+      }
     }));
-    return res.status(200).json({ processed: results.length, results });
-  } catch (error) {
-    return res.status(500).json({ error: error instanceof Error ? error.message : "Pending analytics processing failed" });
-  }
+  } while (Date.now() - started <= ASK_AGAIN_UNTIL_MS);
+  return { processed: results.length, results };
 }
+
+export default route({ GET: run, POST: run });

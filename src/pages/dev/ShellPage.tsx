@@ -9,30 +9,51 @@ import { SyncView } from "../../components/MobileCallSyncPanel";
 import type { SetupStatus, SyncItem } from "../../lib/mobileCallSync";
 import AgentDashboard from "../agent/AgentDashboard";
 import { queryClient } from "../../lib/liveData";
-import { agentsQuery, callPreferenceQuery, priorityTargetsQuery, recordingSummariesQuery, routesQuery, type LiveRoute } from "../../lib/telephony";
+import { agentsQuery, callPreferenceQuery, priorityTargetsQuery, recordingSummariesQuery, routesQuery, teamsQuery, type LiveRoute } from "../../lib/telephony";
 import { leadAssignmentsQuery, leadCallsQuery, leadHistoryQuery, leadSignalsQuery } from "../../lib/leads";
 import LeadJourneyPage from "../LeadJourneyPage";
 import { callsKey } from "../../lib/queries";
 import CallLogsPage from "../admin/CallLogsPage";
-import { leadFixtures, sampleCalls, tagFixtures, todayCalls } from "./fixtures";
+import { leadFixtures, sampleCalls, tagFixtures, todayCalls } from "./fixtures/singleCompany";
+import { fixtures } from "./fixtures";
+import { AppRoutes } from "../../App";
+import { MODULES } from "../../routes/access";
 import { clientOverridesQuery, tagDefsQuery, tagRowsQuery } from "../../lib/tags";
 import AdminDashboard from "../admin/AdminDashboard";
 import { opsHealthQuery } from "../../lib/queries";
 import type { User } from "../../types";
+import type { CompanyRole } from "../../contracts/core";
 
 // Dev-only harness (dev-shell.html): the real shell and desk with stub user, softphone and data, no network.
+// ?new=1: a company on its first day, nothing in it. ?failed=1: one of today's calls failed to analyse.
 // ?role=admin|agent  &at=/agent  &state=registered|offline|incoming|dialing|in-call  &num=digits  &pickup=1|0  &overlay=1
+// Company and console screens (/platform, pipeline, today, settings): &role=owner|admin|manager|agent|platform  &off=crm,minutes  &real=1; samples in fixtures/.
+// Everyone here has a workspace, as everyone who signs in does.
 const q = new URLSearchParams(location.search);
-const role: User["role"] = q.get("role") === "agent" ? "sales_agent" : "admin";
-const stub: User = { id: "dev", name: role === "admin" ? "Priya Nair" : "Arjun Rao", email: "dev@example.test", role, status: "active", presence: "available", avatarColor: "#F5901E" };
-const Page = ({ name }: { name: string }) => <div style={{ padding: 20 }}>{name} page body</div>;
+const asked = q.get("role");
+const at = q.get("at") ?? (asked === "agent" ? "/agent" : asked === "platform" ? "/platform" : "/admin");
+const staff = asked ? asked === "platform" : at.startsWith("/platform");
+const role: User["role"] = staff ? "platform" : asked === "agent" || (!asked && at.startsWith("/agent")) ? "sales_agent" : "admin";
+const companyRole: CompanyRole = role === "sales_agent" ? "agent" : asked === "admin" || asked === "manager" ? asked : "owner";
+const stub: User = {
+  id: "dev", name: role === "sales_agent" ? "Ravi Sample" : "Nila Sample", email: "dev@example.test", role, status: "active", presence: "available", avatarColor: "#F5901E",
+  workspace: {
+    platform: staff, full_name: "Dev User", team: "sales", agent_id: role === "sales_agent" ? "p1" : null, role: staff ? null : companyRole,
+    company: staff ? null : { id: "c1", name: "Demo Dental Care", status: "active", access_until: null, upload_all_calls: false, timezone: "Asia/Kolkata" },
+    modules: staff ? [] : MODULES.map((m) => m.key).filter((key) => !q.get("off")?.split(",").includes(key)),
+  },
+};
+for (const fixture of fixtures) fixture.setup?.(queryClient, q);
+// A sample screen skips App.tsx's access check, so ?off= and ?real=1 draw the real page behind the real check instead.
+const screens = q.has("off") || q.get("real") === "1" ? [] : fixtures.flatMap((fixture) => Object.entries(fixture.screens ?? {}));
 
-const route = { id: "r1", did_e164: "+911144454642", source_name: "Youtube Legal Reg", agent_name: stub.name, agent_mobile: "", route_type: "website", delivery_mode: "web", web_username: "x", record_call: true, enabled: true, server_sync_status: "applied", updated_at: "", agent_id: "a" } as LiveRoute;
-queryClient.setQueryData(routesQuery.queryKey, [route, { ...route, id: "r2", did_e164: "+918041201200", source_name: "Website form", agent_name: "Arjun Rao" }]);
+const route = { id: "r1", did_e164: "+911140000642", source_name: "YouTube video", agent_name: stub.name, agent_mobile: "", route_type: "website", delivery_mode: "web", web_username: "x", record_call: true, enabled: true, server_sync_status: "applied", updated_at: "", agent_id: "a" } as LiveRoute;
+queryClient.setQueryData(routesQuery.queryKey, [route, { ...route, id: "r2", did_e164: "+918041201200", source_name: "Website form", agent_name: "Ravi Sample" }]);
 const leads = leadFixtures();
 // Teams (departments) for the demo agents, so Call logs can show each call's department.
-const demoTeams: Record<string, string> = { Bhavya: "sales", Jatin: "ops", "Saiansh Arora": "sales", "Himanshu Dubey": "hr", "Deepak Prasad": "sales" };
+const demoTeams: Record<string, string> = { "Tara Demo": "sales", "Dev Mock": "ops", "Omar Placeholder": "sales", "Isha Example": "hr", "Jai Test": "sales" };
 queryClient.setQueryData(agentsQuery.queryKey, [...leads.agents, ...Object.entries(demoTeams).map(([full_name, team], i) => ({ id: `demo-${i}`, full_name, mobile: "", active: true, team }))] as never);
+queryClient.setQueryData(teamsQuery.queryKey, [{ key: "hr", name: "HR" }, { key: "ops", name: "Operations" }, { key: "sales", name: "Sales" }]);
 queryClient.setQueryData(recordingSummariesQuery.queryKey, leads.recordings as never);
 queryClient.setQueryData(leadSignalsQuery.queryKey, leads.signals as never);
 queryClient.setQueryData(leadAssignmentsQuery.queryKey, leads.assignments);
@@ -40,18 +61,24 @@ const tagFx = tagFixtures();
 queryClient.setQueryData(tagDefsQuery.queryKey, tagFx.defs);
 queryClient.setQueryData(tagRowsQuery.queryKey, tagFx.rows as never);
 // ?override=1: a person set this client to Negotiating before the later calls (shows the "calls disagree" suggestion).
-queryClient.setQueryData(clientOverridesQuery.queryKey, q.get("override") === "1" ? [{ lead_key: leads.key, dimension: "stage", tag_key: "negotiating", action: "set", set_by: "priya.nair@eltcorporate.com", set_at: "2026-10-10T00:00:00Z" }] as never : []);
+queryClient.setQueryData(clientOverridesQuery.queryKey, q.get("override") === "1" ? [{ lead_key: leads.key, dimension: "stage", tag_key: "negotiating", action: "set", set_by: "nila@demo.example", set_at: "2026-10-10T00:00:00Z" }] as never : []);
 queryClient.setQueryData(leadCallsQuery(leads.key).queryKey, leads.calls);
 queryClient.setQueryData(leadHistoryQuery(leads.key).queryKey, leads.history);
-queryClient.setQueryData(priorityTargetsQuery.queryKey, { r2: ["Arjun Rao", "Priya Nair", "Meera Iyer"].map((agent_name, priority) => ({ route_id: "r2", priority, agent_id: agent_name, agent_name, agent_mobile: "", ring_seconds: 20, enabled: true })) });
+queryClient.setQueryData(priorityTargetsQuery.queryKey, { r2: ["Ravi Sample", "Nila Sample", "Meera Example"].map((agent_name, priority) => ({ route_id: "r2", priority, agent_id: agent_name, agent_name, agent_mobile: "", ring_seconds: 20, enabled: true })) });
 queryClient.setQueryData(callPreferenceQuery(stub.name).queryKey, { agent_name: stub.name, updated_at: "", web_only: q.get("pickup") !== "0" });
 const call = (id: string, disposition: string, num: string, dur: number, at: string) => ({ id, record_key: id, disposition, caller_number: num, called_number: null, duration_seconds: dur, started_at: at, direction: "inbound", client_name: null, recording: null, call_identity_id: null, answered_at: null, ended_at: null, billable_seconds: dur, caller_name: null, context: null, channel: null, destination_channel: null, last_app: null, last_data: null, unique_id: id, linked_id: id, did_e164: null });
 // ?mom=1: call c2 was analysed as minutes of meeting (an HR / Ops style call), to see the minutes panel and its Tags tab.
 const momCall = q.get("mom") === "1";
 queryClient.setQueryData(callsKey(undefined), [...todayCalls(), ...sampleCalls()].map((c) => (momCall && c.id === "c2" && c.analysis ? { ...c, analysis: { ...c.analysis, analyzed_by: "CallingFlow MoM" } } : c)));
-if (momCall) queryClient.setQueryData(["callMinutes", "rec-c2"], { summary: "Weekly ops sync: onboarding backlog and the new pickup rule.", meeting_title: "Ops weekly sync", attendees: [{ name: "Jatin", role: "Ops lead" }], topics: ["Onboarding backlog"], decisions: ["Pickup stays on web first"], action_items: [{ task: "Share the backlog list", owner: "Jatin", due_date: null, status: "open" }], next_follow_up_date: null, next_steps: "Review on Friday" });
-queryClient.setQueryData(opsHealthQuery.queryKey, { healthy: false, agents: { active: 16, total: 16 }, identities: { gaps: 0, failed_calls: 31 }, routes: { failed: 0 }, recordings: { pending: 0, failed: 0 }, analytics: { pending: 0, failed: 9, scheduled_retries: 9 }, freshness: { last_call_at: new Date().toISOString() } } as never);
-queryClient.setQueryData(callsKey(stub.name), role === "sales_agent" && q.get("at") === "/agent/calls" ? sampleCalls(stub.name) : [call("c1", "ANSWERED", "+918252314860", 125, "2026-10-18T16:18:00Z"), call("c2", "NO ANSWER", "+919304780181", 0, "2026-10-18T15:21:00Z")]);
+if (momCall) queryClient.setQueryData(["callMinutes", "rec-c2"], { summary: "Weekly ops sync: onboarding backlog and the new pickup rule.", meeting_title: "Ops weekly sync", attendees: [{ name: "Dev Mock", role: "Ops lead" }], topics: ["Onboarding backlog"], decisions: ["Pickup stays on web first"], action_items: [{ task: "Share the backlog list", owner: "Dev Mock", due_date: null, status: "open" }], next_follow_up_date: null, next_steps: "Review on Friday" });
+queryClient.setQueryData(opsHealthQuery.queryKey, { healthy: false, agents: { active: 16, total: 16 }, routes: { failed: 0 }, recordings: { pending: 0, failed: 0 }, analytics: { pending: 0, failed: 9, scheduled_retries: 9 }, freshness: { last_call_at: new Date().toISOString() } } as never);
+queryClient.setQueryData(callsKey(stub.name), role === "sales_agent" && q.get("at") === "/agent/calls" ? sampleCalls(stub.name) : [call("c1", "ANSWERED", "+918252314860", 125, "2026-10-18T16:18:00Z"), call("c2", "NO ANSWER", "+919800000181", 0, "2026-10-18T15:21:00Z")]);
+if (q.get("failed") === "1") queryClient.setQueryData(callsKey(undefined), [{ ...call("f1", "ANSWERED", "+919810000000", 60, new Date().toISOString()), analysis: { id: "an-f1", recording_id: "rec-f1", analysis_status: "failed" } }]);
+if (q.get("new") === "1") {
+  for (const key of [routesQuery.queryKey, agentsQuery.queryKey, recordingSummariesQuery.queryKey, leadSignalsQuery.queryKey, leadAssignmentsQuery.queryKey, tagRowsQuery.queryKey, clientOverridesQuery.queryKey, callsKey(undefined), callsKey(stub.name)]) queryClient.setQueryData(key as readonly unknown[], []);
+  queryClient.setQueryData(priorityTargetsQuery.queryKey, {});
+  queryClient.setQueryData(opsHealthQuery.queryKey, { healthy: true, agents: { active: 0, total: 0 }, routes: { failed: 0 }, recordings: { pending: 0, failed: 0 }, analytics: { pending: 0, failed: 0 }, freshness: { last_call_at: null } } as never);
+}
 
 const noop = async () => {};
 
@@ -87,10 +114,8 @@ export default function ShellPage() {
     return <div style={{ padding: 20, background: "var(--bg)", color: "var(--ink)", fontFamily: "var(--font-ui)", minHeight: "100vh" }}><SyncView status={status} busy={null} error={null} onRun={() => {}} /></div>;
   }
   const state = q.get("state") ?? "registered";
-  const value = { enabled: true, state, message: state === "registered" ? "Ready for calls" : "", callPhase: "idle", mediaMessage: null, remoteName: "+919304780181", incoming: state === "incoming", registeredEndpoints: [], endpointUsernames: [], refresh: noop, reconnect: noop, disconnect: noop, answer: noop, reject: noop, dial: noop, hangup: noop };
+  const value = { enabled: true, state, message: state === "registered" ? "Ready for calls" : "", callPhase: "idle", mediaMessage: null, remoteName: "+919800000181", incoming: state === "incoming", registeredEndpoints: [], endpointUsernames: [], refresh: noop, reconnect: noop, disconnect: noop, answer: noop, reject: noop, dial: noop, hangup: noop };
   const auth = { user: stub, loading: false, login: async () => stub, logout: noop, changePassword: noop };
-  const at = q.get("at") ?? (role === "admin" ? "/admin" : "/agent");
-  const paths = role === "admin" ? ["/admin", "/admin/calls", "/admin/numbers", "/admin/agents", "/admin/clients", "/admin/zoho"] : ["/agent/calls", "/agent/contacts"];
   return <QueryClientProvider client={queryClient}><AuthContext.Provider value={auth}>
     {/* eslint-disable-next-line @typescript-eslint/no-explicit-any */}
     <WebCallContext.Provider value={value as any}><DestinationContext.Provider value={{ destination, setDestination }}>
@@ -102,10 +127,10 @@ export default function ShellPage() {
           {role === "sales_agent" && <Route path="/agent/calls" element={<CallLogsPage agentOnly />} />}
           {role === "admin" && <Route path="/admin/clients/:key?" element={<LeadJourneyPage role="admin" />} />}
           {role === "sales_agent" && <Route path="/agent/contacts/:key?" element={<LeadJourneyPage role="agent" />} />}
-          {paths.filter((p) => !p.endsWith("/calls") && !p.endsWith("/clients") && !p.endsWith("/contacts") && p !== "/admin").map((p) => <Route key={p} path={p} element={<Page name={p} />} />)}
-        </Route></Routes>
+          {screens.map(([path, draw]) => <Route key={path} path={path} element={draw(q)} />)}
+        </Route><Route path="*" element={<AppRoutes />} /></Routes>
       </MemoryRouter>
-      {(value.incoming || q.get("overlay") === "1") && <IncomingCallOverlay caller="+91 93047 80181" onAnswer={noop} onDecline={noop} />}
+      {(value.incoming || q.get("overlay") === "1") && <IncomingCallOverlay caller="+91 98000 00181" onAnswer={noop} onDecline={noop} />}
     </DestinationContext.Provider></WebCallContext.Provider>
   </AuthContext.Provider></QueryClientProvider>;
 }

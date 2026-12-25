@@ -60,11 +60,7 @@ class RecorderBinderProvider : ContentProvider() {
             // Diagnostic only, and deliberately shell/self-only: it runs IN THE APP PROCESS, which is
             // the whole point — the question is what the APP's uid is allowed to do.
             METHOD_TRACK_A_PROBE, METHOD_TRACK_A_ARM, METHOD_TRACK_A_MEASURE -> {
-                val uid = Binder.getCallingUid()
-                if (uid != Process.SHELL_UID && uid != Process.SYSTEM_UID && uid != Process.myUid()) {
-                    AppLogger.w(TAG, "trackAProbe rejected: untrusted caller uid=$uid")
-                    return Bundle()
-                }
+                if (!trustedCaller(method)) return Bundle()
                 return when (method) {
                     METHOD_TRACK_A_ARM -> TrackAProbe.arm()
                     METHOD_TRACK_A_MEASURE -> TrackAProbe.measure(context!!, arg?.toIntOrNull() ?: 15)
@@ -76,17 +72,21 @@ class RecorderBinderProvider : ContentProvider() {
         return Bundle()
     }
 
+    /** The provider is exported, so any app can call it: only the shell-uid daemon, the system or this app may. */
+    private fun trustedCaller(method: String): Boolean {
+        val uid = Binder.getCallingUid()
+        val trusted = uid == Process.SHELL_UID || uid == Process.SYSTEM_UID || uid == Process.myUid()
+        if (!trusted) AppLogger.w(TAG, "$method rejected: untrusted caller uid=$uid")
+        return trusted
+    }
+
     /** Resilient recording (Option B): receive the daemon-extracted IAudioRecord IBinder (+ cblk fd) and
      * hand it to the app-side capture controller, which holds the binder (keep-alive) + reads the ring. */
     private fun handleSendHandoff(extras: Bundle) {
         // Only the privileged shell-uid daemon (or system) may deliver a handoff: onReceived feeds the
         // cblk fd + geometry into native mmap/drain code, so an untrusted 3rd-party app must never reach
         // it. A rejected caller simply means no handoff arrives → the engine falls back to daemon mode.
-        val callingUid = Binder.getCallingUid()
-        if (callingUid != Process.SHELL_UID && callingUid != Process.SYSTEM_UID && callingUid != Process.myUid()) {
-            AppLogger.w(TAG, "sendHandoff rejected: untrusted caller uid=$callingUid")
-            return
-        }
+        if (!trustedCaller(METHOD_SEND_HANDOFF)) return
         extras.classLoader = BinderContainer::class.java.classLoader
         @Suppress("DEPRECATION")
         val binder: IBinder? = extras.getParcelable<BinderContainer>(EXTRA_BINDER)?.binder
@@ -101,6 +101,8 @@ class RecorderBinderProvider : ContentProvider() {
 
     /** Mirrors `ShizukuProvider.handleSendBinder`: read the container, store + link-to-death the binder. */
     private fun handleSendBinder(extras: Bundle) {
+        // The next recording's output file goes to whoever is stored here, so never take one from another app.
+        if (!trustedCaller(METHOD_SEND_BINDER)) return
         // CRITICAL (Shizuku gotcha): set the classloader so BinderContainer deserialises to OUR class.
         extras.classLoader = BinderContainer::class.java.classLoader
 
@@ -151,8 +153,8 @@ class RecorderBinderProvider : ContentProvider() {
     companion object {
         private const val TAG = "CV:RecorderConn"
 
-        /** Provider authority registered in the manifest; the daemon resolves "<authority>". */
-        const val AUTHORITY = "com.baba.callvault.recorder"
+        /** Provider authority registered in the manifest. One per app: Android refuses two apps that share one. */
+        fun authorityOf(packageName: String) = "$packageName.recorder"
 
         /** Mirrors ShizukuProvider.METHOD_SEND_BINDER. */
         const val METHOD_SEND_BINDER = "sendBinder"

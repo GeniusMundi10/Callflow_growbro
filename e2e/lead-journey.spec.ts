@@ -11,7 +11,7 @@ for (const [label, size] of [["desktop", { width: 1440, height: 1000 }], ["mobil
       await page.goto(lead("admin"));
       await expect(page.getByRole("heading", { name: "Sample Lead" })).toBeVisible();
       await expect(page.locator(".lj-entry")).toHaveCount(6); // five calls plus "Lead created"
-      await expect(page.getByText("Reassigned from Priya Nair")).toBeVisible();
+      await expect(page.getByText("Reassigned from Nila Sample")).toBeVisible();
       await expect(page.getByRole("button", { name: "Reassign" })).toBeVisible();
       if (label === "mobile") await page.getByRole("tab", { name: "Insights" }).click();
       await expect(page.getByRole("heading", { name: "Routing" })).toBeVisible();

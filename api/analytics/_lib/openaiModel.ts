@@ -8,3 +8,10 @@ export const analysisModel = () => ANALYSIS_MODEL;
 export function modelParams(effort: string | undefined = process.env.OPENAI_REASONING_EFFORT): Record<string, unknown> {
   return effort ? { reasoning_effort: effort } : {};
 }
+
+/** A refused request as status and error code only. The body can echo the platform's key or the prompt, and this message is stored on a company's row. */
+export async function openAiFailure(step: string, response: Response): Promise<Error> {
+  const body = await response.json().catch(() => null) as { error?: { code?: unknown; type?: unknown } } | null;
+  const code = String(body?.error?.code || body?.error?.type || "request_rejected").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 80);
+  return new Error(`${step} failed (${response.status}; ${code})`);
+}

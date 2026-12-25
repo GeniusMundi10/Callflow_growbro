@@ -4,14 +4,14 @@ Records **both sides** of WhatsApp and WhatsApp Business calls on the agent's ow
 
 ## 1. What it is, in one paragraph
 
-Android does not let a normal app capture another app's call audio. CallVault (github.com/Ph1nt0m-oss/Callvault, a fork of ShizuCallRecorder) gets around this **without root**: the app pairs with the phone's own *Wireless debugging* (ADB) once, uses that to start a small helper process with shell privileges (`app_process`, uid `shell`), and that helper registers an audio policy that duplicates the call audio into a private mix. We copied the parts we need into an Android library module, `android/recorder`, and connected it to the existing Salesflow sync, so nothing server-side had to change.
+Android does not let a normal app capture another app's call audio. CallVault (github.com/Ph1nt0m-oss/Callvault, a fork of ShizuCallRecorder) gets around this **without root**: the app pairs with the phone's own *Wireless debugging* (ADB) once, uses that to start a small helper process with shell privileges (`app_process`, uid `shell`), and that helper registers an audio policy that duplicates the call audio into a private mix. We copied the parts we need into an Android library module, `android/recorder`, and connected it to the existing Callflow sync, so nothing server-side had to change.
 
 ## 2. Architecture
 
 ```
  Agent's phone
  ┌──────────────────────────────────────────────────────────────────────────────┐
- │  Salesflow app (Capacitor)                                                   │
+ │  Callflow app (Capacitor)                                                   │
  │   WebView UI ── WhatsAppRecorderCard.tsx ── MobileCallSync plugin (Java)     │
  │                                         │                                    │
  │                                         ▼                                    │
@@ -37,7 +37,7 @@ Key idea: the **daemon does the capture and talks to the app over binder**, so n
 | Host facade | `RecorderSetup.kt`, `RecorderBootstrap.kt` | The only API the app uses (see section 5). |
 | Scope + naming | `services/recording/VoipApps.kt` | WhatsApp and WhatsApp Business allowlist, file-name builder. |
 | Gradle | `android/build.gradle`, `android/settings.gradle`, `android/app/build.gradle` | Kotlin + KSP plugins, jitpack repo (libadb-android), `implementation project(':recorder')`. |
-| App glue | `SalesflowApplication.java`, `MobileCallSyncPlugin.java`, `AndroidManifest.xml` | Application class inits the recorder on every process start; plugin methods; folder picker now requests write access. |
+| App glue | `CallflowApplication.java`, `MobileCallSyncPlugin.java`, `AndroidManifest.xml` | Application class inits the recorder on every process start; plugin methods; folder picker now requests write access. |
 | Web | `src/lib/mobileCallSync.ts`, `src/components/WhatsAppRecorderCard.tsx`, `MobileCallSyncPanel.tsx` | Setup card with live status and a log viewer. |
 | Matching | `RecordingMatcher.java` | Distinguishes `whatsappbusiness`. |
 
@@ -80,7 +80,7 @@ Capacitor methods on `MobileCallSync`: `getRecorderStatus`, `startRecorderPairin
 2. `VoipCallDetector` sees the audio mode become `IN_COMMUNICATION` and calls `VoipRecordingCoordinator.onCallStarted`.
 3. The coordinator finds the calling app from the audio owner's uid; if it is not in `VoipApps` it returns without creating anything. Otherwise it creates the file in the SAF folder and tells the daemon to start (`startVoipRecording`), mic for your voice plus the duplicated call audio for the other party.
 4. On hang-up `onCallEnded` finalises the file and calls `StorageRouter.route`, which broadcasts `RECORDING_ADDED`.
-5. Existing Salesflow code takes over: `RecordingAddedReceiver` -> `SyncScheduler` -> `CallSyncWorker` matches the file (`RecordingMatcher`), POSTs `/api/mobile/import`, uploads to the signed URL, finalises, analysis is queued.
+5. Existing Callflow code takes over: `RecordingAddedReceiver` -> `SyncScheduler` -> `CallSyncWorker` matches the file (`RecordingMatcher`), POSTs `/api/mobile/import`, uploads to the signed URL, finalises, analysis is queued.
 
 ## 7. Staying alive across network changes and mobile data
 
